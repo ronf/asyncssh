@@ -39,7 +39,8 @@ except (ImportError, ModuleNotFoundError): # pragma: no cover
 from .misc import BytesOrStr
 from .packet import MPInt, String
 from .public_key import SSHCertificate, SSHKey, SSHKeyPair
-from .public_key import import_certificate_chain, import_public_key
+from .public_key import get_signature_alg, import_certificate_chain
+from .public_key import import_public_key
 
 
 _AttrDict = Dict['Attribute', Union[bool, bytes, str, 'ObjectClass']]
@@ -100,7 +101,7 @@ if pkcs11_available:
             sig_algorithm = self.sig_algorithm
 
             if sig_algorithm.startswith(b'x509v3-'):
-                sig_algorithm = sig_algorithm[7:]
+                sig_algorithm = get_signature_alg(sig_algorithm)
 
             privkey = cast(SignMixin, self._privkey)
             sig = privkey.sign(data, mechanism=mechanisms[sig_algorithm])

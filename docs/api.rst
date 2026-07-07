@@ -1278,11 +1278,12 @@ Public Key Support
 
 AsyncSSH has extensive public key and certificate support.
 
-Supported public key types include DSA, RSA, ECDSA, Ed25519, and Ed448.
+Supported public key types include DSA, RSA, ECDSA, Ed25519, Ed448,
+and ML-DSA.
 
 Supported certificate types include OpenSSH version 01 certificates for
-DSA, RSA, ECDSA, Ed25519, and Ed448 keys and X.509 certificates for DSA,
-RSA, and ECDSA keys.
+DSA, RSA, ECDSA, Ed25519, Ed448, and ML-DSA keys and X.509 certificates
+for DSA, RSA, ECDSA, Ed25519, Ed448, and ML-DSA keys.
 
 Support is also available for the certificate critical options of
 force-command and source-address and the extensions permit-X11-forwarding,
@@ -2314,6 +2315,9 @@ Signature algorithms
 The following are the default public key signature algorithms currently
 supported by AsyncSSH:
 
+  | x509v3-mldsa-44
+  | x509v3-mldsa-65
+  | x509v3-mldsa-87
   | x509v3-ssh-ed25519
   | x509v3-ssh-ed448
   | x509v3-ecdsa-sha2-nistp521
@@ -2321,6 +2325,9 @@ supported by AsyncSSH:
   | x509v3-ecdsa-sha2-nistp256
   | x509v3-ecdsa-sha2-1.3.132.0.10
   | x509v3-rsa2048-sha256
+  | ssh-mldsa-44
+  | ssh-mldsa-65
+  | ssh-mldsa-87
   | sk-ssh-ed25519\@openssh.com
   | sk-ecdsa-sha2-nistp256\@openssh.com
   | webauthn-sk-ecdsa-sha2-nistp256\@openssh.com
@@ -2385,6 +2392,9 @@ CA signature algorithms
 The following are the default signature algorithms a certificate
 authority is allowed to use when signing OpenSSH certificates:
 
+  | ssh-mldsa-44
+  | ssh-mldsa-65
+  | ssh-mldsa-87
   | sk-ssh-ed25519\@openssh.com
   | sk-ecdsa-sha2-nistp256\@openssh.com
   | ssh-ed25519
@@ -2437,6 +2447,9 @@ Public key & certificate algorithms
 The following are the default public key and certificate algorithms
 currently supported by AsyncSSH:
 
+  | x509v3-mldsa-44
+  | x509v3-mldsa-65
+  | x509v3-mldsa-87
   | x509v3-ssh-ed25519
   | x509v3-ssh-ed448
   | x509v3-ecdsa-sha2-nistp521
@@ -2444,6 +2457,9 @@ currently supported by AsyncSSH:
   | x509v3-ecdsa-sha2-nistp256
   | x509v3-ecdsa-sha2-1.3.132.0.10
   | x509v3-rsa2048-sha256
+  | ssh-mldsa-44-cert-v01\@openssh.com
+  | ssh-mldsa-65-cert-v01\@openssh.com
+  | ssh-mldsa-87-cert-v01\@openssh.com
   | sk-ssh-ed25519-cert-v01\@openssh.com
   | sk-ecdsa-sha2-nistp256-cert-v01\@openssh.com
   | ssh-ed25519-cert-v01\@openssh.com
@@ -2454,6 +2470,9 @@ currently supported by AsyncSSH:
   | ecdsa-sha2-1.3.132.0.10-cert-v01\@openssh.com
   | rsa-sha2-256-cert-v01\@openssh.com
   | rsa-sha2-512-cert-v01\@openssh.com
+  | ssh-mldsa-44
+  | ssh-mldsa-65
+  | ssh-mldsa-87
   | sk-ssh-ed25519\@openssh.com
   | sk-ecdsa-sha2-nistp256\@openssh.com
   | webauthn-sk-ecdsa-sha2-nistp256\@openssh.com

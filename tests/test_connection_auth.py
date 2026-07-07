@@ -33,6 +33,7 @@ from cryptography.exceptions import UnsupportedAlgorithm
 
 import asyncssh
 from asyncssh.connection import _verify_auth_sig
+from asyncssh.crypto import mldsa_available
 from asyncssh.misc import async_context_manager, write_file
 from asyncssh.packet import String
 from asyncssh.public_key import CERT_TYPE_USER, CERT_TYPE_HOST
@@ -2675,6 +2676,85 @@ class _TestX509Auth(ServerTestCase):
                                 client_keys=['ckey_x509_self'],
                                 disable_trivial_auth=True):
             pass
+
+
+@unittest.skipUnless(x509_available and mldsa_available,
+                     'X.509 ML-DSA not available')
+class _TestX509MLDSAAuth(ServerTestCase):
+    """Unit tests for ML-DSA X.509 user and host certificates"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server with an ML-DSA X.509 host certificate"""
+
+        ca_key = asyncssh.generate_private_key('ssh-mldsa-65')
+        ca_cert = ca_key.generate_x509_ca_certificate(ca_key, 'OU=mldsa root')
+        ca_cert.write_certificate('mldsa_root.pem', 'pem')
+
+        cls._client_keys = {}
+
+        for alg in ('ssh-mldsa-44', 'ssh-mldsa-65', 'ssh-mldsa-87'):
+            key = asyncssh.generate_private_key(alg)
+            cert = ca_key.generate_x509_user_certificate(
+                key, 'OU=mldsa user', 'OU=mldsa root', principals=['ckey'])
+
+            cls._client_keys[alg] = (key, cert)
+
+        skey = asyncssh.generate_private_key('ssh-mldsa-44')
+        skey_cert = ca_key.generate_x509_host_certificate(
+            skey, 'OU=mldsa host', 'OU=mldsa root', principals=['127.0.0.1'])
+
+        with open('authorized_keys_x509_mldsa', 'w') as f:
+            f.write('cert-authority,principals="ckey" ' +
+                    ca_cert.export_certificate().decode('ascii'))
+
+        return await cls.create_server(
+            _PublicKeyServer, server_host_keys=[(skey, skey_cert)],
+            authorized_client_keys='authorized_keys_x509_mldsa')
+
+    @asynctest
+    async def test_mldsa_x509_auth(self):
+        """Test ML-DSA X.509 user and host certificate authentication"""
+
+        for alg, (key, cert) in self._client_keys.items():
+            x509_alg = 'x509v3-' + alg[4:]
+
+            # Limiting the algorithms to their X.509 versions makes
+            # success here mean both X.509 signatures were verified
+
+            with self.subTest(alg=x509_alg):
+                async with self.connect(
+                        username='ckey', client_keys=[(key, cert)],
+                        known_hosts=([], [], [], ['mldsa_root.pem'],
+                                     [], [], []),
+                        server_host_key_algs=['x509v3-mldsa-44'],
+                        pubkey_signature_algs=[x509_alg]):
+                    pass
+
+    @asynctest
+    async def test_mldsa_x509_untrusted_host(self):
+        """Test ML-DSA X.509 host certificate from an untrusted CA"""
+
+        key, cert = self._client_keys['ssh-mldsa-44']
+
+        with self.assertRaises(asyncssh.HostKeyNotVerifiable):
+            await self.connect(username='ckey', client_keys=[(key, cert)],
+                               known_hosts=([], [], [], [], [], [], []),
+                               server_host_key_algs=['x509v3-mldsa-44'])
+
+    @asynctest
+    async def test_mldsa_x509_untrusted_user(self):
+        """Test ML-DSA X.509 user certificate from an untrusted CA"""
+
+        key = asyncssh.generate_private_key('ssh-mldsa-44')
+        cert = key.generate_x509_user_certificate(key, 'OU=mldsa user',
+                                                  principals=['ckey'])
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            await self.connect(username='ckey', client_keys=[(key, cert)],
+                               known_hosts=([], [], [], ['mldsa_root.pem'],
+                                            [], [], []),
+                               server_host_key_algs=['x509v3-mldsa-44'])
 
 
 @unittest.skipUnless(x509_available, 'X.509 not available')

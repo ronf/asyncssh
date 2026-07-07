@@ -43,7 +43,8 @@ import asyncssh
 
 from asyncssh.asn1 import der_encode, der_decode, BitString, ObjectIdentifier
 from asyncssh.asn1 import TaggedDERObject
-from asyncssh.crypto import chacha_available, ed25519_available, ed448_available
+from asyncssh.crypto import chacha_available, ed25519_available
+from asyncssh.crypto import ed448_available, mldsa_available
 from asyncssh.misc import write_file
 from asyncssh.packet import Byte, MPInt, String, UInt32
 from asyncssh.pbe import pkcs1_decrypt
@@ -87,6 +88,7 @@ _openssl_supports_v2prf = _openssl_version >= b'OpenSSL 1.0.2'
 
 # Ed25519/Ed448 support via "pkey" is only available in OpenSSL 1.1.1 or later
 _openssl_supports_pkey = _openssl_version >= b'OpenSSL 1.1.1'
+_openssl_supports_mldsa = _openssl_version >= b'OpenSSL 3.5'
 
 if _openssl_version >= b'OpenSSL 3': # pragma: no branch
     _openssl_legacy = '-provider default -provider legacy '
@@ -212,6 +214,12 @@ class _TestPublicKey(TempDirTestCase):
         """Check OpenSSH certificate validation"""
 
         self.assertIsNone(cert.validate(cert_type, name))
+
+    @staticmethod
+    def x509_algorithm(alg_name):
+        """Return the X.509 certificate algorithm for a key algorithm"""
+
+        return 'x509v3-' + alg_name
 
     def validate_x509(self, cert, user_principal=None):
         """Check X.509 certificate validation"""
@@ -2159,7 +2167,7 @@ class _TestPublicKey(TempDirTestCase):
                         comment='user_comment')
 
                     self.assertEqual(self.userx509.get_algorithm(),
-                                     'x509v3-' + alg_name)
+                                     self.x509_algorithm(alg_name))
 
                     self.userx509.write_certificate('userx509')
 
@@ -2289,6 +2297,36 @@ class TestEd448(_TestPublicKey):
     generate_args = (('ssh-ed448', {}),)
     use_openssh = False
     use_openssl = _openssl_supports_pkey
+
+
+@unittest.skipUnless(mldsa_available, 'mldsa not available')
+class TestMLDSA(_TestPublicKey):
+    """Test ML-DSA keys"""
+
+    keyclass = 'mldsa'
+    base_format = 'pkcs8-pem'
+    private_formats = ('pkcs8', 'openssh')
+    public_formats = ('pkcs8', 'openssh', 'rfc4716')
+    x509_supported = x509_available
+    generate_args = (('ssh-mldsa-44', {}),
+                     ('ssh-mldsa-65', {}),
+                     ('ssh-mldsa-87', {}))
+    single_cipher = False
+    use_openssh = False
+    use_openssl = _openssl_supports_mldsa
+
+    @property
+    def default_cert_version(self):
+        """Return default SSH certificate version"""
+
+        return self.privkey.algorithm.decode('ascii') + '-cert-v01@openssh.com'
+
+    @staticmethod
+    def x509_algorithm(alg_name):
+        """Return the X.509 certificate algorithm for a key algorithm"""
+
+        # ML-DSA X.509 algorithm names leave out the "ssh-" prefix
+        return 'x509v3-' + alg_name[4:]
 
 
 @unittest.skipUnless(sk_available, 'security key support not available')
@@ -2531,7 +2569,8 @@ class _TestPublicKeyTopLevel(TempDirTestCase):
                                  ('ssh-rsa', {'xxx': 0}),
                                  ('ecdsa-sha2-nistp256', {'xxx': 0}),
                                  ('ssh-ed25519', {'xxx': 0}),
-                                 ('ssh-ed448', {'xxx': 0})):
+                                 ('ssh-ed448', {'xxx': 0}),
+                                 ('ssh-mldsa-44', {'xxx': 0})):
             with self.subTest(alg_name=alg_name, **kwargs):
                 with self.assertRaises(asyncssh.KeyGenerationError):
                     asyncssh.generate_private_key(alg_name, **kwargs)
