@@ -366,7 +366,7 @@ class _TestTCPForwarding(_CheckForwarding):
 
     @asynctest
     async def test_proxy_jump(self):
-        """Test connecting a tunnneled SSH connection using ProxyJump"""
+        """Test connecting a tunneled SSH connection using ProxyJump"""
 
         write_file('.ssh/config', 'Host target\n'
                    '  Hostname localhost\n'
@@ -382,7 +382,7 @@ class _TestTCPForwarding(_CheckForwarding):
 
     @asynctest
     async def test_proxy_jump_multiple(self):
-        """Test connecting a tunnneled SSH connection using ProxyJump"""
+        """Test connecting a tunneled SSH connection using ProxyJump"""
 
         write_file('.ssh/config', 'Host target\n'
                    '  Hostname localhost\n'

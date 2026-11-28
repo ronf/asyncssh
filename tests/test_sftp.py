@@ -5783,7 +5783,7 @@ class _TestSFTPLongname(_CheckSFTP):
         orig_strftime = time.strftime
 
         def strftime_error(fmt, t):
-            """Simulate Windows srtftime that doesn't support %e"""
+            """Simulate Windows strftime that doesn't support %e"""
 
             if '%e' in fmt:
                 raise ValueError

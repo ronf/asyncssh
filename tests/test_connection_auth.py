@@ -2279,7 +2279,7 @@ class _TestPasswordAuth(ServerTestCase):
 
     @asynctest
     async def test_disabled_trivial_password_change(self):
-        """Test disabling trivial aith with password change"""
+        """Test disabling trivial auth with password change"""
 
         async with self._connect_password('pw', 'oldpw', 'oldpw', 'pw',
                                           disable_trivial_auth=True):
@@ -2417,7 +2417,7 @@ class _TestKbdintAuth(ServerTestCase):
 
     @asynctest
     async def test_disabled_trivial_kbdint_no_prompts(self):
-        """Test disabled trivial with with no keyboard-interactive prompts"""
+        """Test disabled trivial with no keyboard-interactive prompts"""
 
         with self.assertRaises(asyncssh.PermissionDenied):
             await self.connect(username='none', password='kbdint',

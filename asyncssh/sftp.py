@@ -969,7 +969,7 @@ class _SFTPFileWriter(_SFTPParallelIO[int]):
 class _SFTPFileCopier(_SFTPParallelIO[int]):
     """SFTP file copier
 
-       This class parforms an SFTP file copy, initiating multiple
+       This class performs an SFTP file copy, initiating multiple
        read and write requests to copy chunks of the file in parallel.
 
     """
@@ -1431,7 +1431,7 @@ class SFTPUnknownPrincipal(SFTPError):
     """SFTP unknown principal (SFTPv5+)
 
        This exception is raised when a file owner or group is
-       not reocgnized.
+       not recognized.
 
        :param reason:
            Details about the unknown principal
@@ -5726,7 +5726,7 @@ class SFTPClient:
                      the new path if it already exists. However, this
                      can be controlled using the `flags` argument,
                      available in SFTPv5 and later. When a connection
-                     is negotiated to use an earliler version of SFTP
+                     is negotiated to use an earlier version of SFTP
                      and `flags` is set, this method will attempt to
                      fall back to the OpenSSH "posix-rename" extension
                      if it is available. That can also be invoked

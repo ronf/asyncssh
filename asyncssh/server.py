@@ -771,7 +771,7 @@ class SSHServer:
            If the application wishes to process the data on the
            connection itself, this method should return either an
            :class:`SSHTCPSession` object which can be used to process the
-           data received on the channel or a tuple consisting of of an
+           data received on the channel or a tuple consisting of an
            :class:`SSHTCPChannel` object created with
            :meth:`create_tcp_channel()
            <SSHServerConnection.create_tcp_channel>` and an
@@ -899,7 +899,7 @@ class SSHServer:
            If the application wishes to process the data on the
            connection itself, this method should return either an
            :class:`SSHUNIXSession` object which can be used to process the
-           data received on the channel or a tuple consisting of of an
+           data received on the channel or a tuple consisting of an
            :class:`SSHUNIXChannel` object created with
            :meth:`create_unix_channel()
            <SSHServerConnection.create_unix_channel>` and an
@@ -1010,7 +1010,7 @@ class SSHServer:
            If the application wishes to process the data on the
            connection itself, this method should return either an
            :class:`SSHTunTapSession` object which can be used to process the
-           data received on the channel or a tuple consisting of of an
+           data received on the channel or a tuple consisting of an
            :class:`SSHTunTapChannel` object created with
            :meth:`create_tuntap_channel()
            <SSHServerConnection.create_tuntap_channel>` and an
@@ -1073,7 +1073,7 @@ class SSHServer:
            If the application wishes to process the data on the
            connection itself, this method should return either an
            :class:`SSHTunTapSession` object which can be used to process the
-           data received on the channel or a tuple consisting of of an
+           data received on the channel or a tuple consisting of an
            :class:`SSHTunTapChannel` object created with
            :meth:`create_tuntap_channel()
            <SSHServerConnection.create_tuntap_channel>` and an

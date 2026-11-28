@@ -2282,7 +2282,7 @@ class _TestConnectionEmptyServerMACAlgs(ServerTestCase):
 
     @asynctest
     async def test_connect(self):
-        """Test connecting to server advertizing empty MAC algs"""
+        """Test connecting to server advertising empty MAC algs"""
 
         async with self.connect():
             pass
@@ -2296,7 +2296,7 @@ class _TestConnectionAsyncAcceptor(ServerTestCase):
         """Start an SSH server to connect to"""
 
         async def acceptor(conn):
-            """Async cceptor for SSH connections"""
+            """Async acceptor for SSH connections"""
 
             conn.logger.info('Acceptor called')
 

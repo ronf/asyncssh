@@ -2031,7 +2031,7 @@ class SSHServerChannel(SSHChannel, Generic[AnyStr]):
         """Send exit signal and close the channel
 
            This method can be called to report that the process
-           terminated abnormslly with a signal. A more detailed
+           terminated abnormally with a signal. A more detailed
            error message may also provided, along with an indication
            of whether or not the process dumped core. After
            reporting the signal, the channel is closed.

@@ -37,7 +37,7 @@ if sys.platform != 'win32': # pragma: no branch
 
 
 SSH_TUN_MODE_POINTTOPOINT = 1   # layer 3 IP packets
-SSH_TUN_MODE_ETHERNET = 2       # layer 2 Ethenet frames
+SSH_TUN_MODE_ETHERNET = 2       # layer 2 Ethernet frames
 
 SSH_TUN_UNIT_ANY = 0x7fffffff   # The server may choose the unit
 

@@ -761,8 +761,8 @@ def _validate_algs(config: SSHConfig, kex_algs_arg: _AlgsArg,
 class SSHAcceptor:
     """SSH acceptor
 
-       This class in a wrapper around an :class:`asyncio.Server` listener
-       which provides the ability to update the the set of SSH client or
+       This class is a wrapper around an :class:`asyncio.Server` listener
+       which provides the ability to update the set of SSH client or
        server connection options associated with that listener. This is
        accomplished by calling the :meth:`update` method, which takes the
        same keyword arguments as the :class:`SSHClientConnectionOptions`
@@ -2974,7 +2974,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
            waiting for pending operations to complete and without sending
            an explicit SSH disconnect message. Buffered data waiting to be
            sent will be lost and no more data will be received. When the
-           the connection is closed, :meth:`connection_lost()
+           connection is closed, :meth:`connection_lost()
            <SSHClient.connection_lost>` on the associated :class:`SSHClient`
            object will be called with the value `None`.
 

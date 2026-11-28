@@ -104,7 +104,7 @@ class Auth(SSHPacketHandler):
 
     @property
     def task(self) -> Optional['asyncio.Task[None]']:
-        """The task associaated with this session"""
+        """The task associated with this session"""
 
         return self._task
 

@@ -98,7 +98,7 @@ class _X11Peer:
         """Consume EOF from the peer"""
 
     def was_eof_received(self):
-        """Report that an incoming EOF has not been reeceived"""
+        """Report that an incoming EOF has not been received"""
 
         return False # pragma: no cover
 

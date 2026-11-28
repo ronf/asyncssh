@@ -22,7 +22,7 @@ Release 2.24.2 (27 Nov 2026)
   now matches OpenSSH.
 
 * Added support for '-' prefixed patterns in SendEnv, matching OpenSSH,
-  to remove previously listed patterns, with "-*" clearing the list.
+  to remove previously listed patterns, with "-\*" clearing the list.
   As an AsyncSSH extension, this is also supported in AcceptEnv.
 
 * Changed environment options in authorized_keys to take precedence
@@ -224,7 +224,7 @@ Release 2.24.1 (3 Oct 2026)
   on a file, when some of the operations aren't supported. Thanks go to
   Kevin O'Neil for reporting this issue and helping to test this fix.
 
-* Improved path sanitizaation for SCP, to protect against additional
+* Improved path sanitization for SCP, to protect against additional
   "path traversal" attacks. Thanks go to GitHub user jankesec for
   reporting the issue and providing a proposed fix.
 
@@ -267,7 +267,7 @@ Release 2.24.1 (3 Oct 2026)
 
 * Added pre-commit hooks, including spell checking, and fixed various
   errors found by that. Thanks go to Waket Zheng for providing an
-  initial versiosn of this.
+  initial version of this.
 
 Release 2.24.0 (27 Jun 2026)
 ----------------------------
@@ -300,7 +300,7 @@ Release 2.23.1 (6 Jun 2026)
   issue.
 
 * Fixed default value for reuse_address and reuse_port, matching
-  the behaavior of asyncio.create_server(). Thanks go to Alexander
+  the behavior of asyncio.create_server(). Thanks go to Alexander
   Shlemin for reporting the inconsistency.
 
 Release 2.23.0 (8 May 2026)
@@ -364,7 +364,7 @@ Release 2.22.0 (21 Dec 2025)
   the issue and helping to test the improved fix.
 
 * Removed optional dependency on libnacl/libsodium for chacha20 and
-  Edwrds curves, now that these are available in all supported
+  Edwards curves, now that these are available in all supported
   versions of the cryptography package.
 
 * Updated asyncssh to use version 2 of the fido2 package, and update
@@ -839,7 +839,7 @@ Release 2.13.0 (27 Dec 2022)
   available, AsyncSSH will ignore the invalid flags and proceed.
 
 * Fixed an issue with copying files to SFTP servers that don't support
-  random access I/O. The potential to trigger this failyre goes back
+  random access I/O. The potential to trigger this failure goes back
   several releases, but a change in AsyncSSH 2.12 made out-of-order writes
   much more likely. This fix returns AsyncSSH to its previous behavior
   where out-of-order writes are unlikely even when taking advantage of
@@ -1004,7 +1004,7 @@ Release 2.10.1 (16 Apr 2022)
   trigger a debug message rather than an error. Thanks go to Caleb Ho
   for reporting this issue!
 
-* Updated minimum required version of cryprography package to 3.1, to
+* Updated minimum required version of cryptography package to 3.1, to
   allow calls to it to be made without passing in a "backend" argument.
   This was missed back in the 2.9 release. Thanks go to Github users
   sebby97 and JavaScriptDude for reporting this issue!
@@ -1138,7 +1138,7 @@ Release 2.7.1 (6 Sep 2021)
   directive. Thanks go to Zack Cerza for reporting this and suggesting
   a fix.
 
-* Improved interoperatbility of AsyncSSH SOCKS listener by sending a zero
+* Improved interoperability of AsyncSSH SOCKS listener by sending a zero
   address rather than an empty hostname in the SOCKS CONNECT response.
   Thanks go to Github user juouy for reporting this and suggesting a fix.
 
@@ -1175,7 +1175,7 @@ Release 2.7.0 (19 Jun 2021)
 * Added support for accessing terminal information as properties in the
   SSHServerProcess class. As part of this change, both the environment
   and terminal modes are now available as read-only mappings. Thanks
-  again to velavokr for suggesitng this and submitting a PR with a
+  again to velavokr for suggesting this and submitting a PR with a
   proposed version of the change.
 
 * Fixed terminal information passed to pty_requested() callback to
@@ -1195,7 +1195,7 @@ Release 2.6.0 (1 May 2021)
 * Added support for the HostKeyAlias client config option and a
   corresponding host_key_alias option, allowing known_hosts lookups
   and host certificate validation to be done against a different
-  hoetname than what is used to make the connection. Thanks go to
+  hostname than what is used to make the connection. Thanks go to
   Pritam Baral for contributing this feature!
 
 * Added the capability to specify client channel options as connection
@@ -1843,7 +1843,7 @@ Release 1.15.1 (21 Jan 2019)
   in advance.
 
 * Changed SSH client code to only load the default known hosts file if
-  if exists. Previously an error was returned if a known_hosts value
+  it exists. Previously an error was returned if a known_hosts value
   wasn't specified and the default known_hosts file didn't exist. For
   host validate to work in this case, verification callbacks must be
   implemented or other forms of validation such as X.509 trusted CAs
@@ -1946,7 +1946,7 @@ Release 1.13.3 (23 Jul 2018)
   in the get_comment() and set_comment() functions on private/public
   keys and certificates.
 
-* Changed handling of Unicode in channels to use incrmeental codec,
+* Changed handling of Unicode in channels to use incremental codec,
   similar to what was previously done in process redirection.
 
 * Added Python 3.7 to the list of classifiers in setup.py, now that it
@@ -2006,7 +2006,7 @@ Release 1.13.0 (20 May 2018)
 
 * Added support in SSHProcess for I/O redirection to file objects that
   implement read(), write(), and close() functions as coroutines, such
-  as the "aiofiles" package. In such cases, AsyncSSH will automaically
+  as the "aiofiles" package. In such cases, AsyncSSH will automatically
   detect that it needs to make async calls to these methods when it
   performs I/O.
 
@@ -2580,7 +2580,7 @@ Release 1.5.1 (23 Feb 2016)
 * Updated AsyncSSH to allow SSH agent forwarding when it is requested
   even when local client keys are used to perform SSH authentication.
 
-* Updaded channel state machine to better handle close being received
+* Updated channel state machine to better handle close being received
   while the channel is paused for reading. Previously, some data would
   not be delivered in this case.
 

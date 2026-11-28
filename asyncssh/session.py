@@ -298,8 +298,8 @@ class SSHServerSession(SSHSession[AnyStr]):
         """The terminal size has changed
 
            This method is called when a client requests a
-           pseudo-terminal and again whenever the the size of
-           he client's terminal window changes.
+           pseudo-terminal and again whenever the size of
+           the client's terminal window changes.
 
            By default, this information is ignored, but applications
            wishing to use the terminal size can implement this method

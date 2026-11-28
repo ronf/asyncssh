@@ -100,7 +100,7 @@ class _RegistrationResponse:
 
 
 class _AuthenticatorData:
-    """Security key authenticator data in aseertion"""
+    """Security key authenticator data in assertion"""
 
     def __init__(self, flags, counter):
         self.flags = flags
@@ -108,7 +108,7 @@ class _AuthenticatorData:
 
 
 class _AssertionResponse:
-    """Security key aseertion response"""
+    """Security key assertion response"""
 
     def __init__(self, client_data, auth_data, signature):
         self.client_data = client_data
