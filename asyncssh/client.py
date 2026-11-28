@@ -224,7 +224,7 @@ class SSHClient:
         """Begin client authentication
 
            This method is called when client authentication is about to
-           begin, Applications may store the username passed here to
+           begin. Applications may store the username passed here to
            be used in future authentication callbacks.
 
         """
@@ -305,7 +305,7 @@ class SSHClient:
            This method is called when password authentication was
            attempted and the user's password was expired on the
            server. To request a password change, this method should
-           return a tuple or two strings containing the old and new
+           return a tuple of two strings containing the old and new
            passwords. Otherwise, it should return `NotImplemented`.
 
            If blocking operations need to be performed to determine the

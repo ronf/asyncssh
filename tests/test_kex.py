@@ -154,7 +154,7 @@ class _KexConnectionStub(ConnectionStub):
         await self.process_packet(Byte(MSG_KEX_ECDH_INIT) + String(client_pub))
 
     async def simulate_ecdh_reply(self, host_key_data, server_pub, sig):
-        """Simulate receiving ab ECDH reply packet"""
+        """Simulate receiving an ECDH reply packet"""
 
         await self.process_packet(b''.join((Byte(MSG_KEX_ECDH_REPLY),
                                             String(host_key_data),
@@ -303,7 +303,7 @@ class _TestKex(AsyncTestCase):
 
     @asynctest
     async def test_dh_gex(self):
-        """Unit test old DH group exchange request"""
+        """Unit test DH group exchange request"""
 
         register_kex_alg(b'dh-gex-sha1-1024-1536', _KexDHGex, sha1,
                          (1024, 1536), True)

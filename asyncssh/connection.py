@@ -796,8 +796,9 @@ class SSHAcceptor:
 
            This method returns the socket addresses being listened on.
            It returns tuples of the form returned by
-           :meth:`socket.getsockname`.  If the listener was created
-           using a hostname, the host's resolved IPs will be returned.
+           :meth:`getsockname() <socket.socket.getsockname>`. If the
+           listener was created using a hostname, the host's resolved
+           IPs will be returned.
            If the requested listening port was `0`, the selected
            listening ports will be returned.
 
@@ -1276,7 +1277,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
     def get_hash_prefix(self) -> bytes:
         """Return the bytes used in calculating unique connection hashes
 
-           This methods returns a packetized version of the client and
+           This method returns a packetized version of the client and
            server version and kexinit strings which is needed to perform
            key exchange hashes.
 
@@ -3840,7 +3841,7 @@ class SSHClientConnection(SSHConnection):
         return self._server_host_key
 
     def get_server_auth_methods(self) -> Sequence[str]:
-        """Return the server host key used in the key exchange
+        """Return the auth methods available to authenticate to the server
 
            This method returns the auth methods available to authenticate
            to the server.
@@ -4459,7 +4460,7 @@ class SSHClientConnection(SSHConnection):
                              successfully set in the remote environment.
            :param send_env: (optional)
                A list of environment variable names to pull from
-               `os.environ` and set for this session. Wildcards patterns
+               `os.environ` and set for this session. Wildcard patterns
                using `'*'` and `'?'` are allowed, and all variables with
                matching names will be sent with whatever value is set
                in the local environment. If a variable is present in both
@@ -4819,7 +4820,7 @@ class SSHClientConnection(SSHConnection):
            from the remote process will trigger the :exc:`ProcessError`
            exception to be raised.
 
-           In addition to the argument below, all arguments to
+           In addition to the arguments below, all arguments to
            :meth:`create_process` are supported and have the same meaning.
 
            If a timeout is specified and it expires before the process
@@ -4867,7 +4868,7 @@ class SSHClientConnection(SSHConnection):
 
            By default, this class expects data to be sent and received as
            raw bytes. However, an optional encoding argument can be passed
-           in to select the encoding to use, allowing the application send
+           in to select the encoding to use, allowing the application to send
            and receive string data. When encoding is set, an optional errors
            argument can be passed in to select what Unicode error handling
            strategy to use.
@@ -5317,11 +5318,12 @@ class SSHClientConnection(SSHConnection):
                                   **kwargs: object) -> 'SSHServerConnection':
         """Make a tunneled reverse direction SSH connection
 
-           This method is a coroutine which can be called to open an
-           SSH client connection to the requested host and port tunneled
-           inside this already established connection. It takes all the
-           same arguments as :func:`connect` but requests that the upstream
-           SSH server open the connection rather than connecting directly.
+           This method is a coroutine which can be called to open a
+           reverse direction SSH connection to the requested host and
+           port tunneled inside this already established connection.
+           It takes all the same arguments as :func:`connect_reverse`
+           but requests that the upstream SSH server open the
+           connection rather than connecting directly.
 
         """
 
@@ -5377,7 +5379,7 @@ class SSHClientConnection(SSHConnection):
            packet size which default to 2 MB and 32 KB, respectively.
 
            :param session_factory:
-               A `callable` which returns an :class:`SSHUNIXSession` object
+               A `callable` which returns an :class:`SSHTunTapSession` object
                that will be created to handle activity on this session
            :param remote_unit:
                The remote TUN device to connect to
@@ -5423,7 +5425,7 @@ class SSHClientConnection(SSHConnection):
            packet size which default to 2 MB and 32 KB, respectively.
 
            :param session_factory:
-               A `callable` which returns an :class:`SSHUNIXSession` object
+               A `callable` which returns an :class:`SSHTunTapSession` object
                that will be created to handle activity on this session
            :param remote_unit:
                The remote TAP device to connect to
@@ -5908,7 +5910,7 @@ class SSHClientConnection(SSHConnection):
 
            :returns: :class:`SSHForwarder`
 
-           :raises: | :exc:`OSError` if the local TUN device can't be opened
+           :raises: | :exc:`OSError` if the local TAP device can't be opened
                     | :exc:`ChannelOpenError` if the SSH channel can't be opened
 
         """
@@ -5954,7 +5956,7 @@ class SSHClientConnection(SSHConnection):
                              successfully set in the remote environment.
            :param send_env: (optional)
                A list of environment variable names to pull from
-               `os.environ` and set for this SFTP session. Wildcards
+               `os.environ` and set for this SFTP session. Wildcard
                patterns using `'*'` and `'?'` are allowed, and all variables
                with matching names will be sent with whatever value is set
                in the local environment. If a variable is present in both
@@ -7440,7 +7442,7 @@ class SSHServerConnection(SSHConnection):
            :type window: `int`
            :type max_pktsize: `int`
 
-           :returns: an :class:`SSHTCPChannel` and :class:`SSHUNIXSession`
+           :returns: an :class:`SSHUNIXChannel` and :class:`SSHUNIXSession`
 
         """
 
@@ -8174,7 +8176,7 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
            If set to `'always'`, hostname canonicalization is also applied
            to proxied requests.
        :param canonical_domains: (optional)
-           When canonicalize_hostname is set, this specifies list of domain
+           When canonicalize_hostname is set, this specifies a list of domain
            suffixes in which to search for the hostname.
        :param canonicalize_fallback_local: (optional)
            Whether or not to fall back to looking up the hostname against
@@ -8214,7 +8216,7 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
                          successfully set in the remote environment.
        :param send_env: (optional)
            A list of environment variable names to pull from
-           `os.environ` and set by default for client sessions. Wildcards
+           `os.environ` and set by default for client sessions. Wildcard
            patterns using `'*'` and `'?'` are allowed, and all variables
            with matching names will be sent with whatever value is set in
            the local environment. If a variable is present in both env
@@ -8781,7 +8783,7 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
            provided server host keys.
        :param send_server_host_keys: (optional)
            Whether or not to send a list of the allowed server host keys
-           for clients to use to update their known hosts like for the
+           for clients to use to update their known hosts list for the
            server.
 
                .. note:: Enabling this option will allow multiple server
@@ -8811,7 +8813,7 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
        :param known_client_hosts: (optional)
            A list of client hosts which should be trusted to perform
            host-based client authentication. If this is not specified,
-           host-based client authentication will be not be performed.
+           host-based client authentication will not be performed.
        :param trust_client_host: (optional)
            Whether or not to use the hostname provided by the client
            when performing host-based authentication. By default, the
@@ -8872,8 +8874,8 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
            The principal name to use for the host in GSS key exchange and
            authentication. If not specified, the value returned by
            :func:`socket.gethostname` will be used if it is a fully qualified
-           name. Otherwise, the value used by :func:`socket.getfqdn` will be
-           used. If this argument is explicitly set to `None`, GSS
+           name. Otherwise, the value returned by :func:`socket.getfqdn`
+           will be used. If this argument is explicitly set to `None`, GSS
            key exchange and authentication will not be performed.
        :param gss_store: (optional)
            The GSS credential store from which to acquire credentials.
@@ -8997,7 +8999,7 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
            this server, defaulting to `'AsyncSSH'` and its version number.
        :param kex_algs: (optional)
            A list of allowed key exchange algorithms in the SSH handshake,
-           taken from :ref:`key exchange algorithms <KexAlgs>`,
+           taken from :ref:`key exchange algorithms <KexAlgs>`.
        :param encryption_algs: (optional)
            A list of encryption algorithms to use during the SSH handshake,
            taken from :ref:`encryption algorithms <EncryptionAlgs>`.
@@ -9063,7 +9065,7 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
            If set to `'always'`, hostname canonicalization is also applied
            to proxied requests.
        :param canonical_domains: (optional)
-           When canonicalize_hostname is set, this specifies list of domain
+           When canonicalize_hostname is set, this specifies a list of domain
            suffixes in which to search for the hostname.
        :param canonicalize_fallback_local: (optional)
            Whether or not to fall back to looking up the hostname against
@@ -9582,7 +9584,7 @@ async def connect(host = '', port: DefTuple[int] = (), *,
        :param sock: (optional)
            An existing already-connected socket to run SSH over, instead of
            opening up a new connection. When this is specified, none of
-           host, port family, flags, or local_addr should be specified.
+           host, port, family, flags, or local_addr should be specified.
        :param config: (optional)
            Paths to OpenSSH client configuration files to load. This
            configuration will be used as a fallback to override the
@@ -9604,7 +9606,7 @@ async def connect(host = '', port: DefTuple[int] = (), *,
        :type port: `int`
        :type tunnel: :class:`SSHClientConnection` or `str`
        :type family: `socket.AF_UNSPEC`, `socket.AF_INET`, or `socket.AF_INET6`
-       :type flags: flags to pass to :meth:`getaddrinfo() <socket.getaddrinfo>`
+       :type flags: flags to pass to :func:`getaddrinfo() <socket.getaddrinfo>`
        :type local_addr: tuple of `str` and `int`
        :type sock: :class:`socket.socket` or `None`
        :type config: `list` of `str`
@@ -9688,7 +9690,7 @@ async def connect_reverse(
        :param sock: (optional)
            An existing already-connected socket to run SSH over, instead of
            opening up a new connection. When this is specified, none of
-           host, port family, flags, or local_addr should be specified.
+           host, port, family, flags, or local_addr should be specified.
        :param config: (optional)
            Paths to OpenSSH server configuration files to load. This
            configuration will be used as a fallback to override the
@@ -9705,7 +9707,7 @@ async def connect_reverse(
        :type port: `int`
        :type tunnel: :class:`SSHClientConnection` or `str`
        :type family: `socket.AF_UNSPEC`, `socket.AF_INET`, or `socket.AF_INET6`
-       :type flags: flags to pass to :meth:`getaddrinfo() <socket.getaddrinfo>`
+       :type flags: flags to pass to :func:`getaddrinfo() <socket.getaddrinfo>`
        :type local_addr: tuple of `str` and `int`
        :type sock: :class:`socket.socket` or `None`
        :type config: `list` of `str`
@@ -9823,7 +9825,7 @@ async def listen(host = '', port: DefTuple[int] = (), *,
        :type port: `int`
        :type tunnel: :class:`SSHClientConnection` or `str`
        :type family: `socket.AF_UNSPEC`, `socket.AF_INET`, or `socket.AF_INET6`
-       :type flags: flags to pass to :meth:`getaddrinfo() <socket.getaddrinfo>`
+       :type flags: flags to pass to :func:`getaddrinfo() <socket.getaddrinfo>`
        :type backlog: `int`
        :type sock: :class:`socket.socket` or `None`
        :type reuse_address: `bool` or `None`
@@ -9921,6 +9923,7 @@ async def listen_reverse(host = '', port: DefTuple[int] = (), *,
        :param sock: (optional)
            A pre-existing socket to use instead of creating and binding
            a new socket. When this is specified, host and port should not
+           be specified.
        :param reuse_address: (optional)
            Whether or not to reuse a local socket in the TIME_WAIT state
            without waiting for its natural timeout to expire. If not
@@ -9962,7 +9965,7 @@ async def listen_reverse(host = '', port: DefTuple[int] = (), *,
        :type port: `int`
        :type tunnel: :class:`SSHClientConnection` or `str`
        :type family: `socket.AF_UNSPEC`, `socket.AF_INET`, or `socket.AF_INET6`
-       :type flags: flags to pass to :meth:`getaddrinfo() <socket.getaddrinfo>`
+       :type flags: flags to pass to :func:`getaddrinfo() <socket.getaddrinfo>`
        :type backlog: `int`
        :type sock: :class:`socket.socket` or `None`
        :type reuse_address: `bool` or `None`
@@ -10009,7 +10012,7 @@ async def create_connection(client_factory: _ClientFactory,
        or specified via an :class:`SSHClientConnectionOptions` object and
        the return value is a tuple of an :class:`SSHClientConnection` and
        :class:`SSHClient` rather than just the connection, mirroring
-       :meth:`asyncio.AbstractEventLoop.create_connection`.
+       :meth:`loop.create_connection() <asyncio.loop.create_connection>`.
 
        :returns: An :class:`SSHClientConnection` and :class:`SSHClient`
 
@@ -10032,7 +10035,7 @@ async def create_server(server_factory: _ServerFactory,
        difference is that the `server_factory` argument is the first
        positional argument in this call rather than being a keyword argument
        or specified via an :class:`SSHServerConnectionOptions` object,
-       mirroring :meth:`asyncio.AbstractEventLoop.create_server`.
+       mirroring :meth:`loop.create_server() <asyncio.loop.create_server>`.
 
     """
 
@@ -10108,7 +10111,7 @@ async def get_server_host_key(
        :param sock: (optional)
            An existing already-connected socket to run SSH over, instead of
            opening up a new connection. When this is specified, none of
-           host, port family, flags, or local_addr should be specified.
+           host, port, family, flags, or local_addr should be specified.
        :param client_version: (optional)
            An ASCII string to advertise to the SSH server as the version of
            this client, defaulting to `'AsyncSSH'` and its version number.
@@ -10142,7 +10145,7 @@ async def get_server_host_key(
        :type tunnel: :class:`SSHClientConnection` or `str`
        :type proxy_command: `str` or `list` of `str`
        :type family: `socket.AF_UNSPEC`, `socket.AF_INET`, or `socket.AF_INET6`
-       :type flags: flags to pass to :meth:`getaddrinfo() <socket.getaddrinfo>`
+       :type flags: flags to pass to :func:`getaddrinfo() <socket.getaddrinfo>`
        :type local_addr: tuple of `str` and `int`
        :type sock: :class:`socket.socket` or `None`
        :type client_version: `str`
@@ -10251,7 +10254,7 @@ async def get_server_auth_methods(
        :param sock: (optional)
            An existing already-connected socket to run SSH over, instead of
            opening up a new connection. When this is specified, none of
-           host, port family, flags, or local_addr should be specified.
+           host, port, family, flags, or local_addr should be specified.
        :param client_version: (optional)
            An ASCII string to advertise to the SSH server as the version of
            this client, defaulting to `'AsyncSSH'` and its version number.
@@ -10277,15 +10280,15 @@ async def get_server_auth_methods(
            configuration options are currently supported.
        :param options: (optional)
            Options to use when establishing the SSH client connection used
-           to retrieve the server host key. These options can be specified
-           either through this parameter or as direct keyword arguments to
-           this function.
+           to retrieve the server's auth methods. These options can be
+           specified either through this parameter or as direct keyword
+           arguments to this function.
        :type host: `str`
        :type port: `int`
        :type tunnel: :class:`SSHClientConnection` or `str`
        :type proxy_command: `str` or `list` of `str`
        :type family: `socket.AF_UNSPEC`, `socket.AF_INET`, or `socket.AF_INET6`
-       :type flags: flags to pass to :meth:`getaddrinfo() <socket.getaddrinfo>`
+       :type flags: flags to pass to :func:`getaddrinfo() <socket.getaddrinfo>`
        :type local_addr: tuple of `str` and `int`
        :type sock: :class:`socket.socket` or `None`
        :type client_version: `str`

@@ -413,7 +413,7 @@ class _AuthServerStub(_AuthConnectionStub):
             return self._success
 
     async def change_password(self, _username, _old_password, _new_password):
-        """Validate password"""
+        """Change password"""
 
         return self._success
 

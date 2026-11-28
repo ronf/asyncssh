@@ -113,7 +113,7 @@ class SSHReader(Generic[AnyStr]):
 
            This method feeds data to the SSH session associated with
            this stream, providing compatibility with the
-           :meth:`feed_data() <asyncio.StreamReader.feed_data>` method
+           ``feed_data()`` method
            on :class:`asyncio.StreamReader`. This is mostly useful
            for testing.
 
@@ -126,7 +126,7 @@ class SSHReader(Generic[AnyStr]):
 
            This method feeds an end-of-file indication to the SSH session
            associated with this stream, providing compatibility with the
-           :meth:`feed_eof() <asyncio.StreamReader.feed_data>` method
+           :meth:`feed_eof() <asyncio.StreamReader.feed_eof>` method
            on :class:`asyncio.StreamReader`. This is mostly useful
            for testing.
 

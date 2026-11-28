@@ -713,7 +713,7 @@ class SSHKey:
            :type serial: `int`
            :type principals: `str` or `list` of `str`
            :type force_command: `str` or `None`
-           :type source_address: list of ip_address and ip_network values
+           :type source_address: `list` of `str`
            :type permit_x11_forwarding: `bool`
            :type permit_agent_forwarding: `bool`
            :type permit_port_forwarding: `bool`
@@ -1053,7 +1053,7 @@ class SSHKey:
 
            Encryption is supported in pkcs1-pem, pkcs8-der, pkcs8-pem,
            and openssh formats. For pkcs1-pem, only the cipher can be
-           specified. For pkcs8-der and pkcs-8, cipher,  hash and PBE
+           specified. For pkcs8-der and pkcs8-pem, cipher, hash and PBE
            version can be specified. For openssh, cipher and rounds
            can be specified.
 

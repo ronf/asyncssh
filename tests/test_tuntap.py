@@ -563,7 +563,7 @@ class _TestTunTap(ServerTestCase):
     @skipUnless(sys.platform == 'darwin', 'only run TapTunOSX tests on macOS')
     @asynctest
     async def test_darwin_open_tap_error(self):
-        """Test sending packets on a layer 2 tunnel on macOS"""
+        """Test error opening a layer 2 tunnel on macOS"""
 
         with self.assertRaises(asyncssh.ChannelOpenError):
             async with self.connect() as conn:

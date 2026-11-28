@@ -230,7 +230,7 @@ Release 2.24.1 (3 Oct 2026)
 
 * Fixed a race condition in server authentication that could result
   in the wrong username being set as the authenticated user. Thanks
-  go to OpenAI security team for reporting this issue and providing
+  go to the OpenAI security team for reporting this issue and providing
   a suggested fix.
 
 * Fixed a possible leak of options across authentication attempts when
@@ -254,7 +254,7 @@ Release 2.24.1 (3 Oct 2026)
   certificate is marked as revoked. Thanks go to Mohammad Thabet Hassan
   for reporting this issue.
 
-* Fixed SSH channels receive window updates to be properly tracked
+* Fixed SSH channel receive window updates to be properly tracked
   when reading on the channel is paused. Thanks go to GitHub user
   Sumit-2004 for reporting this issue.
 
@@ -278,7 +278,7 @@ Release 2.24.0 (27 Jun 2026)
 * Added support for ML-KEM key exchange from the PyCA cryptography
   package when it is available. This avoids the need to have the
   liboqs library installed to use ML-KEM. However, liboqs is still
-  required to support SNTRUP kex exchange.
+  required to support SNTRUP key exchange.
 
 * Fixed an issue with handling of SSH maximum packet size when opening
   a new SSH channel, aborting with a protocol error if a peer attempts
@@ -354,7 +354,7 @@ Release 2.22.0 (21 Dec 2025)
   but this option allows invalid bytes to be removed or replaced.
   Thanks go to GitHub user Le-Syl21 for suggesting this.
 
-* Changed config parser to Ignore subdirectories and parse only plain
+* Changed config parser to ignore subdirectories and parse only plain
   files matching a glob pattern in include directives, better matching
   the behavior of other SSH implementations. Thanks go to Jacopo Nespolo
   for contributing this change.
@@ -367,7 +367,7 @@ Release 2.22.0 (21 Dec 2025)
   Edwards curves, now that these are available in all supported
   versions of the cryptography package.
 
-* Updated asyncssh to use version 2 of the fido2 package, and update
+* Updated asyncssh to use version 2 of the fido2 package, and updated
   minimum Python version to 3.10, required by that updated package.
 
 * Fixed issue with the OpenSSL legacy provider on Windows and
@@ -423,7 +423,7 @@ Release 2.21.0 (2 May 2025)
   to be performed when user authentication completes successfully,
   prior to accepting session requests.
 
-* Added support for the sftp_factory config argument be either a
+* Added support for the sftp_factory config argument to be either a
   callable or a coroutine, allowing async operations to be performed
   when starting up a new SFTP server session.
 
@@ -442,7 +442,7 @@ Release 2.20.0 (17 Feb 2025)
 
 * Added support for specifying an explicit path when configuring
   agent forwarding. Thanks go to Aleksandr Ilin for pointing out
-  that this options supports more than just a boolean value.
+  that this option supports more than just a boolean value.
 
 * Added support for environment variable expansion in SSH config,
   for options which support percent expansion.
@@ -663,7 +663,7 @@ Release 2.15.0 (3 Jul 2024)
   StreamWriter classes to do SSH process redirection. Thanks go to Benjy
   Wiener for reporting this issue and providing feedback on the fix.
 
-* Added is_closed() method SSHClientConnection/SSHServerConnection to
+* Added is_closed() method to SSHClientConnection/SSHServerConnection to
   return whether the associated network connection is closed or not.
 
 * Added support for setting and matching tags in OpenSSH config files.
@@ -672,7 +672,7 @@ Release 2.15.0 (3 Jul 2024)
   opening a new SSHClientConnection. Thanks go to Michael Davis for
   suggesting this added documentation.
 
-* Improved handling CancelledError in SCP, avoiding an issue where
+* Improved handling of CancelledError in SCP, avoiding an issue where
   AsyncSSH could sometimes get stuck waiting for the channel to close.
   Thanks go to Max Orlov for reporting the problem and providing code
   to reproduce it.
@@ -707,7 +707,7 @@ Release 2.14.2 (18 Dec 2023)
   identifying and reporting this vulnerability and providing detailed
   analysis and suggestions about proposed fixes.
 
-* Fixed config parser to properly an optional equals delimiter in all
+* Fixed config parser to properly handle an optional equals delimiter in all
   config arguments. Thanks go to Fawaz Orabi for reporting this issue.
 
 * Fixed TCP send error handling to avoid race condition when receiving
@@ -920,7 +920,7 @@ Release 2.12.0 (10 Aug 2022)
   for reporting this issue.
 
 * Fixed the connection close handler to properly mark channels as fully
-  closed when the peer unexpected closes the connection, allowing
+  closed when the peer unexpectedly closes the connection, allowing
   exceptions to fire if an application continues to try and use
   the channel. Thanks go to Taha Jahangir for reporting this issue and
   suggesting a possible fix.
@@ -1059,7 +1059,7 @@ Release 2.9.0 (23 Jan 2022)
   a server, applications can explicitly enable support for later versions,
   which will be used if both ends of the connection agree. Not all features
   are fully supported, but a number of useful enhancements are now
-  available, including as users and groups specified by name, higher
+  available, including users and groups specified by name, higher
   resolution timestamps, and more granular error reporting.
 
 * Updated documentation to make it clear that keys from a PKCS11 provider
@@ -1092,7 +1092,7 @@ Release 2.8.0 (3 Nov 2021)
   ConnectTimeout config file option has also been updated to use this new
   capability, making it more consistent with OpenSSH's behavior.
 
-* Added the ability to use the passphrase argument specified in a connect
+* Added the ability for the passphrase argument specified in a connect
   call to be used to decrypt keys used to connect to bastion hosts.
   Previously, this argument was only applied when making a connection
   to the main host and encrypted keys could only be used when they
@@ -1293,7 +1293,7 @@ Release 2.5.0 (23 Dec 2020)
 
 * Added support for limiting which identities in an SSH agent will be
   used when making a connection, via a new "agent_identities" config
-  option. This change also adds compatibility with the OpenSSL config
+  option. This change also adds compatibility with the OpenSSH config
   file option "IdentitiesOnly".
 
 * Added support for including Subject Key Identifier and Authority Key
@@ -1422,14 +1422,14 @@ Release 2.3.0 (12 Jul 2020)
   for a "password".
 
 * Added support for providing separate lists of private keys and
-  certificates, rather than requiring them to be specifying together as
+  certificates, rather than requiring them to be specified together as
   a tuple. When this new option is used, AsyncSSH will automatically
   associate the private keys with their corresponding certificates if
   matching certificates are present in the list.
 
 * Added support for the "known_hosts" argument to accept a list of known
   host files, rather than just a single file. Known hosts can also be
-  specified using the GlobalKnownHostFile and UserKnownHostFile config
+  specified using the GlobalKnownHostsFile and UserKnownHostsFile config
   file options, each of which can take multiple filenames.
 
 * Added new "request_tty" option to provide finer grained control over
@@ -1439,7 +1439,7 @@ Release 2.3.0 (12 Jul 2020)
   "force", and "auto" match the values supported by OpenSSH.
 
 * Added new "rdns_lookup" option to control whether the server does a
-  reverse DNS of client addresses to allow matching of clients based
+  reverse DNS lookup of client addresses to allow matching of clients based
   on hostname in authorized keys and config files. When this option
   is disabled (the default), matches can only be based on client IP.
 
@@ -1457,7 +1457,7 @@ Release 2.3.0 (12 Jul 2020)
   for sending the "global-requests-ok" option in these messages when
   AsyncSSH is acting as a client.
 
-* Added support for expansion of '~' home directory expansion when
+* Added support for '~' home directory expansion when
   specifying arguments which contain filenames.
 
 * Added support for time intervals and byte counts to optionally be
@@ -1591,7 +1591,7 @@ Release 2.0.1 (2 Nov 2019)
   listen_reverse and the SSHClientConnection methods create_server,
   create_unix_server, start_server, start_unix_server, forward_local_port,
   forward_local_path, forward_remote_port, forward_remote_path,
-  listen_ssh, and listen_reverse_ssh,
+  listen_ssh, and listen_reverse_ssh.
 
 * Fixed a couple of issues in loading OpenSSH-format certificates which
   were missing a trailing newline.
@@ -1636,7 +1636,7 @@ Release 2.0.0 (26 Oct 2019)
 
 * Removed support for non-async context managers on AsyncSSH connections
   and processes and SFTP client connections and file objects. Callers
-  should use "async with" to invoke the async the context managers on
+  should use "async with" to invoke the async context managers on
   these objects.
 
 * Added support for SSHAgentClient being an async context manager. To
@@ -1651,7 +1651,7 @@ Release 2.0.0 (26 Oct 2019)
   enabled.
 
 * Added is_closing() method to the SSHChannel, SSHProcess, SSHWriter,
-  and SSHSubprocessTransport classes. mirroring the asyncio
+  and SSHSubprocessTransport classes, mirroring the asyncio
   BaseTransport and StreamWriter methods added in Python 3.7.
 
 * Added wait_closed() async method to the SSHWriter class, mirroring
@@ -1768,14 +1768,14 @@ Release 1.16.1 (30 Mar 2019)
   for contributing this improvement!
 
 * Added support for PurePath in a few places that were missed when this
-  support was originally added. Once again, thanks go to Mikhail Terehkov
+  support was originally added. Once again, thanks go to Mikhail Terekhov
   for these fixes.
 
 * Fixed bug in SFTP parallel I/O file reader where it sometimes returned
   EOF prematurely. Thanks go to David G for reporting this problem and
   providing a reproducible test case.
 
-* Fixed test failures seen on Fedora Rawhide. Thanks go to Georg Sauthof
+* Fixed test failures seen on Fedora Rawhide. Thanks go to Georg Sauthoff
   for reporting this issue and providing a test environment to help debug
   it.
 
@@ -1845,7 +1845,7 @@ Release 1.15.1 (21 Jan 2019)
 * Changed SSH client code to only load the default known hosts file if
   it exists. Previously an error was returned if a known_hosts value
   wasn't specified and the default known_hosts file didn't exist. For
-  host validate to work in this case, verification callbacks must be
+  host validation to work in this case, verification callbacks must be
   implemented or other forms of validation such as X.509 trusted CAs
   or GSS-based key exchange must be used.
 
@@ -1873,7 +1873,7 @@ Release 1.15.0 (26 Nov 2018)
   set, this will be passed to the asyncio loop.create_server() call
   which creates listening sockets.
 
-* Added support for "soft" EOF when line editing in enabled so that
+* Added support for "soft" EOF when line editing is enabled so that
   EOF can be signalled multiple times on a channel. When Ctrl-D is
   received on a channel with line editing enabled, EOF is returned
   to the application but the channel remains open and capable of
@@ -1903,7 +1903,7 @@ Release 1.14.0 (8 Sep 2018)
 * Changed license from EPL 1.0 to EPL 2.0 with GPL 2.0 or later as an
   available secondary license.
 
-* Added support for automatically parallelizing large reads and write
+* Added support for automatically parallelizing large reads and writes
   made using the SFTPClientFile class, similar to what was already
   available in the get/put/copy methods of SFTPClient.
 
@@ -1953,7 +1953,7 @@ Release 1.13.3 (23 Jul 2018)
   has been released.
 
 * Updated Travis CI configuration to add Python 3.7 builds, and moved
-  Linux builds on never versions of Python up to xenial.
+  Linux builds on newer versions of Python up to xenial.
 
 * Added missing coroutine decorator in test_channel.
 
@@ -2122,7 +2122,7 @@ Release 1.12.0 (5 Feb 2018)
 * Updated key and certificate comment handling to be less sensitive to
   the encoding of non-ASCII characters. The get_comment() and set_comment()
   functions now take an optional encoding parameter, defaulting to UTF-8
-  but allowing for others encodings. There's also a get_comment_bytes()
+  but allowing for other encodings. There's also a get_comment_bytes()
   function to get the comment data as bytes without performing Unicode
   decoding.
 
@@ -2202,7 +2202,7 @@ Release 1.10.1 (19 May 2017)
 
 * Increased the default number of rounds for OpenSSH-compatible bcrypt
   private key encryption to avoid a warning in the latest version of the
-  bcrypt module, and added a note that the encryption strength scale
+  bcrypt module, and added a note that the encryption strength scales
   linearly with the rounds value, not logarithmically.
 
 * Fixed SCP unit test errors on Windows.
@@ -2212,7 +2212,7 @@ Release 1.10.1 (19 May 2017)
 Release 1.10.0 (5 May 2017)
 ---------------------------
 
-* Added SCP client and server support, The new asyncssh.scp() function
+* Added SCP client and server support. The new asyncssh.scp() function
   can get and put files on a remote SCP server and copy files between
   two or more remote SCP servers, with options similar to what was
   previously supported for SFTP. On the server side, an SFTPServer used
@@ -2345,8 +2345,8 @@ Release 1.7.3 (22 Nov 2016)
 Release 1.7.2 (28 Oct 2016)
 ---------------------------
 
-* Fixed an issue with preserving file access times in SFTP, and update
-  the unit tests to more accurate detect this kind of failure.
+* Fixed an issue with preserving file access times in SFTP, and updated
+  the unit tests to more accurately detect this kind of failure.
 
 * Fixed some markup errors in the documentation.
 
@@ -2419,7 +2419,7 @@ Release 1.6.1 (27 Aug 2016)
   Ed25519 private keys which can be used as SSH user and host keys.
 
 * Removed an unintended dependency in the SSHLineEditor on session objects
-  keep a private member which referenced the corresponding channel.
+  keeping a private member which referenced the corresponding channel.
 
 * Fixed a race condition in SFTP unit tests.
 
@@ -2631,7 +2631,7 @@ Release 1.4.0 (17 Jan 2016)
 * Added new wait_closed() API on SSHConnection to allow applications to wait
   for a connection to be fully closed and updated examples to use it.
 
-* Added a new login_timeout argument when create an SSH server.
+* Added a new login_timeout argument when creating an SSH server.
 
 * Added a missing acknowledgement response when canceling port forwarding
   and fixed a few other issues related to cleaning up port forwarding
@@ -2743,7 +2743,7 @@ Release 1.3.0 (10 Oct 2015)
   and exit signals.
 
 * Added unit tests for the asn1, cipher, compression, ec, kex, known_hosts,
-  mac, and saslprep modules and expended the set of pbe and public_key
+  mac, and saslprep modules and expanded the set of pbe and public_key
   unit tests.
 
 * Fixed a set of issues uncovered by ASN.1 unit tests:

@@ -199,7 +199,7 @@ class _TestPKCS11Auth(_CheckPKCS11Auth):
 
     @asynctest
     async def test_pkcs11_with_replaced_cert(self):
-        """Test authenticating with a PKCS#11 with replaced cert"""
+        """Test authenticating with a PKCS#11 key with replaced cert"""
 
         ckey = asyncssh.load_pkcs11_keys('xxx')[1]
 

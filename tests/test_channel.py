@@ -1112,7 +1112,7 @@ class _TestChannel(ServerTestCase):
 
     @asynctest
     async def test_request_pty_multiple_times(self):
-        """Test requesting multiple a PTY multiple times"""
+        """Test requesting a PTY multiple times"""
 
         with patch('asyncssh.connection.SSHClientChannel', _ClientChannel):
             async with self.connect() as conn:
@@ -1974,7 +1974,7 @@ class _TestChannelNoPTY(ServerTestCase):
 
     @asynctest
     async def test_shell_pty(self):
-        """Test starting a shell that request a PTY"""
+        """Test starting a shell that requests a PTY"""
 
         async with self.connect() as conn:
             with self.assertRaises(asyncssh.ChannelOpenError):
@@ -2310,7 +2310,7 @@ class _TestChannelNoAgentForwarding(ServerTestCase):
 
     @asynctest
     async def test_agent_forwarding_disallowed(self):
-        """Test starting a shell that request a PTY"""
+        """Test agent forwarding being disallowed"""
 
         async with self.connect(agent_forwarding=True) as conn:
             result = await conn.run('agent')

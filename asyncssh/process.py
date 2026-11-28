@@ -1366,8 +1366,8 @@ class SSHClientProcess(SSHProcess[AnyStr], SSHClientStreamSession[AnyStr]):
                * A connected socket object
                * A string or :class:`PurePath <pathlib.PurePath>` containing
                  the name of a file or device to open
-               * `DEVNULL` to discard standard error output
-               * `PIPE` to interactively read standard error output
+               * `DEVNULL` to discard output
+               * `PIPE` to interactively read output
 
            The `stderr` argument also accepts the value `STDOUT` to
            request that standard error output be delivered to stdout.
@@ -1572,7 +1572,7 @@ class SSHClientProcess(SSHProcess[AnyStr], SSHClientStreamSession[AnyStr]):
            to stdout and stderr if those are redirected to pipes.
 
            If the check argument is set to `True`, a non-zero exit
-           status from the process with trigger the :exc:`ProcessError`
+           status from the process will trigger the :exc:`ProcessError`
            exception to be raised.
 
            If a timeout is specified and it expires before the process
@@ -1734,8 +1734,8 @@ class SSHServerProcess(SSHProcess[AnyStr], SSHServerStreamSession[AnyStr]):
                * A connected socket object
                * A string or :class:`PurePath <pathlib.PurePath>` containing
                  the name of a file or device to open
-               * `DEVNULL` to discard standard error output
-               * `PIPE` to interactively read standard error output
+               * `DEVNULL` to discard standard input
+               * `PIPE` to interactively read standard input
 
            The `stdout` and `stderr` arguments can be any of the following:
 
@@ -1746,8 +1746,8 @@ class SSHServerProcess(SSHProcess[AnyStr], SSHServerStreamSession[AnyStr]):
                * A connected socket object
                * A string or :class:`PurePath <pathlib.PurePath>` containing
                  the name of a file or device to open
-               * `DEVNULL` to provide no input to standard input
-               * `PIPE` to interactively write standard input
+               * `DEVNULL` to provide no output
+               * `PIPE` to interactively write output
 
            File objects passed in can be associated with plain files, pipes,
            sockets, or ttys.
@@ -1892,7 +1892,7 @@ class SSHServerProcess(SSHProcess[AnyStr], SSHServerStreamSession[AnyStr]):
 
            This method can be called to report that the process
            terminated abnormally with a signal. A more detailed
-           error message may also provided, along with an indication
+           error message may also be provided, along with an indication
            of whether or not the process dumped core. After
            reporting the signal, the channel is closed.
 

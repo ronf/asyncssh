@@ -1148,7 +1148,7 @@ async def scp(srcpaths: Union[_SCPConnPath, Sequence[_SCPConnPath]],
 
        If preserve is `True`, the access and modification times and
        permissions of the original files and directories are set on the
-       copied files. However, do to the timing of when this information
+       copied files. However, due to the timing of when this information
        is sent, the preserved access time will be what was set on the
        source file before the copy begins. So, the access time on the
        source file will no longer match the destination after the

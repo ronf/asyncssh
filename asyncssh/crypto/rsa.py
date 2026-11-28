@@ -78,7 +78,7 @@ class _RSAKey(CryptoKey):
 
     @property
     def dmq1(self) -> Optional[int]:
-        """Return q modulo p-1"""
+        """Return d modulo q-1"""
 
         return self._priv.dmq1 if self._priv else None
 

@@ -304,7 +304,7 @@ def make_certificate(cert_version, cert_type, key, signing_key, principals,
 
 
 def run(cmd):
-    """Run a shell commands and return the output"""
+    """Run a shell command and return the output"""
 
     try:
         return subprocess.check_output(cmd, shell=True,

@@ -552,7 +552,7 @@ class ObjectIdentifier(DERType):
 
        This object can be initialized from a string of dot-separated
        integer values, representing a hierarchical namespace. All OIDs
-       show have at least two components, with the first being between
+       should have at least two components, with the first being between
        0 and 2 (indicating ITU-T, ISO, or joint assignment). In cases
        where the first component is 0 or 1, the second component must
        be in the range 0 to 39 due to the way these first two components

@@ -77,7 +77,7 @@ class SSHServer:
        is called with an exception representing the reason for the
        disconnect, or `None` if the connection was closed cleanly.
 
-       The method :meth:`begin_auth` can be overridden decide whether
+       The method :meth:`begin_auth` can be overridden to decide whether
        or not authentication is required, and additional callbacks are
        provided for each form of authentication in cases where authentication
        information is not provided in the call to :func:`create_server`.
@@ -1025,9 +1025,9 @@ class SSHServer:
 
            By default, all layer 3 tunnel requests are rejected.
 
-           :param dest_path:
-               The path the client wishes to connect to
-           :type dest_path: `str`
+           :param unit:
+               The unit number of the requested device, or `None`
+           :type unit: `int` or `None`
 
            :returns: One of the following:
 
@@ -1088,9 +1088,9 @@ class SSHServer:
 
            By default, all layer 2 tunnel requests are rejected.
 
-           :param dest_path:
-               The path the client wishes to connect to
-           :type dest_path: `str`
+           :param unit:
+               The unit number of the requested device, or `None`
+           :type unit: `int` or `None`
 
            :returns: One of the following:
 

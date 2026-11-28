@@ -61,7 +61,7 @@ except ImportError: # pragma: no cover
             raise GSSError(0, 0)
 
     class GSSServer(GSSBase): # type: ignore
-        """Stub client class for reporting that GSS is not available"""
+        """Stub server class for reporting that GSS is not available"""
 
         def __init__(self, _host: str, _store: Optional[BytesOrStrDict]):
             raise GSSError(0, 0)

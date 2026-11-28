@@ -443,7 +443,7 @@ class _TestConnection(ServerTestCase):
     @unittest.skipUnless(nc_available, 'Netcat not available')
     @asynctest
     async def test_connect_non_tcp_sock(self):
-        """Test connecting using an non-TCP socket"""
+        """Test connecting using a non-TCP socket"""
 
         sock1, sock2 = socket.socketpair()
 
@@ -881,7 +881,7 @@ class _TestConnection(ServerTestCase):
         """Test callback to validate server CA key"""
 
         def client_factory():
-            """Return an SSHClient which can validate the sevrer CA key"""
+            """Return an SSHClient which can validate the server CA key"""
 
             return _ValidateHostKeyClient(ca_key='skey.pub')
 
@@ -903,7 +903,7 @@ class _TestConnection(ServerTestCase):
         """Test callback to validate server host key returning failure"""
 
         def client_factory():
-            """Return an SSHClient which can validate the sevrer host key"""
+            """Return an SSHClient which can validate the server host key"""
 
             return _ValidateHostKeyClient(host_key='ckey.pub')
 
@@ -916,7 +916,7 @@ class _TestConnection(ServerTestCase):
         """Test callback to validate server CA key returning failure"""
 
         def client_factory():
-            """Return an SSHClient which can validate the sevrer CA key"""
+            """Return an SSHClient which can validate the server CA key"""
 
             return _ValidateHostKeyClient(ca_key='ckey.pub')
 
@@ -1868,7 +1868,7 @@ class _TestConnection(ServerTestCase):
 
     @asynctest
     async def test_no_local_username(self):
-        """Test username being too long in userauth request"""
+        """Test failure when local username can't be determined"""
 
         def _failing_getuser():
             raise KeyError
@@ -2768,7 +2768,7 @@ class _TestServerWithoutCert(ServerTestCase):
         """Test callback to validate server host key"""
 
         def client_factory():
-            """Return an SSHClient which can validate the sevrer host key"""
+            """Return an SSHClient which can validate the server host key"""
 
             return _ValidateHostKeyClient(host_key='skey.pub')
 
@@ -2783,7 +2783,7 @@ class _TestServerWithoutCert(ServerTestCase):
         """Test callback to validate server host key with alg list"""
 
         def client_factory():
-            """Return an SSHClient which can validate the sevrer host key"""
+            """Return an SSHClient which can validate the server host key"""
 
             return _ValidateHostKeyClient(host_key='skey.pub')
 
@@ -2799,7 +2799,7 @@ class _TestServerWithoutCert(ServerTestCase):
         """Test validation with default server host key algs"""
 
         def client_factory():
-            """Return an SSHClient which can validate the sevrer host key"""
+            """Return an SSHClient which can validate the server host key"""
 
             return _ValidateHostKeyClient(host_key='skey.pub')
 

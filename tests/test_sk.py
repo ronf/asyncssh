@@ -249,8 +249,8 @@ class _TestSKAuthResidentKeys(_CheckSKAuth):
             pass
 
     @asynctest
-    async def test_koad_resident_user_match(self):
-        """Test loading resident keys matching a specific user"""
+    async def test_load_resident_user_match_no_connect(self):
+        """Test loading resident keys for a specific user without connecting"""
 
         self.assertIsNotNone(asyncssh.load_resident_keys(b'123456',
                                                          user='AsyncSSH'))

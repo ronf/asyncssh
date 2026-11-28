@@ -121,7 +121,7 @@ class _TestX509(unittest.TestCase):
         self.assertEqual(cert.host_principals, ['host1', 'host2'])
 
     def test_principal_in_common_name(self):
-        """Test X.509 certificate generation with user principals"""
+        """Test X.509 certificate generation with principal in common name"""
 
         cert = self.generate_certificate(subject='CN=name')
 

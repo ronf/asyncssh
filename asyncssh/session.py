@@ -89,11 +89,11 @@ class SSHSession(Generic[AnyStr]):
            method returns `True`, the channel remains half open and data
            may still be sent. Otherwise, the channel is automatically closed
            after this method returns. This is the default behavior for
-           classes derived directly from :class:`SSHSession`, but not when
-           using the higher-level streams API. Because input is buffered
-           in that case, streaming sessions enable half-open channels to
-           allow applications to respond to input read after an end-of-file
-           indication is received.
+           applications which subclass this session class directly, but
+           not when using the higher-level streams API. Because input is
+           buffered in that case, streaming sessions enable half-open
+           channels to allow applications to respond to input read after
+           an end-of-file indication is received.
 
         """
 
@@ -431,7 +431,7 @@ class SSHServerSession(SSHSession[AnyStr]):
         """The client has sent a soft EOF
 
            This method is called by the line editor when the client
-           send a soft EOF (Ctrl-D on an empty input line).
+           sends a soft EOF (Ctrl-D on an empty input line).
 
            By default, soft EOF will trigger an EOF to an outstanding
            read call but still allow additional input to be received

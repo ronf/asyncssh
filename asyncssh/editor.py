@@ -850,7 +850,7 @@ class SSHLineEditorChannel:
         self._editor.set_input('', 0)
 
     def set_input(self, line: str, pos: int) -> None:
-        """Clear input line
+        """Set input line
 
            This method sets the current input line and cursor position.
 
@@ -869,7 +869,7 @@ class SSHLineEditorChannel:
     def set_line_mode(self, line_mode: bool) -> None:
         """Enable/disable input line editing
 
-           This method enabled or disables input line editing. When set,
+           This method enables or disables input line editing. When set,
            only full lines of input are sent to the session, and each
            line of input can be edited before it is sent.
 
@@ -892,7 +892,7 @@ class SSHLineEditorChannel:
            input line editing is enabled.
 
            :param echo:
-               Whether or not input to echo input as it is entered
+               Whether or not to echo input as it is entered
            :type echo: `bool`
 
         """

@@ -954,7 +954,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         """Write a list of data bytes on the channel
 
            This method can be called to write a list (or any iterable) of
-           data bytes to the channel. It is functionality equivalent to
+           data bytes to the channel. It is functionally equivalent to
            calling :meth:`write` on each element in the list.
 
            :param list_of_data:
@@ -1994,7 +1994,7 @@ class SSHServerChannel(SSHChannel, Generic[AnyStr]):
         """Write a list of data bytes to stderr
 
            This method can be called to write a list (or any iterable) of
-           data bytes to the channel. It is functionality equivalent to
+           data bytes to the channel. It is functionally equivalent to
            calling :meth:`write_stderr` on each element in the list.
 
         """
@@ -2032,7 +2032,7 @@ class SSHServerChannel(SSHChannel, Generic[AnyStr]):
 
            This method can be called to report that the process
            terminated abnormally with a signal. A more detailed
-           error message may also provided, along with an indication
+           error message may also be provided, along with an indication
            of whether or not the process dumped core. After
            reporting the signal, the channel is closed.
 

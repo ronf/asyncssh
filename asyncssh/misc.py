@@ -818,7 +818,7 @@ class IllegalUserName(DisconnectError):
     """SSH illegal user name
 
        This exception is raised when an error occurs while processing
-       the username sent during the SSL handshake.
+       the username sent during the SSH handshake.
 
        :param reason:
            Details about the illegal username
@@ -878,7 +878,7 @@ class PermissionDenied(DisconnectError):
        remaining to complete SSH client authentication.
 
        :param reason:
-           Details about the SSH protocol error detected
+           Details about the authentication failure
        :param lang: (optional)
            The language the reason is in
        :type reason: `str`

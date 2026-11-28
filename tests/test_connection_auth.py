@@ -626,7 +626,7 @@ class _TestGSSAuthStoreWindows(ServerTestCase):
 @unittest.skipUnless(gss_available, 'GSS not available')
 @patch_gss
 class _TestGSSServerAuthDisabled(ServerTestCase):
-    """Unit tests for with GSS key exchange and auth disabled on server"""
+    """Unit tests with GSS key exchange and auth disabled on server"""
 
     @classmethod
     async def start_server(cls):
@@ -675,7 +675,7 @@ class _TestGSSServerError(ServerTestCase):
 @unittest.skipUnless(gss_available, 'GSS not available')
 @patch_gss
 class _TestGSSFQDN(ServerTestCase):
-    """Unit tests for GSS server error"""
+    """Unit tests for GSS FQDN lookup"""
 
     @classmethod
     async def start_server(cls):
@@ -2234,7 +2234,7 @@ class _TestPasswordAuth(ServerTestCase):
 
     @asynctest
     async def test_password_auth_failure(self):
-        """Test _failure connecting with password authentication"""
+        """Test failure connecting with password authentication"""
 
         with self.assertRaises(asyncssh.PermissionDenied):
             await self.connect(username='pw', password='badpw',
@@ -2417,7 +2417,7 @@ class _TestKbdintAuth(ServerTestCase):
 
     @asynctest
     async def test_disabled_trivial_kbdint_no_prompts(self):
-        """Test disabled trivial with no keyboard-interactive prompts"""
+        """Test disabled trivial auth with no keyboard-interactive prompts"""
 
         with self.assertRaises(asyncssh.PermissionDenied):
             await self.connect(username='none', password='kbdint',
@@ -2532,7 +2532,7 @@ class _TestServerLoginTimeoutExceeded(ServerTestCase):
 
     @asynctest
     async def test_server_login_timeout_exceeded(self):
-        """Test server_login timeout exceeded"""
+        """Test server login timeout exceeded"""
 
         def client_factory():
             """Return an SSHClient that delays before providing a key"""

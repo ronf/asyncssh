@@ -272,10 +272,10 @@ def create_sshsig(key: KeyPairListArg, data: BytesOrFilePath, *,
            The namespace the hash should be created for, defaulting to
            `'file'`.
        :param raw: (optional)
-           Whether to return the signature as a raw SSH blob or as a
+           Whether to return the signature as a raw SSH blob or as
            "armored" base64 encoded data with a PEM-style header and
            footer. This defaults to `False`, which returns the signature
-           in standard "amored" format.
+           in standard "armored" format.
        :type key: *see* :ref:`SpecifyingPrivateKeys`
        :type data: `bytes` or `str`
        :type is_hashed: `bool`
@@ -356,11 +356,12 @@ def validate_sshsig(data: BytesOrFilePath, sig: BytesOrFilePath,
            A mapping from principals to allowed public keys or certificates.
        :param is_hashed: (optional)
            Whether or not hashing has already been performed on the data
-           passed in. This can be useful when signing large blocks of data
-           which have already had a hash calculated on them. If set to
-           `True`, the `data` argument must be a byte string of the length
-           required by the specified `hash_name`. This defaults to `False`,
-           meaning that hashing will be performed on the data before signing.
+           passed in. This can be useful when validating large blocks of
+           data which have already had a hash calculated on them. If set
+           to `True`, the `data` argument must be a byte string of the
+           length required by the specified `hash_name`. This defaults to
+           `False`, meaning that hashing will be performed on the data
+           before validating.
        :type data: `PurePath`, `str`, or `bytes`
        :type sig: `PurePath`, `str`, or `bytes`
        :type principal: `str`

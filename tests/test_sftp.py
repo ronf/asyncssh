@@ -242,7 +242,7 @@ class _WriteCloseServerHandler(SFTPServerHandler):
     """Close the SFTP session in the middle of a write request"""
 
     async def _process_packet(self, pkttype, pktid, packet):
-        """Close the session when a file close request is received"""
+        """Close the session when a file write request is received"""
 
         if pkttype == FXP_WRITE:
             await self._cleanup(None)
@@ -256,7 +256,7 @@ class _ReorderReadServerHandler(SFTPServerHandler):
     _request = 'delay'
 
     async def _process_packet(self, pkttype, pktid, packet):
-        """Close the session when a file close request is received"""
+        """Reorder the first two read requests"""
 
         if pkttype == FXP_READ:
             if self._request == 'delay':
@@ -275,7 +275,7 @@ class _ReorderReadServerHandler(SFTPServerHandler):
 
 
 class _CheckPropSFTPServer(SFTPServer):
-    """Return an FTP server which checks channel properties"""
+    """Return an SFTP server which checks channel properties"""
 
     def listdir(self, _path):
         """List the contents of a directory"""
@@ -285,7 +285,7 @@ class _CheckPropSFTPServer(SFTPServer):
 
 
 class _ChrootSFTPServer(SFTPServer):
-    """Return an FTP server with a changed root"""
+    """Return an SFTP server with a changed root"""
 
     def __init__(self, chan):
         os.mkdir('chroot')
@@ -1773,7 +1773,7 @@ class _TestSFTP(_CheckSFTP):
         """Test getting attributes on a filesystem
 
            We can't compare the values returned by a live statvfs call since
-           they can change at any time. See the separate _TestSFTStatPVFS
+           they can change at any time. See the separate _TestSFTPStatVFS
            class for a more complete test, but this is left in for code
            coverage purposes.
 
@@ -3447,7 +3447,7 @@ class _TestSFTP(_CheckSFTP):
         """Test getting attributes on the filesystem containing an open file
 
            We can't compare the values returned by a live statvfs call since
-           they can change at any time. See the separate _TestSFTStatPVFS
+           they can change at any time. See the separate _TestSFTPStatVFS
            class for a more complete test, but this is left in for code
            coverage purposes.
 
@@ -3839,7 +3839,7 @@ class _TestSFTP(_CheckSFTP):
         """Test sending an extension in version 3 init request"""
 
         async def _init_extension_start(self):
-            """Send an init request with missing version"""
+            """Send an init request with an extension"""
 
             self.send_packet(FXP_INIT, None, UInt32(3), String(b'xxx'),
                              String(b'1'))
@@ -4240,7 +4240,7 @@ class _TestSFTP(_CheckSFTP):
         """Test no media error in SFTPv4"""
 
         def _write_error(self, file_obj, offset, data):
-            """Return read-only FS error when writing to a file"""
+            """Return no media error when writing to a file"""
 
             raise SFTPNoMedia('No media in requested drive')
 
@@ -4400,7 +4400,7 @@ class _TestSFTP(_CheckSFTP):
         """Test file corrupt error in SFTPv6"""
 
         def _open56_error(self, path, desired_access, flags, attrs):
-            """Return file corrupt  error when opening a file"""
+            """Return file corrupt error when opening a file"""
 
             raise SFTPFileCorrupt('Filesystem is corrupt')
 
@@ -4512,7 +4512,7 @@ class _TestSFTP(_CheckSFTP):
         """Test setting permissions on a symlink with follow_symlinks off"""
 
         def chmod_error(path, mode, *, follow_symlinks=True):
-            """Raise an error when attempting to call chown"""
+            """Raise an error when attempting to call chmod"""
 
             raise NotImplementedError
 
@@ -4531,7 +4531,7 @@ class _TestSFTP(_CheckSFTP):
         """Test setting times on a symlink with follow_symlinks off"""
 
         def utime_error(path, *, ns, follow_symlinks=True):
-            """Raise an error when attempting to call chown"""
+            """Raise an error when attempting to call utime"""
 
             raise NotImplementedError
 
@@ -4619,7 +4619,7 @@ class _TestSFTPChroot(_CheckSFTP):
 
     @sftp_test
     async def test_chroot_copy(self, sftp):
-        """Test copying a file to an FTP server with a changed root"""
+        """Test copying a file to an SFTP server with a changed root"""
 
         try:
             self._create_file('src')
@@ -4706,7 +4706,7 @@ class _TestSFTPChroot(_CheckSFTP):
 
     @sftp_test
     async def test_chroot_readlink(self, sftp):
-        """Test reading symlinks on an FTP server with a changed root"""
+        """Test reading symlinks on an SFTP server with a changed root"""
 
         if not self._symlink_supported: # pragma: no cover
             raise unittest.SkipTest('symlink not available')
@@ -5639,11 +5639,11 @@ class _TestSFTPIOError(_CheckSFTP):
 
 
 class _TestSFTPSmallBlockSize(_CheckSFTP):
-    """Unit test for SFTP server returning file I/O error"""
+    """Unit test for SFTP server with a small block size"""
 
     @classmethod
     async def start_server(cls):
-        """Start an SFTP server which returns file I/O errors"""
+        """Start an SFTP server which uses a small block size"""
 
         return (await cls.create_server(
             sftp_factory=_SmallBlockSizeSFTPServer))
@@ -5802,7 +5802,7 @@ class _TestSFTPLargeListDir(_CheckSFTP):
 
     @classmethod
     async def start_server(cls):
-        """Start an SFTP server which returns file I/O errors"""
+        """Start an SFTP server which returns a large listdir result"""
 
         return await cls.create_server(sftp_factory=_LargeDirSFTPServer)
 
@@ -6686,7 +6686,7 @@ class _TestSCP(_CheckSCP):
 
     @asynctest
     async def test_invalid_t_argument(self):
-        """Test running SCP with invalid argument to C request"""
+        """Test running SCP with invalid argument to T request"""
 
         async with self.connect() as conn:
             result = await conn.run('scp -t -p dst', input='T\n')
@@ -6959,7 +6959,7 @@ class _TestSCPErrors(_CheckSCP):
 
     @asynctest
     async def test_get_invalid_filename_response(self):
-        """Test receiving directory when recurse wasn't requested"""
+        """Test receiving an invalid filename in an SCP response"""
 
         try:
             with self.assertRaises((SFTPBadMessage, SFTPConnectionLost)):
@@ -7064,7 +7064,7 @@ class _TestSCPErrors(_CheckSCP):
 
     @asynctest
     async def test_get_t_without_preserve(self):
-        """Test getting timestamps with requesting preserve"""
+        """Test getting timestamps without requesting preserve"""
 
         try:
             await scp((self._scp_server, 'get_t_without_preserve'), 'dst')

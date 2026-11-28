@@ -250,7 +250,8 @@ if pkcs11_available:
                .. note:: If you have an active asyncio event loop at
                          the time you call this function, you may want
                          to consider running it via a call to
-                         :meth:`asyncio.AbstractEventLoop.run_in_executor`.
+                         :meth:`loop.run_in_executor()
+                         <asyncio.loop.run_in_executor>`.
                          While retrieving the keys generally takes only a
                          fraction of a second, calling this function
                          directly could block asyncio event processing
@@ -283,7 +284,7 @@ if pkcs11_available:
            :type key_label: `str`
            :type key_id: `bytes` or `str`
 
-           :returns: list of class:`SSHKeyPair`
+           :returns: list of :class:`SSHKeyPair`
 
         """
 

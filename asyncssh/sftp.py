@@ -1081,10 +1081,10 @@ class SFTPError(Error):
        :ref:`SFTP error codes <SFTPErrorCodes>`.
 
        :param code:
-           Disconnect reason, taken from :ref:`disconnect reason
-           codes <DisconnectReasons>`
+           Error code, taken from :ref:`SFTP error codes
+           <SFTPErrorCodes>`
        :param reason:
-           A human-readable reason for the disconnect
+           A human-readable reason for the error
        :param lang: (optional)
            The language the reason is in
        :type code: `int`
@@ -1660,7 +1660,6 @@ class SFTPDeletePending(SFTPError):
 
        This exception is raised when an operation was attempted
        on a file for which a delete operation is pending.
-       another process.
 
        :param reason:
            Details about the file being deleted
@@ -3874,9 +3873,9 @@ class SFTPClientFile:
            :param gid:
                The new group id to assign to the file
            :param owner:
-               The new owner to assign to the file (SFTPv4 only)
+               The new owner to assign to the file (SFTPv4+)
            :param group:
-               The new group to assign to the file (SFTPv4 only)
+               The new group to assign to the file (SFTPv4+)
            :type uid: `int`
            :type gid: `int`
            :type owner: `str`
@@ -4952,7 +4951,7 @@ class SFTPClient:
            If ignore_errors is set, errors are ignored. Otherwise,
            if onerror is set, it will be called with arguments of
            the function which failed, the path it failed on, and
-           exception information returns by :func:`sys.exc_info()`.
+           exception information returned by :func:`sys.exc_info()`.
 
            If follow_symlinks is set, files or directories pointed at by
            symlinks (and their subdirectories, if any) will be removed
@@ -5287,7 +5286,7 @@ class SFTPClient:
            :param path:
                The path of the remote file or directory to get attributes for
            :param flags: (optional)
-               Flags indicating attributes of interest (SFTPv4 only)
+               Flags indicating attributes of interest (SFTPv4+)
            :param follow_symlinks: (optional)
                Whether or not to follow symbolic links
            :type path: :class:`PurePath <pathlib.PurePath>`, `str`, or `bytes`
@@ -5317,7 +5316,7 @@ class SFTPClient:
                The path of the remote file, directory, or link to get
                attributes for
            :param flags: (optional)
-               Flags indicating attributes of interest (SFTPv4 only)
+               Flags indicating attributes of interest (SFTPv4+)
            :type path: :class:`PurePath <pathlib.PurePath>`, `str`, or `bytes`
            :type flags: `int`
 
@@ -5344,8 +5343,11 @@ class SFTPClient:
                The path of the remote file or directory to set attributes for
            :param attrs:
                File attributes to set
+           :param follow_symlinks: (optional)
+               Whether or not to follow symbolic links
            :type path: :class:`PurePath <pathlib.PurePath>`, `str`, or `bytes`
            :type attrs: :class:`SFTPAttrs`
+           :type follow_symlinks: `bool`
 
            :raises: :exc:`SFTPError` if the server returns an error
 
@@ -5423,9 +5425,9 @@ class SFTPClient:
            :param gid:
                The new group id to assign to the file
            :param owner:
-               The new owner to assign to the file (SFTPv4 only)
+               The new owner to assign to the file (SFTPv4+)
            :param group:
-               The new group to assign to the file (SFTPv4 only)
+               The new group to assign to the file (SFTPv4+)
            :param follow_symlinks: (optional)
                Whether or not to follow symbolic links
            :type path: :class:`PurePath <pathlib.PurePath>`, `str`, or `bytes`
@@ -5485,7 +5487,7 @@ class SFTPClient:
         """Change the timestamps of a remote file, directory, or symlink
 
            This method changes the access and modify times of a remote file,
-           directory, or symlink. If neither `times` nor '`ns` is provided,
+           directory, or symlink. If neither `times` nor `ns` is provided,
            the times will be changed to the current time.
 
            If the path provided is a symlink and follow_symlinks is `True`,
@@ -5575,7 +5577,7 @@ class SFTPClient:
             if attrs.atime is not None else None
 
     async def getcrtime(self, path: _SFTPPath) -> Optional[float]:
-        """Return the creation time of a remote file or directory (SFTPv4 only)
+        """Return the creation time of a remote file or directory (SFTPv4+)
 
            :param path:
                The remote path to check
@@ -6083,7 +6085,7 @@ class SFTPClient:
         """Create a remote symbolic link
 
            This method creates a symbolic link. The argument order here
-           matches the standard Python :meth:`os.symlink` call. The
+           matches the standard Python :func:`os.symlink` call. The
            argument order sent on the wire is automatically adapted
            depending on the version information sent by the server, as
            a number of servers (OpenSSH in particular) did not follow
@@ -7948,7 +7950,7 @@ class SFTPServer:
 
            :param file_obj:
                The file or directory object to close
-           :type file_obj: file
+           :type file_obj: :term:`file object`
 
            :raises: :exc:`SFTPError` to return an error to the client
 
@@ -7968,7 +7970,7 @@ class SFTPServer:
                The offset from the beginning of the file to begin reading
            :param size:
                The number of bytes to read
-           :type file_obj: file
+           :type file_obj: :term:`file object`
            :type offset: `int`
            :type size: `int`
 
@@ -7992,7 +7994,7 @@ class SFTPServer:
                The offset from the beginning of the file to begin writing
            :param data:
                The data to write to the file
-           :type file_obj: file
+           :type file_obj: :term:`file object`
            :type offset: `int`
            :type data: `bytes`
 
@@ -8032,7 +8034,7 @@ class SFTPServer:
 
            :param file_obj:
                The file to get attributes for
-           :type file_obj: file
+           :type file_obj: :term:`file object`
 
            :returns: An :class:`SFTPAttrs` or an os.stat_result containing
                      the file attributes
@@ -8099,7 +8101,7 @@ class SFTPServer:
                The file to set attributes for
            :param attrs:
                File attributes to set on the file
-           :type file_obj: file
+           :type file_obj: :term:`file object`
            :type attrs: :class:`SFTPAttrs`
 
            :raises: :exc:`SFTPError` to return an error to the client
@@ -8425,7 +8427,7 @@ class SFTPServer:
 
            :param file_obj:
                The open file to get file system attributes for
-           :type file_obj: file
+           :type file_obj: :term:`file object`
 
            :returns: An :class:`SFTPVFSAttrs` or an os.statvfs_result
                      containing the file system attributes
@@ -8446,7 +8448,7 @@ class SFTPServer:
 
            :param file_obj:
                The open file containing the data to flush to disk
-           :type file_obj: file
+           :type file_obj: :term:`file object`
 
            :raises: :exc:`SFTPError` to return an error to the client
 
@@ -8628,7 +8630,7 @@ class SFTPServerFile:
                         _exc_value: Optional[BaseException],
                         _traceback: Optional[TracebackType]) -> \
             bool: # pragma: no cover
-        """Wait for client close when used as an async context manager"""
+        """Wait for file close when used as an async context manager"""
 
         await self.close()
         return False

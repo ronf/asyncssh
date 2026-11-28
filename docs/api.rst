@@ -35,7 +35,7 @@ credentials provided by clients.
 
 Once an SSH client connection is established and authentication is successful,
 multiple simultaneous channels can be opened on it.  This is accomplished
-calling methods such as :meth:`create_session()
+by calling methods such as :meth:`create_session()
 <SSHClientConnection.create_session>`, :meth:`create_connection()
 <SSHClientConnection.create_connection>`, :meth:`create_unix_connection()
 <SSHClientConnection.create_unix_connection>`, :meth:`create_tun()
@@ -342,6 +342,7 @@ Connection Classes
    .. automethod:: forward_socks
    .. automethod:: forward_tun
    .. automethod:: forward_tap
+   .. automethod:: forward_connection
    =========================================== =
 
    =========================== =
@@ -746,15 +747,16 @@ Channel Classes
    .. autoattribute:: logger
    ========================= =
 
-   =============================== =
+   ===================================== =
    General channel info methods
-   =============================== =
+   ===================================== =
    .. automethod:: get_extra_info
    .. automethod:: set_extra_info
    .. automethod:: get_environment
+   .. automethod:: get_environment_bytes
    .. automethod:: get_command
    .. automethod:: get_subsystem
-   =============================== =
+   ===================================== =
 
    ============================== =
    Client channel read methods
@@ -804,15 +806,16 @@ Channel Classes
    .. autoattribute:: logger
    ======================================================================= =
 
-   =============================== =
+   ===================================== =
    General channel info methods
-   =============================== =
+   ===================================== =
    .. automethod:: get_extra_info
    .. automethod:: set_extra_info
    .. automethod:: get_environment
+   .. automethod:: get_environment_bytes
    .. automethod:: get_command
    .. automethod:: get_subsystem
-   =============================== =
+   ===================================== =
 
    ================================== =
    Server channel info methods
@@ -1588,10 +1591,10 @@ for the OpenSSH config options that AsyncSSH supports.
 
 AsyncSSH also supports "Host" and "Match" conditional blocks. As with
 the config options themselves, not all match criteria  are supported,
-but the supported criteria should function similar to OpenSSH.
+but the supported criteria should function similarly to OpenSSH.
 
 AsyncSSH also supports the "Include" directive, to allow one config
-file trigger the loading of others. As in OpenSSH, wildcards in
+file to trigger the loading of others. As in OpenSSH, wildcards in
 included paths don't match hidden files or directories unless the
 pattern explicitly begins with a '.', and matching files are loaded
 in sorted order. As an extension, AsyncSSH also allows a path
@@ -1673,7 +1676,7 @@ For the "Match" conditional, the following criteria are currently supported:
                :func:`connect` and :func:`listen`.
 
 Match criteria can be negated by prefixing the criteria name with '!'.
-This will negate the criteria and causing the match block to be evaluated
+This will negate the criteria and cause the match block to be evaluated
 only if the negated criteria all fail to match.
 
 The following client config token expansions are currently supported:
@@ -1786,7 +1789,7 @@ For the "Match" conditional, the following criteria are currently supported:
                :func:`connect` and :func:`listen`.
 
 Match criteria can be negated by prefixing the criteria name with '!'.
-This will negate the criteria and causing the match block to be evaluated
+This will negate the criteria and cause the match block to be evaluated
 only if the negated criteria all fail to match.
 The following server config token expansions are currently supported:
 
@@ -1837,7 +1840,7 @@ Known Hosts
 
 AsyncSSH supports OpenSSH-style known_hosts files, including both
 plain and hashed host entries. Regular and negated host patterns are
-supported in plain entries. AsyncSSH also supports the ``@cert_authority``
+supported in plain entries. AsyncSSH also supports the ``@cert-authority``
 marker to indicate keys and certificates which should be trusted as
 certificate authorities and the ``@revoked`` marker to indicate keys and
 certificates which should be explicitly reported as no longer trusted.
@@ -1965,7 +1968,7 @@ string by calling :func:`import_allowed_signers` or read from files by
 calling :func:`read_allowed_signers`.
 
 Each line in allowed signers should consist of a wildcard pattern of
-principal names, an optional comma-separate list of options and a
+principal names, an optional comma-separated list of options and a
 public key or certificate in OpenSSH format. These fields should be
 separated by whitespace.
 
