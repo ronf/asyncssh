@@ -9,10 +9,10 @@ Asking questions
 
 If you have a general question about how to use AsyncSSH, you are welcome
 to post it to the end-user mailing list at `asyncssh-users@googlegroups.com
-<http://groups.google.com/d/forum/asyncssh-users>`_. If you have a question
+<https://groups.google.com/g/asyncssh-users>`_. If you have a question
 related to the development of AsyncSSH, you can post it to the development
 mailing list at `asyncssh-dev@googlegroups.com
-<http://groups.google.com/d/forum/asyncssh-dev>`_.
+<https://groups.google.com/g/asyncssh-dev>`_.
 
 You are also welcome to use the AsyncSSH `issue tracker
 <https://github.com/ronf/asyncssh/issues>`_ to ask questions.
@@ -60,7 +60,7 @@ a few lines I strongly recommend coordinating up front.
 
 Any code you submit will need to be provided with a compatible license.
 AsyncSSH code is currently released under the `Eclipse Public License
-v2.0 <http://www.eclipse.org/legal/epl-2.0/>`_. Before submitting
+v2.0 <https://www.eclipse.org/legal/epl-2.0/>`_. Before submitting
 a pull request, make sure to indicate that you are ok with releasing
 your code under this license and how you'd like to be listed in the
 contributors list.

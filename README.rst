@@ -1,9 +1,9 @@
-.. image:: https://readthedocs.org/projects/asyncssh/badge/?version=latest
+.. image:: https://app.readthedocs.org/projects/asyncssh/badge/?version=latest
     :target: https://asyncssh.readthedocs.io/en/latest/?badge=latest
     :alt: Documentation Status
 
 .. image:: https://img.shields.io/pypi/v/asyncssh.svg
-    :target: https://pypi.python.org/pypi/asyncssh/
+    :target: https://pypi.org/project/asyncssh/
     :alt: AsyncSSH PyPI Project
 
 
@@ -30,7 +30,7 @@ asyncio framework.
 
 Check out the `examples`__ to get started!
 
-__ http://asyncssh.readthedocs.io/en/stable/#client-examples
+__ https://asyncssh.readthedocs.io/en/stable/#client-examples
 
 Features
 --------
@@ -90,16 +90,16 @@ Features
 * Designed to be easy to extend to support new forms of key exchange,
   authentication, encryption, and compression algorithms
 
-__ http://asyncssh.readthedocs.io/en/stable/api.html#key-exchange-algorithms
-__ http://asyncssh.readthedocs.io/en/stable/api.html#encryption-algorithms
-__ http://asyncssh.readthedocs.io/en/stable/api.html#mac-algorithms
-__ http://asyncssh.readthedocs.io/en/stable/api.html#compression-algorithms
-__ http://asyncssh.readthedocs.io/en/stable/api.html#public-key-support
-__ http://asyncssh.readthedocs.io/en/stable/api.html#ssh-agent-support
-__ http://asyncssh.readthedocs.io/en/stable/api.html#config-file-support
-__ http://asyncssh.readthedocs.io/en/stable/api.html#known-hosts
-__ http://asyncssh.readthedocs.io/en/stable/api.html#authorized-keys
-__ http://asyncssh.readthedocs.io/en/stable/api.html#sshsig-support
+__ https://asyncssh.readthedocs.io/en/stable/api.html#key-exchange-algorithms
+__ https://asyncssh.readthedocs.io/en/stable/api.html#encryption-algorithms
+__ https://asyncssh.readthedocs.io/en/stable/api.html#mac-algorithms
+__ https://asyncssh.readthedocs.io/en/stable/api.html#compression-algorithms
+__ https://asyncssh.readthedocs.io/en/stable/api.html#public-key-support
+__ https://asyncssh.readthedocs.io/en/stable/api.html#ssh-agent-support
+__ https://asyncssh.readthedocs.io/en/stable/api.html#config-file-support
+__ https://asyncssh.readthedocs.io/en/stable/api.html#known-hosts
+__ https://asyncssh.readthedocs.io/en/stable/api.html#authorized-keys
+__ https://asyncssh.readthedocs.io/en/stable/api.html#sshsig-support
 
 License
 -------
@@ -112,7 +112,7 @@ This package is released under the following terms:
   the terms of the Eclipse Public License v2.0 which accompanies this
   distribution and is available at:
 
-    http://www.eclipse.org/legal/epl-2.0/
+    https://www.eclipse.org/legal/epl-2.0/
 
   This program may also be made available under the following secondary
   licenses when the conditions for such availability set forth in the
@@ -124,7 +124,7 @@ This package is released under the following terms:
   SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-or-later
 
 For more information about this license, please see the `Eclipse
-Public License FAQ <https://www.eclipse.org/legal/epl-2.0/faq.php>`_.
+Public License FAQ <https://www.eclipse.org/legal/epl-2.0/faq/>`_.
 
 Prerequisites
 -------------
@@ -149,7 +149,7 @@ Optional Extras
 There are some optional modules you can install to enable additional
 functionality:
 
-* Install bcrypt from https://pypi.python.org/pypi/bcrypt
+* Install bcrypt from https://pypi.org/project/bcrypt/
   if you want support for OpenSSH private key encryption.
 
 * Install fido2 from https://pypi.org/project/fido2 if you want support
@@ -161,7 +161,7 @@ functionality:
 * Install python-pkcs11 from https://pypi.org/project/python-pkcs11 if
   you want support for accessing PIV keys on PKCS#11 security tokens.
 
-* Install gssapi from https://pypi.python.org/pypi/gssapi if you
+* Install gssapi from https://pypi.org/project/gssapi/ if you
   want support for GSSAPI key exchange and authentication on UNIX.
 
 * Install liboqs from https://github.com/open-quantum-safe/liboqs
@@ -171,10 +171,10 @@ functionality:
 * Install libnettle from http://www.lysator.liu.se/~nisse/nettle/
   if you want support for UMAC cryptographic hashes.
 
-* Install pyOpenSSL from https://pypi.python.org/pypi/pyOpenSSL
+* Install pyOpenSSL from https://pypi.org/project/pyOpenSSL/
   if you want support for X.509 certificate authentication.
 
-* Install pywin32 from https://pypi.python.org/pypi/pywin32 if you
+* Install pywin32 from https://pypi.org/project/pywin32/ if you
   want support for using the Pageant agent or support for GSSAPI
   key exchange and authentication on Windows.
 
@@ -226,6 +226,6 @@ Three mailing lists are available for AsyncSSH:
 * `asyncssh-dev@googlegroups.com`__: Development discussions
 * `asyncssh-users@googlegroups.com`__: End-user discussions
 
-__ http://groups.google.com/d/forum/asyncssh-announce
-__ http://groups.google.com/d/forum/asyncssh-dev
-__ http://groups.google.com/d/forum/asyncssh-users
+__ https://groups.google.com/g/asyncssh-announce
+__ https://groups.google.com/g/asyncssh-dev
+__ https://groups.google.com/g/asyncssh-users
