@@ -181,7 +181,7 @@ def set_log_level(level: Union[int, str]) -> None:
     """Set the AsyncSSH log level
 
        This function sets the log level of the AsyncSSH logger. It
-       defaults to `'NOTSET`', meaning that it will track the debug
+       defaults to ``'NOTSET``', meaning that it will track the debug
        level set on the root Python logger.
 
        For additional control over the level of debug logging, see the
@@ -200,7 +200,7 @@ def set_sftp_log_level(level: Union[int, str]) -> None:
     """Set the AsyncSSH SFTP/SCP log level
 
        This function sets the log level of the AsyncSSH SFTP/SCP logger.
-       It defaults to `'NOTSET`', meaning that it will track the debug
+       It defaults to ``'NOTSET``', meaning that it will track the debug
        level set on the main AsyncSSH logger.
 
        For additional control over the level of debug logging, see the

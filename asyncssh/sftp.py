@@ -1818,7 +1818,7 @@ class SFTPAttrs(Record):
          ============ ================================================= ======
 
        Extended attributes can also be added via a field named
-       `extended` which is a list of bytes name/value pairs.
+       ``extended`` which is a list of bytes name/value pairs.
 
        When setting attributes using an :class:`SFTPAttrs`, only fields
        which have been initialized will be changed on the selected file.
@@ -2248,11 +2248,11 @@ class SFTPName(Record, Generic[AnyStr]):
 
        A list of these is returned by :meth:`readdir() <SFTPClient.readdir>`
        in :class:`SFTPClient` when retrieving the contents of a directory.
-       On the client, `filename` and `longname` are `str` or `bytes`
+       On the client, ``filename`` and ``longname`` are `str` or `bytes`
        matching the type of the path passed in. On the server, they
        are always `bytes`, and type checkers will flag an SFTPName
        containing `str` values which is returned from methods like
-       :meth:`scandir() <SFTPServer.scandir>`. The `longname` field
+       :meth:`scandir() <SFTPServer.scandir>`. The ``longname`` field
        is empty in names returned by servers using SFTP version 4
        or later, since these versions don't include it.
 
@@ -3545,7 +3545,7 @@ class SFTPClientFile:
                    offset: Optional[int] = None) -> AnyStr:
         """Read data from the remote file
 
-           This method reads and returns up to `size` bytes of data
+           This method reads and returns up to ``size`` bytes of data
            from the remote file. If size is negative, all data up to
            the end of the file is returned.
 
@@ -3615,7 +3615,7 @@ class SFTPClientFile:
             AsyncIterator[Tuple[int, bytes]]:
         """Read parallel blocks of data from the remote file
 
-           This method reads and returns up to `size` bytes of data
+           This method reads and returns up to ``size`` bytes of data
            from the remote file. If size is negative, all data up to
            the end of the file is returned.
 
@@ -3631,7 +3631,7 @@ class SFTPClientFile:
            parallel, and data blocks may be returned out of order.
            The size of the blocks and the maximum number of
            outstanding read requests can be controlled using
-           the `block_size` and `max_requests` arguments passed
+           the ``block_size`` and ``max_requests`` arguments passed
            in the call to the :meth:`open() <SFTPClient.open>`
            method on the :class:`SFTPClient` class.
 
@@ -3727,18 +3727,20 @@ class SFTPClientFile:
         """Seek to a new position in the remote file
 
            This method changes the position in the remote file. The
-           `offset` passed in is treated as relative to the beginning
-           of the file if `from_what` is set to `SEEK_SET` (the
+           ``offset`` passed in is treated as relative to the beginning
+           of the file if ``from_what`` is set to :data:`~os.SEEK_SET` (the
            default), relative to the current file position if it is
-           set to `SEEK_CUR`, or relative to the end of the file
-           if it is set to `SEEK_END`.
+           set to :data:`~os.SEEK_CUR`, or relative to the end of the file
+           if it is set to :data:`~os.SEEK_END`.
 
            :param offset:
                The amount to seek
            :param from_what: (optional)
                The reference point to use
            :type offset: `int`
-           :type from_what: `SEEK_SET`, `SEEK_CUR`, or `SEEK_END`
+           :type from_what:
+               :data:`~os.SEEK_SET`, :data:`~os.SEEK_CUR`, or
+               :data:`~os.SEEK_END`
 
            :returns: The new byte offset from the beginning of the file
 
@@ -3919,7 +3921,7 @@ class SFTPClientFile:
         """Change the access and modify times of the remote file
 
            This method changes the access and modify times of the
-           currently open file. If `times` is not provided,
+           currently open file. If ``times`` is not provided,
            the times will be changed to the current time.
 
            :param times: (optional)
@@ -5097,7 +5099,7 @@ class SFTPClient:
              x+   FXF_READ | FXF_WRITE | FXF_CREAT | FXF_EXCL
              ==== =============================================
 
-           Including a 'b' in the mode causes the `encoding` to be set
+           Including a 'b' in the mode causes the ``encoding`` to be set
            to `None`, forcing all data to be read and written as bytes
            in binary format.
 
@@ -5336,7 +5338,7 @@ class SFTPClient:
            This method sets attributes of a remote file, directory, or
            symlink. If the path provided is a symlink and follow_symlinks
            is `True`, the attributes will be set on the target of the link.
-           A subset of the fields in `attrs` can be initialized and only
+           A subset of the fields in ``attrs`` can be initialized and only
            those attributes will be changed.
 
            :param path:
@@ -5487,7 +5489,7 @@ class SFTPClient:
         """Change the timestamps of a remote file, directory, or symlink
 
            This method changes the access and modify times of a remote file,
-           directory, or symlink. If neither `times` nor `ns` is provided,
+           directory, or symlink. If neither ``times`` nor ``ns`` is provided,
            the times will be changed to the current time.
 
            If the path provided is a symlink and follow_symlinks is `True`,
@@ -5726,10 +5728,10 @@ class SFTPClient:
 
            .. note:: By default, this version of rename will not overwrite
                      the new path if it already exists. However, this
-                     can be controlled using the `flags` argument,
+                     can be controlled using the ``flags`` argument,
                      available in SFTPv5 and later. When a connection
                      is negotiated to use an earlier version of SFTP
-                     and `flags` is set, this method will attempt to
+                     and ``flags`` is set, this method will attempt to
                      fall back to the OpenSSH "posix-rename" extension
                      if it is available. That can also be invoked
                      directly by calling :meth:`posix_rename`.
@@ -5739,8 +5741,8 @@ class SFTPClient:
            :param newpath:
                The new name for this file, directory, or link
            :param flags: (optional)
-               A combination of the `FXR_OVERWRITE`, `FXR_ATOMIC`, and
-               `FXR_NATIVE` flags to specify what happens when `newpath`
+               A combination of the ``FXR_OVERWRITE``, ``FXR_ATOMIC``, and
+               ``FXR_NATIVE`` flags to specify what happens when ``newpath``
                already exists, defaulting to not allowing the overwrite
                (SFTPv5 and later)
            :type oldpath:
@@ -5768,7 +5770,7 @@ class SFTPClient:
            This method may not be supported by all SFTP servers. If it
            is not available but the server supports SFTPv5 or later,
            this method will attempt to send the standard SFTP rename
-           request with the `FXR_OVERWRITE` flag set.
+           request with the ``FXR_OVERWRITE`` flag set.
 
            :param oldpath:
                The path of the remote file, directory, or link to rename
@@ -5963,12 +5965,12 @@ class SFTPClient:
                The path of the remote directory to canonicalize
            :param compose_paths: (optional)
                A list of additional paths that the server should compose
-               with `path` before canonicalizing it
+               with ``path`` before canonicalizing it
            :param check: (optional)
-               One of `FXRP_NO_CHECK`, `FXRP_STAT_IF_EXISTS`, and
-               `FXRP_STAT_ALWAYS`, specifying when to perform a
+               One of ``FXRP_NO_CHECK``, ``FXRP_STAT_IF_EXISTS``, and
+               ``FXRP_STAT_ALWAYS``, specifying when to perform a
                stat operation on the resulting path, defaulting to
-               `FXRP_NO_CHECK`
+               ``FXRP_NO_CHECK``
            :type path:
                :class:`PurePath <pathlib.PurePath>`, `str`, or `bytes`
            :type compose_paths:
@@ -5976,8 +5978,8 @@ class SFTPClient:
            :type check: int
 
            :returns: The canonical path as a `str` or `bytes`, matching
-                     the type used to pass in the path if `check` is set
-                     to `FXRP_NO_CHECK`, or an :class:`SFTPName`
+                     the type used to pass in the path if ``check`` is set
+                     to ``FXRP_NO_CHECK``, or an :class:`SFTPName`
                      containing the canonical path name and attributes
                      otherwise
 
@@ -7256,7 +7258,7 @@ class SFTPServer:
                      coroutine if that method needs to perform
                      blocking operations to determine its result.
 
-       The `chan` object provided here is the :class:`SSHServerChannel`
+       The ``chan`` object provided here is the :class:`SSHServerChannel`
        instance this SFTP server is associated with. It can be queried to
        determine which user the client authenticated as, environment
        variables set on the channel when it was opened, and key and
@@ -7270,7 +7272,7 @@ class SFTPServer:
                      updated to account for this change, and pass this
                      through to the parent.
 
-       If the `chroot` argument is specified when this object is
+       If the ``chroot`` argument is specified when this object is
        created, the default :meth:`map_path` and :meth:`reverse_map_path`
        methods will enforce a virtual root directory starting in that
        location, limiting access to only files within that directory
@@ -7614,7 +7616,7 @@ class SFTPServer:
         """Return the user name associated with a uid
 
            This method returns a user name string to insert into
-           the `longname` field of an :class:`SFTPName` object.
+           the ``longname`` field of an :class:`SFTPName` object.
 
            By default, it calls the Python :func:`pwd.getpwuid`
            function if it is available, or returns the numeric
@@ -7635,7 +7637,7 @@ class SFTPServer:
         """Return the group name associated with a gid
 
            This method returns a group name string to insert into
-           the `longname` field of an :class:`SFTPName` object.
+           the ``longname`` field of an :class:`SFTPName` object.
 
            By default, it calls the Python :func:`grp.getgrgid`
            function if it is available, or returns the numeric
@@ -7655,10 +7657,10 @@ class SFTPServer:
     def format_longname(self, name: SFTPName[bytes]) -> MaybeAwait[None]:
         """Format the long name associated with an SFTP name
 
-           This method fills in the `longname` field of a
+           This method fills in the ``longname`` field of a
            :class:`SFTPName` object. By default, it generates
-           something similar to UNIX "ls -l" output. The `filename`
-           and `attrs` fields of the :class:`SFTPName` should
+           something similar to UNIX "ls -l" output. The ``filename``
+           and ``attrs`` fields of the :class:`SFTPName` should
            already be filled in before this method is called.
 
            :param name:
@@ -7851,9 +7853,9 @@ class SFTPServer:
            This method returns a file object which can be used to read
            and write data and get and set file attributes.
 
-           Supported desired_access bits include `ACE4_READ_DATA`,
-           `ACE4_WRITE_DATA`, `ACE4_APPEND_DATA`, `ACE4_READ_ATTRIBUTES`,
-           and `ACE4_WRITE_ATTRIBUTES`.
+           Supported desired_access bits include ``ACE4_READ_DATA``,
+           ``ACE4_WRITE_DATA``, ``ACE4_APPEND_DATA``, ``ACE4_READ_ATTRIBUTES``,
+           and ``ACE4_WRITE_ATTRIBUTES``.
 
            Supported disposition bits in flags and their meanings are:
 
@@ -8053,7 +8055,7 @@ class SFTPServer:
            This method sets attributes of a file or directory. If
            the path provided is a symbolic link, the attributes
            should be set on the target of the link. A subset of the
-           fields in `attrs` can be initialized and only those
+           fields in ``attrs`` can be initialized and only those
            attributes should be changed.
 
            :param path:

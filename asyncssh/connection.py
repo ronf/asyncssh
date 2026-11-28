@@ -799,7 +799,7 @@ class SSHAcceptor:
            :meth:`getsockname() <socket.socket.getsockname>`. If the
            listener was created using a hostname, the host's resolved
            IPs will be returned.
-           If the requested listening port was `0`, the selected
+           If the requested listening port was ``0``, the selected
            listening ports will be returned.
 
            :returns: A list of socket addresses being listened on
@@ -816,7 +816,7 @@ class SSHAcceptor:
 
            This method returns the port number being listened on.
            If it is listening on multiple sockets with different port
-           numbers, this function will return `0`. In that case,
+           numbers, this function will return ``0``. In that case,
            :meth:`get_addresses` can be used to retrieve the full
            list of listening addresses and ports.
 
@@ -3302,7 +3302,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         """Forward a tunneled TCP connection
 
            This method is a coroutine which can be returned by a
-           `session_factory` to forward connections tunneled over
+           ``session_factory`` to forward connections tunneled over
            SSH to the specified destination host and port.
 
            :param dest_host:
@@ -4461,18 +4461,18 @@ class SSHClientConnection(SSHConnection):
            :param send_env: (optional)
                A list of environment variable names to pull from
                `os.environ` and set for this session. Wildcard patterns
-               using `'*'` and `'?'` are allowed, and all variables with
+               using ``'*'`` and ``'?'`` are allowed, and all variables with
                matching names will be sent with whatever value is set
                in the local environment. If a variable is present in both
                env and send_env, the value from env will be used.
            :param request_pty: (optional)
                Whether or not to request a pseudo-terminal (PTY) for this
-               session. This defaults to `True`, which means to request a
-               PTY whenever the `term_type` is set. Other possible values
-               include `False` to never request a PTY, `'force'` to always
-               request a PTY even without `term_type` being set, or `'auto'`
-               to request a TTY when `term_type` is set but only when
-               starting an interactive shell.
+               session. This defaults to `True`, which means to request a PTY
+               whenever the ``term_type`` is set. Other possible values include
+               `False` to never request a PTY, ``'force'`` to always request a
+               PTY even without ``term_type`` being set, or ``'auto'`` to
+               request a TTY when ``term_type`` is set but only when starting
+               an interactive shell.
            :param term_type: (optional)
                The terminal type to set for this session.
            :param term_size: (optional)
@@ -4486,15 +4486,15 @@ class SSHClientConnection(SSHConnection):
                Whether or not to request X11 forwarding for this session,
                defaulting to `False`. If set to `True`, X11 forwarding will
                be requested and a failure will raise :exc:`ChannelOpenError`.
-               It can also be set to `'ignore_failure'` to attempt X11
+               It can also be set to ``'ignore_failure'`` to attempt X11
                forwarding but ignore failures.
            :param x11_display: (optional)
                The display that X11 connections should be forwarded to,
-               defaulting to the value in the environment variable `DISPLAY`.
+               defaulting to the value in the environment variable ``DISPLAY``.
            :param x11_auth_path: (optional)
                The path to the Xauthority file to read X11 authentication
                data from, defaulting to the value in the environment variable
-               `XAUTHORITY` or the file :file:`.Xauthority` in the user's
+               ``XAUTHORITY`` or the file :file:`.Xauthority` in the user's
                home directory if that's not set.
            :param x11_single_connection: (optional)
                Whether or not to limit X11 forwarding to a single connection,
@@ -4513,11 +4513,11 @@ class SSHClientConnection(SSHConnection):
            :type subsystem: `str`
            :type env: `dict` with `bytes` or `str` keys and values
            :type send_env: `list` of `bytes` or `str`
-           :type request_pty: `bool`, `'force'`, or `'auto'`
+           :type request_pty: `bool`, ``'force'``, or ``'auto'``
            :type term_type: `str`
            :type term_size: `tuple` of 2 or 4 `int` values
            :type term_modes: `dict` with `int` keys and values
-           :type x11_forwarding: `bool` or `'ignore_failure'`
+           :type x11_forwarding: `bool` or ``'ignore_failure'``
            :type x11_display: `str`
            :type x11_auth_path: `str`
            :type x11_single_connection: `bool`
@@ -4630,12 +4630,12 @@ class SSHClientConnection(SSHConnection):
 
            This method is a coroutine wrapper around :meth:`create_session`
            designed to provide a "high-level" stream interface for creating
-           an SSH client session. Instead of taking a `session_factory`
+           an SSH client session. Instead of taking a ``session_factory``
            argument for constructing an object which will handle activity
            on the session via callbacks, it returns an :class:`SSHWriter`
            and two :class:`SSHReader` objects representing stdin, stdout,
            and stderr which can be used to perform I/O on the session. With
-           the exception of `session_factory`, all of the arguments to
+           the exception of ``session_factory``, all of the arguments to
            :meth:`create_session` are supported and have the same meaning.
 
         """
@@ -4674,11 +4674,11 @@ class SSHClientConnection(SSHConnection):
            input or output will automatically be redirected to them. The
            special value `DEVNULL` can be used to provide no input or
            discard all output, and the special value `STDOUT` can be
-           provided as `stderr` to send its output to the same stream
-           as `stdout`.
+           provided as ``stderr`` to send its output to the same stream
+           as ``stdout``.
 
            In addition to the arguments below, all arguments to
-           :meth:`create_session` except for `session_factory` are
+           :meth:`create_session` except for ``session_factory`` are
            supported and have the same meaning.
 
            :param input: (optional)
@@ -4762,7 +4762,7 @@ class SSHClientConnection(SSHConnection):
            returns that and an :class:`SSHSubprocessTransport` object which
            conforms to :class:`asyncio.SubprocessTransport`.
 
-           With the exception of the addition of `protocol_factory`, all
+           With the exception of the addition of ``protocol_factory``, all
            of the arguments are the same as :meth:`create_process`.
 
            :param protocol_factory:
@@ -4861,7 +4861,7 @@ class SSHClientConnection(SSHConnection):
            the server open a new outbound TCP connection to the specified
            destination host and port. If the connection is successfully
            opened, a new SSH channel will be opened with data being handled
-           by a :class:`SSHTCPSession` object created by `session_factory`.
+           by a :class:`SSHTCPSession` object created by ``session_factory``.
 
            Optional arguments include the host and port of the original
            client opening the connection when performing TCP port forwarding.
@@ -4929,12 +4929,12 @@ class SSHClientConnection(SSHConnection):
            This method is a coroutine wrapper around :meth:`create_connection`
            designed to provide a "high-level" stream interface for creating
            an SSH TCP direct connection. Instead of taking a
-           `session_factory` argument for constructing an object which will
+           ``session_factory`` argument for constructing an object which will
            handle activity on the session via callbacks, it returns
            :class:`SSHReader` and :class:`SSHWriter` objects which can be
            used to perform I/O on the connection.
 
-           With the exception of `session_factory`, all of the arguments
+           With the exception of ``session_factory``, all of the arguments
            to :meth:`create_connection` are supported and have the same
            meaning here.
 
@@ -5048,17 +5048,17 @@ class SSHClientConnection(SSHConnection):
 
            This method is a coroutine wrapper around :meth:`create_server`
            designed to provide a "high-level" stream interface for creating
-           remote SSH TCP listeners. Instead of taking a `session_factory`
+           remote SSH TCP listeners. Instead of taking a ``session_factory``
            argument for constructing an object which will handle activity on
-           the session via callbacks, it takes a `handler_factory` which
+           the session via callbacks, it takes a ``handler_factory`` which
            returns a `callable` or coroutine that will be passed
            :class:`SSHReader` and :class:`SSHWriter` objects which can be
            used to perform I/O on each new connection which arrives. Like
-           :meth:`create_server`, `handler_factory` can also raise
+           :meth:`create_server`, ``handler_factory`` can also raise
            :exc:`ChannelOpenError` if the connection should not be accepted.
 
-           With the exception of `handler_factory` replacing
-           `session_factory`, all of the arguments to :meth:`create_server`
+           With the exception of ``handler_factory`` replacing
+           ``session_factory``, all of the arguments to :meth:`create_server`
            are supported and have the same meaning here.
 
            :param handler_factory:
@@ -5096,7 +5096,7 @@ class SSHClientConnection(SSHConnection):
            the server open a new outbound UNIX domain socket connection to
            the specified destination path. If the connection is successfully
            opened, a new SSH channel will be opened with data being handled
-           by a :class:`SSHUNIXSession` object created by `session_factory`.
+           by a :class:`SSHUNIXSession` object created by ``session_factory``.
 
            By default, this class expects data to be sent and received as
            raw bytes. However, an optional encoding argument can be passed
@@ -5149,12 +5149,12 @@ class SSHClientConnection(SSHConnection):
            This method is a coroutine wrapper around
            :meth:`create_unix_connection` designed to provide a "high-level"
            stream interface for creating an SSH UNIX domain socket direct
-           connection. Instead of taking a `session_factory` argument for
+           connection. Instead of taking a ``session_factory`` argument for
            constructing an object which will handle activity on the session
            via callbacks, it returns :class:`SSHReader` and :class:`SSHWriter`
            objects which can be used to perform I/O on the connection.
 
-           With the exception of `session_factory`, all of the arguments
+           With the exception of ``session_factory``, all of the arguments
            to :meth:`create_unix_connection` are supported and have the same
            meaning here.
 
@@ -5244,17 +5244,17 @@ class SSHClientConnection(SSHConnection):
            This method is a coroutine wrapper around :meth:`create_unix_server`
            designed to provide a "high-level" stream interface for creating
            remote SSH UNIX domain socket listeners. Instead of taking a
-           `session_factory` argument for constructing an object which
+           ``session_factory`` argument for constructing an object which
            will handle activity on the session via callbacks, it takes a
-           `handler_factory` which returns a `callable` or coroutine that
+           ``handler_factory`` which returns a `callable` or coroutine that
            will be passed :class:`SSHReader` and :class:`SSHWriter` objects
            which can be used to perform I/O on each new connection which
-           arrives. Like :meth:`create_unix_server`, `handler_factory`
+           arrives. Like :meth:`create_unix_server`, ``handler_factory``
            can also raise :exc:`ChannelOpenError` if the connection should
            not be accepted.
 
-           With the exception of `handler_factory` replacing
-           `session_factory`, all of the arguments to
+           With the exception of ``handler_factory`` replacing
+           ``session_factory``, all of the arguments to
            :meth:`create_unix_server` are supported and have the same
            meaning here.
 
@@ -5373,7 +5373,7 @@ class SSHClientConnection(SSHConnection):
            the server open a new outbound layer 3 tunnel to the specified
            remote TUN device. If the tunnel is successfully opened, a new
            SSH channel will be opened with data being handled by a
-           :class:`SSHTunTapSession` object created by `session_factory`.
+           :class:`SSHTunTapSession` object created by ``session_factory``.
 
            Optional arguments include the SSH receive window size and max
            packet size which default to 2 MB and 32 KB, respectively.
@@ -5419,7 +5419,7 @@ class SSHClientConnection(SSHConnection):
            the server open a new outbound layer 2 tunnel to the specified
            remote TAP device. If the tunnel is successfully opened, a new
            SSH channel will be opened with data being handled by a
-           :class:`SSHTunTapSession` object created by `session_factory`.
+           :class:`SSHTunTapSession` object created by ``session_factory``.
 
            Optional arguments include the SSH receive window size and max
            packet size which default to 2 MB and 32 KB, respectively.
@@ -5460,13 +5460,13 @@ class SSHClientConnection(SSHConnection):
 
            This method is a coroutine wrapper around :meth:`create_tun`
            designed to provide a "high-level" stream interface for creating
-           an SSH layer 3 tunnel. Instead of taking a `session_factory`
+           an SSH layer 3 tunnel. Instead of taking a ``session_factory``
            argument for constructing an object which will handle activity
            on the session via callbacks, it returns :class:`SSHReader` and
            :class:`SSHWriter` objects which can be used to perform I/O on
            the tunnel.
 
-           With the exception of `session_factory`, all of the arguments
+           With the exception of ``session_factory``, all of the arguments
            to :meth:`create_tun` are supported and have the same meaning here.
 
            :returns: an :class:`SSHReader` and :class:`SSHWriter`
@@ -5488,13 +5488,13 @@ class SSHClientConnection(SSHConnection):
 
            This method is a coroutine wrapper around :meth:`create_tap`
            designed to provide a "high-level" stream interface for creating
-           an SSH layer 2 tunnel. Instead of taking a `session_factory`
+           an SSH layer 2 tunnel. Instead of taking a ``session_factory``
            argument for constructing an object which will handle activity
            on the session via callbacks, it returns :class:`SSHReader` and
            :class:`SSHWriter` objects which can be used to perform I/O on
            the tunnel.
 
-           With the exception of `session_factory`, all of the arguments
+           With the exception of ``session_factory``, all of the arguments
            to :meth:`create_tap` are supported and have the same meaning here.
 
            :returns: an :class:`SSHReader` and :class:`SSHWriter`
@@ -5955,12 +5955,12 @@ class SSHClientConnection(SSHConnection):
                              before environment variables can be
                              successfully set in the remote environment.
            :param send_env: (optional)
-               A list of environment variable names to pull from
-               `os.environ` and set for this SFTP session. Wildcard
-               patterns using `'*'` and `'?'` are allowed, and all variables
-               with matching names will be sent with whatever value is set
-               in the local environment. If a variable is present in both
-               env and send_env, the value from env will be used.
+               A list of environment variable names to pull from `os.environ`
+               and set for this SFTP session. Wildcard patterns using ``'*'``
+               and ``'?'`` are allowed, and all variables with matching names
+               will be sent with whatever value is set in the local
+               environment. If a variable is present in both env and send_env,
+               the value from env will be used.
            :param path_encoding:
                The Unicode encoding to apply when sending and receiving
                remote pathnames
@@ -7312,7 +7312,7 @@ class SSHServerConnection(SSHConnection):
            client about a new inbound TCP connection arriving on the
            specified remote host and port. If the connection is successfully
            opened, a new SSH channel will be opened with data being handled
-           by a :class:`SSHTCPSession` object created by `session_factory`.
+           by a :class:`SSHTCPSession` object created by ``session_factory``.
 
            Optional arguments include the host and port of the original
            client opening the connection when performing TCP port forwarding.
@@ -7378,12 +7378,12 @@ class SSHServerConnection(SSHConnection):
            This method is a coroutine wrapper around :meth:`create_connection`
            designed to provide a "high-level" stream interface for creating
            an SSH TCP forwarded connection. Instead of taking a
-           `session_factory` argument for constructing an object which will
+           ``session_factory`` argument for constructing an object which will
            handle activity on the session via callbacks, it returns
            :class:`SSHReader` and :class:`SSHWriter` objects which can be
            used to perform I/O on the connection.
 
-           With the exception of `session_factory`, all of the arguments
+           With the exception of ``session_factory``, all of the arguments
            to :meth:`create_connection` are supported and have the same
            meaning here.
 
@@ -7410,7 +7410,7 @@ class SSHServerConnection(SSHConnection):
            client about a new inbound UNIX domain socket connection arriving
            on the specified remote path. If the connection is successfully
            opened, a new SSH channel will be opened with data being handled
-           by a :class:`SSHUNIXSession` object created by `session_factory`.
+           by a :class:`SSHUNIXSession` object created by ``session_factory``.
 
            By default, this class expects data to be sent and received as
            raw bytes. However, an optional encoding argument can be
@@ -7461,12 +7461,12 @@ class SSHServerConnection(SSHConnection):
            This method is a coroutine wrapper around
            :meth:`create_unix_connection` designed to provide a "high-level"
            stream interface for creating an SSH UNIX domain socket forwarded
-           connection. Instead of taking a `session_factory` argument for
+           connection. Instead of taking a ``session_factory`` argument for
            constructing an object which will handle activity on the session
            via callbacks, it returns :class:`SSHReader` and :class:`SSHWriter`
            objects which can be used to perform I/O on the connection.
 
-           With the exception of `session_factory`, all of the arguments
+           With the exception of ``session_factory``, all of the arguments
            to :meth:`create_unix_connection` are supported and have the same
            meaning here.
 
@@ -7944,18 +7944,18 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
            If this is not specified or set to `None`, client password
            authentication will not be performed.
        :param client_host_keysign: (optional)
-           Whether or not to use `ssh-keysign` to sign host-based
+           Whether or not to use ``ssh-keysign`` to sign host-based
            authentication requests. If set to `True`, an attempt will be
-           made to find `ssh-keysign` in its typical locations. If set to
-           a string, that will be used as the `ssh-keysign` path. When set,
+           made to find ``ssh-keysign`` in its typical locations. If set to
+           a string, that will be used as the ``ssh-keysign`` path. When set,
            client_host_keys should be a list of public keys. Otherwise,
            client_host_keys should be a list of private keys with optional
            paired certificates.
        :param client_host_keys: (optional)
            A list of keys to use to authenticate this client via host-based
-           authentication. If `client_host_keysign` is set and no host keys
+           authentication. If ``client_host_keysign`` is set and no host keys
            or certificates are specified, an attempt will be made to find
-           them in their typical locations. If `client_host_keysign` is
+           them in their typical locations. If ``client_host_keysign`` is
            not set, host private keys must be specified explicitly or
            host-based authentication will not be performed.
        :param client_host_certs: (optional)
@@ -8019,7 +8019,7 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
            Whether or not to allow public key authentication. By default,
            public key authentication is enabled if client keys are made
            available. In addition to `True` and `False`, this can be set
-           to `'unbound'` or `'host-bound'` to enable public key auth
+           to ``'unbound'`` or ``'host-bound'`` to enable public key auth
            while disabling or enabling the OpenSSH host-bound public
            key authentication extension. Setting this to `True` enables
            host-bound authentication when the server supports it.
@@ -8035,7 +8035,7 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
        :param gss_host: (optional)
            The principal name to use for the host in GSS key exchange and
            authentication. If not specified, this value will be the same
-           as the `host` argument. If this argument is explicitly set to
+           as the ``host`` argument. If this argument is explicitly set to
            `None`, GSS key exchange and authentication will not be performed.
        :param gss_store: (optional)
            The GSS credential store from which to acquire credentials.
@@ -8067,7 +8067,7 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
            process which will perform the operations needed for client
            public key authentication, or the :class:`SSHServerConnection`
            to use to forward ssh-agent requests over. If this is not
-           specified and the environment variable `SSH_AUTH_SOCK` is
+           specified and the environment variable ``SSH_AUTH_SOCK`` is
            set, its value will be used as the path. If this argument is
            explicitly set to `None`, an ssh-agent will not be used.
        :param agent_identities: (optional)
@@ -8097,7 +8097,7 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
                          using these arguments. This allows you to pay
                          the cost of loading the key information from the
                          security tokens only once. You can then pass the
-                         returned keys via the `client_keys` argument to
+                         returned keys via the ``client_keys`` argument to
                          any calls that need them.
 
                          Calling :func:`load_pkcs11_keys` explicitly also
@@ -8108,7 +8108,7 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
 
        :param client_version: (optional)
            An ASCII string to advertise to the SSH server as the version of
-           this client, defaulting to `'AsyncSSH'` and its version number.
+           this client, defaulting to ``'AsyncSSH'`` and its version number.
        :param kex_algs: (optional)
            A list of allowed key exchange algorithms in the SSH handshake,
            taken from :ref:`key exchange algorithms <KexAlgs>`.
@@ -8147,7 +8147,7 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
                .. note:: This timeout only applies after the SSH TCP
                          connection is established. To set a timeout
                          which includes establishing the TCP connection,
-                         use the `connect_timeout` argument above.
+                         use the ``connect_timeout`` argument above.
        :param keepalive_interval: (optional)
            The time in seconds to wait before sending a keepalive message
            if no data has been received from the server. This defaults to
@@ -8173,7 +8173,7 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
            system resolver. If set to `True`, requests that don't involve
            a proxy tunnel or command will attempt to canonicalize the hostname
            using canonical_domains and rules in canonicalize_permitted_cnames.
-           If set to `'always'`, hostname canonicalization is also applied
+           If set to ``'always'``, hostname canonicalization is also applied
            to proxied requests.
        :param canonical_domains: (optional)
            When canonicalize_hostname is set, this specifies a list of domain
@@ -8215,20 +8215,20 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
                          before environment variables can be
                          successfully set in the remote environment.
        :param send_env: (optional)
-           A list of environment variable names to pull from
-           `os.environ` and set by default for client sessions. Wildcard
-           patterns using `'*'` and `'?'` are allowed, and all variables
-           with matching names will be sent with whatever value is set in
-           the local environment. If a variable is present in both env
-           and send_env, the value from env will be used.
+           A list of environment variable names to pull from `os.environ` and
+           set by default for client sessions. Wildcard patterns using ``'*'``
+           and ``'?'`` are allowed, and all variables with matching names will
+           be sent with whatever value is set in the local environment. If a
+           variable is present in both env and send_env, the value from env
+           will be used.
        :param request_pty: (optional)
            Whether or not to request a pseudo-terminal (PTY) by default for
-           client sessions. This defaults to `True`, which means to request
-           a PTY whenever the `term_type` is set. Other possible values
-           include `False` to never request a PTY, `'force'` to always
-           request a PTY even without `term_type` being set, or `'auto'`
-           to request a TTY when `term_type` is set but only when starting
-           an interactive shell.
+           client sessions. This defaults to `True`, which means to request a
+           PTY whenever the ``term_type`` is set. Other possible values include
+           `False` to never request a PTY, ``'force'`` to always request a PTY
+           even without ``term_type`` being set, or ``'auto'`` to request a TTY
+           when ``term_type`` is set but only when starting an interactive
+           shell.
        :param term_type: (optional)
            The default terminal type to set for client sessions.
        :param term_size: (optional)
@@ -8242,15 +8242,15 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
            Whether or not to request X11 forwarding for client sessions,
            defaulting to `False`. If set to `True`, X11 forwarding will be
            requested and a failure will raise :exc:`ChannelOpenError`. It
-           can also be set to `'ignore_failure'` to attempt X11 forwarding
+           can also be set to ``'ignore_failure'`` to attempt X11 forwarding
            but ignore failures.
        :param x11_display: (optional)
            The display that X11 connections should be forwarded to,
-           defaulting to the value in the environment variable `DISPLAY`.
+           defaulting to the value in the environment variable ``DISPLAY``.
        :param x11_auth_path: (optional)
            The path to the Xauthority file to read X11 authentication
            data from, defaulting to the value in the environment variable
-           `XAUTHORITY` or the file :file:`.Xauthority` in the user's
+           ``XAUTHORITY`` or the file :file:`.Xauthority` in the user's
            home directory if that's not set.
        :param x11_single_connection: (optional)
            Whether or not to limit X11 forwarding to a single connection,
@@ -8343,7 +8343,7 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
        :type keepalive_count_max: `int`
        :type tcp_keepalive: `bool`
        :type utf8_decode_errors: `str`
-       :type canonicalize_hostname: `bool` or `'always'`
+       :type canonicalize_hostname: `bool` or ``'always'``
        :type canonical_domains: `list` of `str`
        :type canonicalize_fallback_local: `bool`
        :type canonicalize_max_dots: `int`
@@ -8352,11 +8352,11 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
        :type subsystem: `str`
        :type env: `dict` with `str` keys and values
        :type send_env: `list` of `str`
-       :type request_pty: `bool`, `'force'`, or `'auto'`
+       :type request_pty: `bool`, ``'force'``, or ``'auto'``
        :type term_type: `str`
        :type term_size: `tuple` of 2 or 4 `int` values
        :type term_modes: `dict` with `int` keys and values
-       :type x11_forwarding: `bool` or `'ignore_failure'`
+       :type x11_forwarding: `bool` or ``'ignore_failure'``
        :type x11_display: `str`
        :type x11_auth_path: `str`
        :type x11_single_connection: `bool`
@@ -8776,7 +8776,7 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
        :param server_host_keys: (optional)
            A list of private keys and optional certificates which can be
            used by the server as a host key. Either this argument or
-           `gss_host` must be specified. If this is not specified,
+           ``gss_host`` must be specified. If this is not specified,
            only GSS-based key exchange will be supported.
        :param server_host_certs: (optional)
            A list of optional certificates which can be paired with the
@@ -8818,7 +8818,7 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
            Whether or not to use the hostname provided by the client
            when performing host-based authentication. By default, the
            client-provided hostname is not trusted. Instead, if
-           `rdns_lookup` is enabled, the hostname is determined by doing
+           ``rdns_lookup`` is enabled, the hostname is determined by doing
            a verified reverse lookup of the IP address the client
            connected from. Otherwise, the client's IP address is used.
        :param authorized_client_keys: (optional)
@@ -8890,13 +8890,13 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
            defaulting to `True`
        :param accept_env: (optional)
            A list of environment variable names which the client is
-           allowed to set in sessions. Wildcard patterns using `'*'`
-           and `'?'` are allowed, and matching is case-sensitive.
+           allowed to set in sessions. Wildcard patterns using ``'*'``
+           and ``'?'`` are allowed, and matching is case-sensitive.
            Patterns specified as `str` are encoded as UTF-8 before
            being matched against the client's variable names.
            If not specified, the value of "AcceptEnv" in the server
            config is used. If that is also not set, this defaults to
-           `'*'`, allowing clients to set any environment variable.
+           ``'*'``, allowing clients to set any environment variable.
            Setting this to `None` or an empty list will cause all
            client environment variable requests to be rejected.
 
@@ -8945,7 +8945,7 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
        :param x11_auth_path: (optional)
            The path to the Xauthority file to write X11 authentication
            data to, defaulting to the value in the environment variable
-           `XAUTHORITY` or the file :file:`.Xauthority` in the user's
+           ``XAUTHORITY`` or the file :file:`.Xauthority` in the user's
            home directory if that's not set
        :param agent_forwarding: (optional)
            Whether or not to allow forwarding of ssh-agent requests back
@@ -8954,7 +8954,7 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
            A `callable` or coroutine handler function which takes an AsyncSSH
            :class:`SSHServerProcess` argument that will be called each time a
            new shell, exec, or subsystem other than SFTP is requested by the
-           client. If set, this takes precedence over the `session_factory`
+           client. If set, this takes precedence over the ``session_factory``
            argument.
        :param session_factory: (optional)
            A `callable` or coroutine handler function which takes AsyncSSH
@@ -8963,7 +8963,7 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
            requested by the client. If not specified, sessions are rejected
            by default unless the :meth:`session_requested()
            <SSHServer.session_requested>` method is overridden on the
-           :class:`SSHServer` object returned by `server_factory` to make
+           :class:`SSHServer` object returned by ``server_factory`` to make
            this decision.
        :param encoding: (optional)
            The Unicode encoding to use for data exchanged on sessions on
@@ -8984,9 +8984,9 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
            either 3 or 4, defaulting to 3.
        :param allow_scp: (optional)
            Whether or not to allow incoming scp requests to be accepted.
-           This option can only be used in conjunction with `sftp_factory`.
+           This option can only be used in conjunction with ``sftp_factory``.
            If not specified, scp requests will be passed as regular
-           commands to the `process_factory` or `session_factory`.
+           commands to the ``process_factory`` or ``session_factory``.
        :param window: (optional)
            The receive window size for sessions on this server
        :param max_pktsize: (optional)
@@ -8996,7 +8996,7 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
            values much smaller than the default should be avoided.
        :param server_version: (optional)
            An ASCII string to advertise to SSH clients as the version of
-           this server, defaulting to `'AsyncSSH'` and its version number.
+           this server, defaulting to ``'AsyncSSH'`` and its version number.
        :param kex_algs: (optional)
            A list of allowed key exchange algorithms in the SSH handshake,
            taken from :ref:`key exchange algorithms <KexAlgs>`.
@@ -9036,7 +9036,7 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
                .. note:: This timeout only applies after the SSH TCP
                          connection is established. To set a timeout
                          which includes establishing the TCP connection,
-                         use the `connect_timeout` argument above.
+                         use the ``connect_timeout`` argument above.
        :param keepalive_interval: (optional)
            The time in seconds to wait before sending a keepalive message
            if no data has been received from the client. This defaults to
@@ -9062,7 +9062,7 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
            system resolver. If set to `True`, requests that don't involve
            a proxy tunnel or command will attempt to canonicalize the hostname
            using canonical_domains and rules in canonicalize_permitted_cnames.
-           If set to `'always'`, hostname canonicalization is also applied
+           If set to ``'always'``, hostname canonicalization is also applied
            to proxied requests.
        :param canonical_domains: (optional)
            When canonicalize_hostname is set, this specifies a list of domain
@@ -9155,7 +9155,7 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
        :type keepalive_count_max: `int`
        :type tcp_keepalive: `bool`
        :type utf8_decode_errors: `str`
-       :type canonicalize_hostname: `bool` or `'always'`
+       :type canonicalize_hostname: `bool` or ``'always'``
        :type canonical_domains: `list` of `str`
        :type canonicalize_fallback_local: `bool`
        :type canonicalize_max_dots: `int`
@@ -9429,12 +9429,12 @@ async def run_client(sock: socket.socket, config: DefTuple[ConfigPaths] = (),
            configuration will be used as a fallback to override the
            defaults for settings which are not explicitly specified using
            AsyncSSH's configuration options. If no paths are specified and
-           no config paths were set when constructing the `options`
+           no config paths were set when constructing the ``options``
            argument (if any), an attempt will be made to load the
            configuration from the file :file:`.ssh/config`. If this
            argument is explicitly set to `None`, no new configuration
            files will be loaded, but any configuration loaded when
-           constructing the `options` argument will still apply. See
+           constructing the ``options`` argument will still apply. See
            :ref:`SupportedClientConfigOptions` for details on what
            configuration options are currently supported.
        :param options: (optional)
@@ -9532,7 +9532,7 @@ async def connect(host = '', port: DefTuple[int] = (), *,
 
            1. The connection is established and an instance of
               :class:`SSHClientConnection` is created to represent it.
-           2. The `client_factory` is called without arguments and should
+           2. The ``client_factory`` is called without arguments and should
               return an instance of :class:`SSHClient` or a subclass.
            3. The client object is tied to the connection and its
               :meth:`connection_made() <SSHClient.connection_made>` method
@@ -9590,12 +9590,12 @@ async def connect(host = '', port: DefTuple[int] = (), *,
            configuration will be used as a fallback to override the
            defaults for settings which are not explicitly specified using
            AsyncSSH's configuration options. If no paths are specified and
-           no config paths were set when constructing the `options`
+           no config paths were set when constructing the ``options``
            argument (if any), an attempt will be made to load the
            configuration from the file :file:`.ssh/config`. If this
            argument is explicitly set to `None`, no new configuration
            files will be loaded, but any configuration loaded when
-           constructing the `options` argument will still apply. See
+           constructing the ``options`` argument will still apply. See
            :ref:`SupportedClientConfigOptions` for details on what
            configuration options are currently supported.
        :param options: (optional)
@@ -9652,7 +9652,7 @@ async def connect_reverse(
        start up a reverse-direction SSH client.
 
        Arguments to this function are the same as :func:`connect`, except
-       that the `options` are of type :class:`SSHServerConnectionOptions`
+       that the ``options`` are of type :class:`SSHServerConnectionOptions`
        instead of :class:`SSHClientConnectionOptions`.
 
        :param host: (optional)
@@ -9881,7 +9881,7 @@ async def listen_reverse(host = '', port: DefTuple[int] = (), *,
        reverse-direction SSH server.
 
        Arguments to this function are the same as :func:`listen`, except
-       that the `options` are of type :class:`SSHClientConnectionOptions`
+       that the ``options`` are of type :class:`SSHClientConnectionOptions`
        instead of :class:`SSHServerConnectionOptions`.
 
        The return value is an :class:`SSHAcceptor` which can be used to
@@ -9949,12 +9949,12 @@ async def listen_reverse(host = '', port: DefTuple[int] = (), *,
            configuration will be used as a fallback to override the
            defaults for settings which are not explicitly specified using
            AsyncSSH's configuration options. If no paths are specified and
-           no config paths were set when constructing the `options`
+           no config paths were set when constructing the ``options``
            argument (if any), an attempt will be made to load the
            configuration from the file :file:`.ssh/config`. If this
            argument is explicitly set to `None`, no new configuration
            files will be loaded, but any configuration loaded when
-           constructing the `options` argument will still apply. See
+           constructing the ``options`` argument will still apply. See
            :ref:`SupportedClientConfigOptions` for details on what
            configuration options are currently supported.
        :param options: (optional)
@@ -10007,7 +10007,7 @@ async def create_connection(client_factory: _ClientFactory,
 
        This is a coroutine which wraps around :func:`connect`, providing
        backward compatibility with older AsyncSSH releases. The only
-       differences are that the `client_factory` argument is the first
+       differences are that the ``client_factory`` argument is the first
        positional argument in this call rather than being a keyword argument
        or specified via an :class:`SSHClientConnectionOptions` object and
        the return value is a tuple of an :class:`SSHClientConnection` and
@@ -10032,7 +10032,7 @@ async def create_server(server_factory: _ServerFactory,
 
        This is a coroutine which wraps around :func:`listen`, providing
        backward compatibility with older AsyncSSH releases. The only
-       difference is that the `server_factory` argument is the first
+       difference is that the ``server_factory`` argument is the first
        positional argument in this call rather than being a keyword argument
        or specified via an :class:`SSHServerConnectionOptions` object,
        mirroring :meth:`loop.create_server() <asyncio.loop.create_server>`.
@@ -10114,7 +10114,7 @@ async def get_server_host_key(
            host, port, family, flags, or local_addr should be specified.
        :param client_version: (optional)
            An ASCII string to advertise to the SSH server as the version of
-           this client, defaulting to `'AsyncSSH'` and its version number.
+           this client, defaulting to ``'AsyncSSH'`` and its version number.
        :param kex_algs: (optional)
            A list of allowed key exchange algorithms in the SSH handshake,
            taken from :ref:`key exchange algorithms <KexAlgs>`
@@ -10127,12 +10127,12 @@ async def get_server_host_key(
            configuration will be used as a fallback to override the
            defaults for settings which are not explicitly specified using
            AsyncSSH's configuration options. If no paths are specified and
-           no config paths were set when constructing the `options`
+           no config paths were set when constructing the ``options``
            argument (if any), an attempt will be made to load the
            configuration from the file :file:`.ssh/config`. If this
            argument is explicitly set to `None`, no new configuration
            files will be loaded, but any configuration loaded when
-           constructing the `options` argument will still apply. See
+           constructing the ``options`` argument will still apply. See
            :ref:`SupportedClientConfigOptions` for details on what
            configuration options are currently supported.
        :param options: (optional)
@@ -10257,7 +10257,7 @@ async def get_server_auth_methods(
            host, port, family, flags, or local_addr should be specified.
        :param client_version: (optional)
            An ASCII string to advertise to the SSH server as the version of
-           this client, defaulting to `'AsyncSSH'` and its version number.
+           this client, defaulting to ``'AsyncSSH'`` and its version number.
        :param kex_algs: (optional)
            A list of allowed key exchange algorithms in the SSH handshake,
            taken from :ref:`key exchange algorithms <KexAlgs>`
@@ -10270,12 +10270,12 @@ async def get_server_auth_methods(
            configuration will be used as a fallback to override the
            defaults for settings which are not explicitly specified using
            AsyncSSH's configuration options. If no paths are specified and
-           no config paths were set when constructing the `options`
+           no config paths were set when constructing the ``options``
            argument (if any), an attempt will be made to load the
            configuration from the file :file:`.ssh/config`. If this
            argument is explicitly set to `None`, no new configuration
            files will be loaded, but any configuration loaded when
-           constructing the `options` argument will still apply. See
+           constructing the ``options`` argument will still apply. See
            :ref:`SupportedClientConfigOptions` for details on what
            configuration options are currently supported.
        :param options: (optional)

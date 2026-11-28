@@ -137,9 +137,9 @@ class SSHReader(Generic[AnyStr]):
     async def read(self, n: int = -1) -> AnyStr:
         """Read data from the stream
 
-           This method is a coroutine which reads up to `n` bytes
-           or characters from the stream. If `n` is not provided or
-           set to `-1`, it reads until EOF or a signal is received.
+           This method is a coroutine which reads up to ``n`` bytes
+           or characters from the stream. If ``n`` is not provided or
+           set to ``-1``, it reads until EOF or a signal is received.
 
            If EOF is received and the receive buffer is empty, an
            empty `bytes` or `str` object is returned.
@@ -160,9 +160,9 @@ class SSHReader(Generic[AnyStr]):
         """Read one line from the stream
 
            This method is a coroutine which reads one line, ending in
-           `'\\n'`.
+           ``'\\n'``.
 
-           If EOF is received before `'\\n'` is found, the partial
+           If EOF is received before ``'\\n'`` is found, the partial
            line is returned. If EOF is received and the receive buffer
            is empty, an empty `bytes` or `str` object is returned.
 
@@ -179,20 +179,20 @@ class SSHReader(Generic[AnyStr]):
 
     async def readuntil(self, separator: object,
                         max_separator_len = 0) -> AnyStr:
-        """Read data from the stream until `separator` is seen
+        """Read data from the stream until ``separator`` is seen
 
            This method is a coroutine which reads from the stream until
            the requested separator is seen. If a match is found, the
            returned data will include the separator at the end.
 
-           The `separator` argument can be a single `bytes` or `str`
+           The ``separator`` argument can be a single `bytes` or `str`
            value, a sequence of multiple `bytes` or `str` values,
            or a compiled regex (`re.Pattern`) to match against,
            returning data as soon as a matching separator is found
            in the stream.
 
            When passing a regex pattern as the separator, the
-           `max_separator_len` argument should be set to the
+           ``max_separator_len`` argument should be set to the
            maximum length of an expected separator match. This
            can greatly improve performance, by minimizing how far
            back into the stream must be searched for a match.
@@ -209,7 +209,7 @@ class SSHReader(Generic[AnyStr]):
 
            If EOF or a signal is received before a match occurs, an
            :exc:`IncompleteReadError <asyncio.IncompleteReadError>`
-           is raised and its `partial` attribute will contain the
+           is raised and its ``partial`` attribute will contain the
            data in the stream prior to the EOF or signal.
 
            If the next data in the stream is a signal, the signal is
@@ -226,9 +226,9 @@ class SSHReader(Generic[AnyStr]):
            This method is a coroutine which reads exactly n bytes or
            characters from the stream.
 
-           If EOF or a signal is received in the stream before `n`
+           If EOF or a signal is received in the stream before ``n``
            bytes are read, an :exc:`IncompleteReadError
-           <asyncio.IncompleteReadError>` is raised and its `partial`
+           <asyncio.IncompleteReadError>` is raised and its ``partial``
            attribute will contain the data before the EOF or signal.
 
            If the next data in the stream is a signal, the signal is

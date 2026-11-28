@@ -604,7 +604,7 @@ class SSHAgentClient:
 
            This method sends an OpenSSH session-bind extension request
            to the agent, binding this agent connection to the SSH
-           session identified by `session_id`. The agent uses this to
+           session identified by ``session_id``. The agent uses this to
            enforce any destination constraints placed on its keys.
 
            :param host_key_data:
@@ -756,8 +756,8 @@ async def connect_agent(agent_path: _AgentPath = '') -> 'SSHAgentClient':
     """Make a connection to the SSH agent
 
        This function attempts to connect to an ssh-agent process
-       listening on a UNIX domain socket at `agent_path`. If not
-       provided, it will attempt to get the path from the `SSH_AUTH_SOCK`
+       listening on a UNIX domain socket at ``agent_path``. If not
+       provided, it will attempt to get the path from the ``SSH_AUTH_SOCK``
        environment variable.
 
        If the connection is successful, an :class:`SSHAgentClient` object

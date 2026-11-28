@@ -743,7 +743,7 @@ class SSHLineEditor:
 class SSHLineEditorChannel:
     """Input line editor channel wrapper
 
-       When creating server channels with `line_editor` set to `True`,
+       When creating server channels with ``line_editor`` set to `True`,
        this class is wrapped around the channel, providing the caller with
        the ability to enable and disable input line editing and echoing.
 

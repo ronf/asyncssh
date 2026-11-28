@@ -340,10 +340,10 @@ def match_known_hosts(known_hosts: KnownHostsArg, host: str,
     """Match a host, IP address, and port against a known_hosts list
 
        This function looks up a host, IP address, and port in a list of
-       host patterns in OpenSSH `known_hosts` format and returns the
+       host patterns in OpenSSH ``known_hosts`` format and returns the
        host keys, CA keys, and revoked keys which match.
 
-       The `known_hosts` argument can be any of the following:
+       The ``known_hosts`` argument can be any of the following:
 
            * a string containing the filename to load host patterns from
            * a byte string containing host pattern data to load

@@ -78,7 +78,7 @@ class SSHClient:
         """Called when a connection is made
 
            This method is called as soon as the TCP connection completes.
-           The `conn` parameter should be stored if needed for later use.
+           The ``conn`` parameter should be stored if needed for later use.
 
            :param conn:
                The connection which was successfully opened
@@ -126,7 +126,7 @@ class SSHClient:
         """Return whether key is an authorized key for this host
 
            Server host key validation can be supported by passing known
-           host keys in the `known_hosts` argument of
+           host keys in the ``known_hosts`` argument of
            :func:`create_connection`. However, for more flexibility
            in matching on the allowed set of keys, this method can be
            implemented by the application to do the matching itself. It
@@ -166,7 +166,7 @@ class SSHClient:
         """Return whether key is an authorized CA key for this host
 
            Server host certificate validation can be supported by passing
-           known host CA keys in the `known_hosts` argument of
+           known host CA keys in the ``known_hosts`` argument of
            :func:`create_connection`. However, for more flexibility
            in matching on the allowed set of keys, this method can be
            implemented by the application to do the matching itself. It

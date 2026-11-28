@@ -1116,15 +1116,15 @@ async def scp(srcpaths: Union[_SCPConnPath, Sequence[_SCPConnPath]],
        This function is a coroutine which copies one or more files or
        directories using the SCP protocol. Source and destination paths
        can be `str` or `bytes` values to reference local files or can be
-       a tuple of the form `(conn, path)` where `conn` is an open
+       a tuple of the form ``(conn, path)`` where ``conn`` is an open
        :class:`SSHClientConnection` to reference files and directories
        on a remote system.
 
-       For convenience, a host name or tuple of the form `(host, port)`
+       For convenience, a host name or tuple of the form ``(host, port)``
        can be provided in place of the :class:`SSHClientConnection` to
        request that a new SSH connection be opened to a host using
        default connect arguments. A `str` or `bytes` value of the form
-       `'host:path'` may also be used in place of the `(conn, path)`
+       ``'host:path'`` may also be used in place of the ``(conn, path)``
        tuple to make a new connection to the requested host on the
        default SSH port.
 

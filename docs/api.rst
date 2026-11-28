@@ -588,6 +588,24 @@ Process Classes
    .. automethod:: wait_closed
    ======================================================================= =
 
+.. data:: DEVNULL
+
+   Special value for ``stdin``, ``stdout``, or ``stderr`` which provides no
+   input or discards output. This is the same as
+   :data:`asyncio.subprocess.DEVNULL`.
+
+.. data:: PIPE
+
+   Special value for ``stdin``, ``stdout``, or ``stderr`` which allows the
+   application to interactively read or write the associated stream.
+   This is the same as :data:`asyncio.subprocess.PIPE`.
+
+.. data:: STDOUT
+
+   Special value for ``stderr`` which redirects standard error to the
+   same place as standard output. This is the same as
+   :data:`asyncio.subprocess.STDOUT`.
+
 Session Classes
 ===============
 
@@ -1670,7 +1688,8 @@ For the "Match" conditional, the following criteria are currently supported:
                objects manually within an asyncio task, you may block
                the event loop if the options refer to a config file with
                "Match Exec" directives which don't return immediate
-               results. In such cases, the asyncio `run_in_executor()`
+               results. In such cases, the asyncio
+               :meth:`run_in_executor() <asyncio.loop.run_in_executor>`
                function should be used. This is taken care of automatically
                when options objects are created by AsyncSSH APIs such as
                :func:`connect` and :func:`listen`.
@@ -1753,12 +1772,12 @@ The following OpenSSH server config options are currently supported:
   .. note:: Unlike OpenSSH, where AcceptEnv defaults to not accepting
             any client environment variables, AsyncSSH defaults to
             accepting all of them (equivalent to "AcceptEnv \*") when
-            neither AcceptEnv nor the `accept_env` argument in
+            neither AcceptEnv nor the ``accept_env`` argument in
             :class:`SSHServerConnectionOptions` is set. This maintains
             backward compatibility with earlier AsyncSSH releases, which
             didn't support filtering of client environment variables.
             To get the OpenSSH behavior of not accepting any environment
-            variables from the client, pass `None` as the `accept_env`
+            variables from the client, pass `None` as the ``accept_env``
             argument or set "AcceptEnv -\*" in the server config.
 
   .. note:: As with SendEnv in OpenSSH, AcceptEnv patterns beginning
@@ -1783,7 +1802,8 @@ For the "Match" conditional, the following criteria are currently supported:
                objects manually within an asyncio task, you may block
                the event loop if the options refer to a config file with
                "Match Exec" directives which don't return immediate
-               results. In such cases, the asyncio `run_in_executor()`
+               results. In such cases, the asyncio
+               :meth:`run_in_executor() <asyncio.loop.run_in_executor>`
                function should be used. This is taken care of automatically
                when options objects are created by AsyncSSH APIs such as
                :func:`connect` and :func:`listen`.
@@ -1958,7 +1978,7 @@ certificate's validity period is also enforced.
 Specifying allowed signers
 --------------------------
 
-Allowed signers may be passed into AsyncSSH via the `allowed_signers`
+Allowed signers may be passed into AsyncSSH via the ``allowed_signers``
 argument to :func:`validate_sshsig`.
 
 Allowed signers can be provided as a byte string in allowed signers format,
@@ -2014,8 +2034,8 @@ Logging
 =======
 
 AsyncSSH supports logging through the standard Python `logging` package.
-Logging is done under the logger named `'asyncssh'` as well as a child
-logger named `'asyncssh.sftp'` to allow different log levels to be set
+Logging is done under the logger named ``'asyncssh'`` as well as a child
+logger named ``'asyncssh.sftp'`` to allow different log levels to be set
 for SFTP related log messages.
 
 The base AsyncSSH log level can be set using the :func:`set_log_level`

@@ -842,10 +842,10 @@ class SSHKey:
                The user's public key.
            :param subject:
                The subject name in the certificate, expressed as a
-               comma-separated list of X.509 `name=value` pairs.
+               comma-separated list of X.509 ``name=value`` pairs.
            :param issuer: (optional)
                The issuer name in the certificate, expressed as a
-               comma-separated list of X.509 `name=value` pairs. If
+               comma-separated list of X.509 ``name=value`` pairs. If
                not specified, the subject name will be used, creating
                a self-signed certificate.
            :param serial: (optional)
@@ -913,10 +913,10 @@ class SSHKey:
                The host's public key.
            :param subject:
                The subject name in the certificate, expressed as a
-               comma-separated list of X.509 `name=value` pairs.
+               comma-separated list of X.509 ``name=value`` pairs.
            :param issuer: (optional)
                The issuer name in the certificate, expressed as a
-               comma-separated list of X.509 `name=value` pairs. If
+               comma-separated list of X.509 ``name=value`` pairs. If
                not specified, the subject name will be used, creating
                a self-signed certificate.
            :param serial: (optional)
@@ -984,10 +984,10 @@ class SSHKey:
                The new CA's public key.
            :param subject:
                The subject name in the certificate, expressed as a
-               comma-separated list of X.509 `name=value` pairs.
+               comma-separated list of X.509 ``name=value`` pairs.
            :param issuer: (optional)
                The issuer name in the certificate, expressed as a
-               comma-separated list of X.509 `name=value` pairs. If
+               comma-separated list of X.509 ``name=value`` pairs. If
                not specified, the subject name will be used, creating
                a self-signed certificate.
            :param serial: (optional)
@@ -3042,9 +3042,9 @@ def generate_private_key(alg_name: str, comment: _Comment = None,
        For dss keys, no parameters are supported. The key size is fixed at
        1024 bits due to the use of SHA1 signatures.
 
-       For rsa keys, the key size can be specified using the `key_size`
+       For rsa keys, the key size can be specified using the ``key_size``
        parameter, and the RSA public exponent can be changed using the
-       `exponent` parameter. By default, generated keys are 2048 bits
+       ``exponent`` parameter. By default, generated keys are 2048 bits
        with a public exponent of 65537.
 
        For ecdsa keys, the curve to use is part of the SSH algorithm name
@@ -3053,22 +3053,22 @@ def generate_private_key(alg_name: str, comment: _Comment = None,
        For ed25519 and ed448 keys, no parameters are supported. The key size
        is fixed by the algorithms at 256 bits and 448 bits, respectively.
 
-       For sk keys, the application name to associate with the generated
-       key can be specified using the `application` parameter. It defaults
-       to `'ssh:'`. The user name to associate with the generated key can
-       be specified using the `user` parameter. It defaults to `'AsyncSSH'`.
+       For sk keys, the application name to associate with the generated key
+       can be specified using the ``application`` parameter. It defaults to
+       ``'ssh:'``. The user name to associate with the generated key can be
+       specified using the ``user`` parameter. It defaults to ``'AsyncSSH'``.
 
-       When generating an sk key, a PIN can be provided via the `pin`
+       When generating an sk key, a PIN can be provided via the ``pin``
        parameter if the security key requires it.
 
-       The `resident` parameter can be set to `True` to request that a
+       The ``resident`` parameter can be set to `True` to request that a
        resident key be created on the security key. This allows the key
        handle and public key information to later be retrieved so that
        the generated key can be used without having to store any
        information on the client system. It defaults to `False`.
 
        You can enable or disable the security key touch requirement by
-       setting the `touch_required` parameter. It defaults to `True`,
+       setting the ``touch_required`` parameter. It defaults to `True`,
        requiring that the user confirm their presence by touching the
        security key each time they use it to authenticate.
 
@@ -3082,10 +3082,10 @@ def generate_private_key(alg_name: str, comment: _Comment = None,
            The public exponent for RSA keys.
        :param application: (optional)
            The application name to associate with the generated SK key,
-           defaulting to `'ssh:'`.
+           defaulting to ``'ssh:'``.
        :param user: (optional)
            The user name to associate with the generated SK key, defaulting
-           to `'AsyncSSH'`.
+           to ``'AsyncSSH'``.
        :param pin: (optional)
            The PIN to use to access the security key, defaulting to `None`.
        :param resident: (optional)
@@ -3801,7 +3801,7 @@ def load_resident_keys(pin: str, *, application: str = 'ssh:',
            The PIN to use to access the security keys, defaulting to `None`.
        :param application: (optional)
            The application name associated with the keys to load,
-           defaulting to `'ssh:'`.
+           defaulting to ``'ssh:'``.
        :param user: (optional)
            The user name associated with the keys to load. By default,
            keys for all users are loaded.

@@ -224,7 +224,8 @@ def read_allowed_signers(filelist: Union[FilePath, Sequence[FilePath]]) -> \
 
        :param filelist:
            The file or list of files to read allowed signers from.
-       :type filelist: `PurePath`, `str`, or a list of these
+       :type filelist:
+           :class:`PurePath <pathlib.PurePath>`, `str`, or a list of these
 
        :returns: An :class:`SSHAllowedSigners` object
 
@@ -262,15 +263,15 @@ def create_sshsig(key: KeyPairListArg, data: BytesOrFilePath, *,
            Whether or not hashing has already been performed on the data
            passed in. This can be useful when signing large blocks of data
            which have already had a hash calculated on them. If set to
-           `True`, the `data` argument must be a byte string of the length
-           required by the specified `hash_name`. This defaults to `False`,
+           `True`, the ``data`` argument must be a byte string of the length
+           required by the specified ``hash_name``. This defaults to `False`,
            meaning that hashing will be performed on the data before signing.
        :param hash_name: (optional)
            The name of the hash algorithm to use. This can currently be
-           `'sha256'` or `'sha512'`, defaulting to `'sha512'`.
+           ``'sha256'`` or ``'sha512'``, defaulting to ``'sha512'``.
        :param namespace: (optional)
            The namespace the hash should be created for, defaulting to
-           `'file'`.
+           ``'file'``.
        :param raw: (optional)
            Whether to return the signature as a raw SSH blob or as
            "armored" base64 encoded data with a PEM-style header and
@@ -329,14 +330,14 @@ def validate_sshsig(data: BytesOrFilePath, sig: BytesOrFilePath,
        allowed signers associated with the requested principal. If present,
        namespace and validity period restrictions on the allowed signers
        entry are also enforced. RSA signatures must use either the
-       `rsa-sha2-256` or `rsa-sha2-512` signature algorithm.
+       ``rsa-sha2-256`` or ``rsa-sha2-512`` signature algorithm.
 
        In the case where an SSH certificate is used to sign the block, it
        must be a user certificate with a non-empty list of principals, the
        specified principal must match one of the certificate principals,
        and the validity period of the certificate is also enforced.
 
-       The `allowed_signers` argument can be any of the following:
+       The ``allowed_signers`` argument can be any of the following:
 
            * a string or list of strings containing filenames to load
              allowed signers from
@@ -358,12 +359,12 @@ def validate_sshsig(data: BytesOrFilePath, sig: BytesOrFilePath,
            Whether or not hashing has already been performed on the data
            passed in. This can be useful when validating large blocks of
            data which have already had a hash calculated on them. If set
-           to `True`, the `data` argument must be a byte string of the
-           length required by the specified `hash_name`. This defaults to
+           to `True`, the ``data`` argument must be a byte string of the
+           length required by the specified ``hash_name``. This defaults to
            `False`, meaning that hashing will be performed on the data
            before validating.
-       :type data: `PurePath`, `str`, or `bytes`
-       :type sig: `PurePath`, `str`, or `bytes`
+       :type data: :class:`PurePath <pathlib.PurePath>`, `str`, or `bytes`
+       :type sig: :class:`PurePath <pathlib.PurePath>`, `str`, or `bytes`
        :type principal: `str`
        :type allowed_signers: *see* :ref:`SpecifyingAllowedSigners`
        :type is_hashed: `bool`

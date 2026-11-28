@@ -346,7 +346,7 @@ Release 2.23.0 (8 May 2026)
 Release 2.22.0 (21 Dec 2025)
 ----------------------------
 
-* Added a new config option `utf8_decode_errors` for handling UTF-8
+* Added a new config option ``utf8_decode_errors`` for handling UTF-8
   decode errors when parsing certain fields in SSH packets (disconnect
   error, debug message, userauth banner, channel open failure reason,
   channel exit signal reason, and SFTP error reason). The default
@@ -511,7 +511,7 @@ Release 2.18.0 (26 Oct 2024)
   and write sizes. The client will automatically default to the reported
   maximum size on servers that support this extension.
 
-* Added more ways to specify environment variables via the `env` option.
+* Added more ways to specify environment variables via the ``env`` option.
   Sequences of either 'key=value' strings or (key, value) tuples are now
   supported, in addition to a dict.
 
@@ -519,7 +519,7 @@ Release 2.18.0 (26 Oct 2024)
   on platforms which support it. Previously, only Unicode strings were
   accepted and they were always encoded on the wire using UTF-8.
 
-* Added support for non-TCP sockets (such as a socketpair) as the `sock`
+* Added support for non-TCP sockets (such as a socketpair) as the ``sock``
   parameter in connect calls. Thanks go to Christian Wendt for reporting
   this problem and proposing a fix.
 
@@ -3095,11 +3095,11 @@ Release 0.5.0 (11 Oct 2013)
   connection forwarding, replacing the methods previously added in
   release 0.2.0:
 
-  * :class:`SSHClientListener`
-  * :class:`SSHServerListener`
-  * :class:`SSHClientLocalPortForwarder`
-  * :class:`SSHClientRemotePortForwarder`
-  * :class:`SSHServerPortForwarder`
+  * :class:`!SSHClientListener`
+  * :class:`!SSHServerListener`
+  * :class:`!SSHClientLocalPortForwarder`
+  * :class:`!SSHClientRemotePortForwarder`
+  * :class:`!SSHServerPortForwarder`
 
   These new classes allow for DNS lookups and other operations to be
   performed fully asynchronously when new listeners are set up. As with
@@ -3114,13 +3114,13 @@ Release 0.5.0 (11 Oct 2013)
 Release 0.4.0 (28 Sep 2013)
 ---------------------------
 
-* Added support in :class:`SSHTCPConnection` for the following methods
+* Added support in :class:`!SSHTCPConnection` for the following methods
   to allow asynchronous operations to be used when accepting inbound
   connection requests:
 
-  * :meth:`handle_open_request() <SSHTCPConnection.handle_open_request>`
-  * :meth:`report_open() <SSHTCPConnection.report_open>`
-  * :meth:`report_open_error() <SSHTCPConnection.report_open_error>`
+  * :meth:`!handle_open_request`
+  * :meth:`!report_open`
+  * :meth:`!report_open_error`
 
   These new methods are used to implement asynchronous connect
   support for local and remote port forwarding, and to support
@@ -3154,23 +3154,23 @@ Release 0.2.0 (21 Sep 2013)
 * Added support in :class:`SSHClient` for the following methods related
   to performing standard SSH port forwarding:
 
-  * :meth:`forward_local_port() <SSHClient.forward_local_port>`
-  * :meth:`cancel_local_port_forwarding() <SSHClient.cancel_local_port_forwarding>`
-  * :meth:`forward_remote_port() <SSHClient.forward_remote_port>`
-  * :meth:`cancel_remote_port_forwarding() <SSHClient.cancel_remote_port_forwarding>`
-  * :meth:`handle_remote_port_forwarding() <SSHClient.handle_remote_port_forwarding>`
-  * :meth:`handle_remote_port_forwarding_error() <SSHClient.handle_remote_port_forwarding_error>`
+  * :meth:`!forward_local_port`
+  * :meth:`!cancel_local_port_forwarding`
+  * :meth:`!forward_remote_port`
+  * :meth:`!cancel_remote_port_forwarding`
+  * :meth:`!handle_remote_port_forwarding`
+  * :meth:`!handle_remote_port_forwarding_error`
 
 * Added support in :class:`SSHServer` for new return values in
-  :meth:`handle_direct_connection() <SSHServer.handle_direct_connection>`
-  and :meth:`handle_listen() <SSHServer.handle_listen>` to activate
+  :meth:`!handle_direct_connection`
+  and :meth:`!handle_listen` to activate
   standard SSH server-side port forwarding.
 
 * Added a client_addr argument and member variable to :class:`SSHServer`
   to hold the client's address information.
 
 * Added and updated examples related to port forwarding and using
-  :class:`SSHTCPConnection` to open direct and forwarded TCP
+  :class:`!SSHTCPConnection` to open direct and forwarded TCP
   connections in :ref:`ClientExamples` and :ref:`ServerExamples`.
 
 * Cleaned up some of the other documentation.

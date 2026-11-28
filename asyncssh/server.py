@@ -103,7 +103,7 @@ class SSHServer:
         """Called when a connection is made
 
            This method is called when a new TCP connection is accepted. The
-           `conn` parameter should be stored if needed for later use.
+           ``conn`` parameter should be stored if needed for later use.
 
            :param conn:
                The connection which was successfully opened
@@ -247,7 +247,7 @@ class SSHServer:
         """Return whether key is an authorized host key for this client host
 
            Host key based client authentication can be supported by
-           passing authorized host keys in the `known_client_hosts`
+           passing authorized host keys in the ``known_client_hosts``
            argument of :func:`create_server`. However, for more flexibility
            in matching on the allowed set of keys, this method can be
            implemented by the application to do the matching itself. It
@@ -294,7 +294,7 @@ class SSHServer:
 
            Certificate based client host authentication can be
            supported by passing authorized host CA keys in the
-           `known_client_hosts` argument of :func:`create_server`.
+           ``known_client_hosts`` argument of :func:`create_server`.
            However, for more flexibility in matching on the allowed
            set of keys, this method can be implemented by the application
            to do the matching itself. It should return `True` if the
@@ -359,9 +359,9 @@ class SSHServer:
                The user being authenticated
            :param client_host:
                The hostname of the client host making the request. If
-               `trust_client_host` is set, this is the hostname provided
+               ``trust_client_host`` is set, this is the hostname provided
                by the client. Otherwise, it is the verified hostname of
-               the client's IP address if `rdns_lookup` is set and such
+               the client's IP address if ``rdns_lookup`` is set and such
                a hostname is available, or the client's IP address.
            :param client_username:
                The username of the user on the client host
@@ -401,7 +401,7 @@ class SSHServer:
         """Return whether key is an authorized client key for this user
 
            Key based client authentication can be supported by
-           passing authorized keys in the `authorized_client_keys`
+           passing authorized keys in the ``authorized_client_keys``
            argument of :func:`create_server`, or by calling
            :meth:`set_authorized_keys
            <SSHServerConnection.set_authorized_keys>` on the server
@@ -446,7 +446,7 @@ class SSHServer:
         """Return whether key is an authorized CA key for this user
 
            Certificate based client authentication can be supported by
-           passing authorized CA keys in the `authorized_client_keys`
+           passing authorized CA keys in the ``authorized_client_keys``
            argument of :func:`create_server`, or by calling
            :meth:`set_authorized_keys
            <SSHServerConnection.set_authorized_keys>` on the server
@@ -826,7 +826,7 @@ class SSHServer:
 
            This method is called when a client makes a request to
            listen on an address and port for incoming TCP connections.
-           The port to listen on may be `0` to request a dynamically
+           The port to listen on may be ``0`` to request a dynamically
            allocated port. Applications wishing to allow TCP/IP connection
            forwarding must override this method.
 
@@ -856,7 +856,7 @@ class SSHServer:
            :param listen_host:
                The address the server should listen on
            :param listen_port:
-               The port the server should listen on, or the value `0`
+               The port the server should listen on, or the value ``0``
                to request that the server dynamically allocate a port
            :type listen_host: `str`
            :type listen_port: `int`

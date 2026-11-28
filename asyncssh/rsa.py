@@ -64,7 +64,7 @@ def set_default_skip_rsa_key_validation(skip_validation: bool) -> None:
        was in earlier releases.
 
        This can also be set on a case by case basis by using the new
-       `unsafe_skip_rsa_key_validation` argument on the functions used
+       ``unsafe_skip_rsa_key_validation`` argument on the functions used
        to load keys. This will only affect loading keys of type RSA.
 
        .. note:: The extra cost only applies to loading existing keys, and
@@ -74,7 +74,7 @@ def set_default_skip_rsa_key_validation(skip_validation: bool) -> None:
                  So, this call should not be needed in most applications.
 
                  If an application does need this, it is strongly
-                 recommended that the `unsafe_skip_rsa_key_validation`
+                 recommended that the ``unsafe_skip_rsa_key_validation``
                  argument be used rather than using this function to
                  change the default behavior for all load operations.
 

@@ -279,7 +279,8 @@ def read_authorized_keys(filelist: Union[FilePath, Sequence[FilePath]]) -> \
 
        :param filelist:
            The file or list of files to read the keys from.
-       :type filelist: `PurePath`, `str`, or a list of these
+       :type filelist:
+           :class:`PurePath <pathlib.PurePath>`, `str`, or a list of these
 
        :returns: An :class:`SSHAuthorizedKeys` object
 

@@ -806,16 +806,16 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         """Get additional information about the channel
 
            This method returns extra information about the channel once
-           it is established. Supported values include `'connection'`
+           it is established. Supported values include ``'connection'``
            to return the SSH connection this channel is running over plus
            all of the values supported on that connection.
 
-           For TCP channels, the values `'local_peername'` and
-           `'remote_peername'` are added to return the local and remote
+           For TCP channels, the values ``'local_peername'`` and
+           ``'remote_peername'`` are added to return the local and remote
            host and port information for the tunneled TCP connection.
 
-           For UNIX channels, the values `'local_peername'` and
-           `'remote_peername'` are added to return the local and remote
+           For UNIX channels, the values ``'local_peername'`` and
+           ``'remote_peername'`` are added to return the local and remote
            path information for the tunneled UNIX domain socket connection.
            Since UNIX domain sockets provide no "source" address, only
            one of these will be filled in.
@@ -904,7 +904,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
 
            An extended data type can optionally be provided. For
            instance, this is used from a :class:`SSHServerSession`
-           to write data to `stderr`.
+           to write data to ``stderr``.
 
            :param data:
                The data to send on the channel
@@ -1473,7 +1473,7 @@ class SSHClientChannel(SSHChannel, Generic[AnyStr]):
         """Terminate the remote process
 
            This method can be called to terminate the remote process or
-           service by sending it a `TERM` signal.
+           service by sending it a ``TERM`` signal.
 
            :raises: :exc:`OSError` if the channel is not open
 
@@ -1490,7 +1490,7 @@ class SSHClientChannel(SSHChannel, Generic[AnyStr]):
         """Forcibly kill the remote process
 
            This method can be called to forcibly stop the remote process
-           or service by sending it a `KILL` signal.
+           or service by sending it a ``KILL`` signal.
 
            :raises: :exc:`OSError` if the channel is not open
 
