@@ -32,7 +32,7 @@ from cryptography import x509
 from OpenSSL import crypto
 
 from ..asn1 import IA5String, der_decode, der_encode
-from ..misc import ip_address
+from ..misc import FilePath, ip_address
 
 from .misc import PyCAKey, PyCAPrivateKey, PyCAPublicKey, hashes
 
@@ -238,8 +238,6 @@ class X509Certificate:
             Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
 
         self.openssl_cert = crypto.X509.from_cryptography(cert)
-        self.subject_hash = hex(self.openssl_cert.get_subject().hash())[2:]
-        self.issuer_hash = hex(self.openssl_cert.get_issuer().hash())[2:]
 
         try:
             self.purposes: Optional[Set[bytes]] = \
@@ -287,6 +285,7 @@ class X509Certificate:
 
     def validate(self, trust_chain: Sequence['X509Certificate'],
                  trust_store: Sequence['X509Certificate'],
+                 trusted_cert_paths: Sequence[FilePath],
                  purposes: _Purposes, user_principal: str,
                  host_principal: str) -> None:
         """Validate an X.509 certificate"""
@@ -302,13 +301,15 @@ class X509Certificate:
         if host_principal and host_principal not in self.host_principals:
             raise ValueError('Certificate host principal mismatch')
 
-        openssl_chain = [c.openssl_cert for c in trust_chain
-                         if c.subject_hash != c.issuer_hash]
-
         x509_store = crypto.X509Store()
 
         for c in trust_store:
             x509_store.add_cert(c.openssl_cert)
+
+        for path in trusted_cert_paths:
+            x509_store.load_locations(None, path)
+
+        openssl_chain = [c.openssl_cert for c in trust_chain]
 
         try:
             x509_ctx = crypto.X509StoreContext(x509_store, self.openssl_cert,

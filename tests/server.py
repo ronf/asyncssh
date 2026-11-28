@@ -192,7 +192,9 @@ class ServerTestCase(AsyncTestCase):
             skey_x509_chain.append_certificate('skey_x509_chain', 'pem')
             int_ca_cert.append_certificate('skey_x509_chain', 'pem')
 
-            root_hash = root_ca_cert.x509_cert.subject_hash
+            # OpenSSL hash of the root CA subject name, as reported by
+            # "openssl x509 -noout -subject_hash"
+            root_hash = '86271caf'
 
             os.mkdir('cert_path')
             shutil.copy('root_ca_cert.pem',

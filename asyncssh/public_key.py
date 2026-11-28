@@ -1853,34 +1853,8 @@ class SSHX509Certificate(SSHCertificate):
 
         self.subject = x509_cert.subject
         self.issuer = x509_cert.issuer
-        self.issuer_hash = x509_cert.issuer_hash
         self.user_principals = x509_cert.user_principals
         self.x509_cert = x509_cert
-
-    def _expand_trust_store(self, cert: 'SSHX509Certificate',
-                            trusted_cert_paths: Sequence[FilePath],
-                            trust_store: Set['SSHX509Certificate']) -> None:
-        """Look up certificates by issuer hash to build a trust store"""
-
-        issuer_hash = cert.issuer_hash
-
-        for path in trusted_cert_paths:
-            idx = 0
-
-            try:
-                while True:
-                    cert_path = Path(path, issuer_hash + '.' + str(idx))
-                    idx += 1
-
-                    c = cast('SSHX509Certificate', read_certificate(cert_path))
-
-                    if c.subject != cert.issuer or c in trust_store:
-                        continue
-
-                    trust_store.add(c)
-                    self._expand_trust_store(c, trusted_cert_paths, trust_store)
-            except (OSError, KeyImportError):
-                pass
 
     @classmethod
     def construct(cls, packet: SSHPacket, algorithm: bytes,
@@ -1931,17 +1905,10 @@ class SSHX509Certificate(SSHCertificate):
                        host_principal: str = '') -> None:
         """Validate an X.509 certificate chain"""
 
-        trust_store = set(trusted_certs)
-
-        if trusted_cert_paths:
-            self._expand_trust_store(self, trusted_cert_paths, trust_store)
-
-            for c in trust_chain:
-                self._expand_trust_store(c, trusted_cert_paths, trust_store)
-
         self.x509_cert.validate([c.x509_cert for c in trust_chain],
-                                [c.x509_cert for c in trust_store],
-                                purposes, user_principal, host_principal)
+                                [c.x509_cert for c in trusted_certs],
+                                trusted_cert_paths, purposes,
+                                user_principal, host_principal)
 
 
 class SSHX509CertificateChain(SSHCertificate):

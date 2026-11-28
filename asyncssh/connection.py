@@ -7918,11 +7918,13 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
        :param x509_trusted_cert_paths: (optional)
            A list of path names to "hash directories" containing certificates
            which should be trusted for X.509 server certificate authentication.
-           Each certificate should be in a separate file with a name of the
-           form *hash.number*, where *hash* is the OpenSSL hash value of the
-           certificate subject name and *number* is an integer counting up
-           from zero if multiple certificates have the same hash. If no
-           paths are specified, an attempt with be made to use the directory
+           Each certificate should be in a separate PEM file with a name of
+           the form *hash.number*, where *hash* is the OpenSSL hash value of
+           the certificate subject name and *number* is an integer counting
+           up from zero if multiple certificates have the same hash.
+           Directory names can't contain ':' (or ';' on Windows), as
+           OpenSSL treats these characters as separators between paths. If no
+           paths are specified, an attempt will be made to use the directory
            :file:`.ssh/crt` as a certificate hash directory.
        :param x509_purposes: (optional)
            A list of purposes allowed in the ExtendedKeyUsage of a
@@ -8836,10 +8838,12 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
        :param x509_trusted_cert_paths: (optional)
            A list of path names to "hash directories" containing certificates
            which should be trusted for X.509 client certificate authentication.
-           Each certificate should be in a separate file with a name of the
-           form *hash.number*, where *hash* is the OpenSSL hash value of the
-           certificate subject name and *number* is an integer counting up
-           from zero if multiple certificates have the same hash.
+           Each certificate should be in a separate PEM file with a name of
+           the form *hash.number*, where *hash* is the OpenSSL hash value of
+           the certificate subject name and *number* is an integer counting
+           up from zero if multiple certificates have the same hash.
+           Directory names can't contain ':' (or ';' on Windows), as
+           OpenSSL treats these characters as separators between paths.
        :param x509_purposes: (optional)
            A list of purposes allowed in the ExtendedKeyUsage of a
            certificate used for X.509 client certificate authentication,
