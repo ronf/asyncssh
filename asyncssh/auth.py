@@ -796,7 +796,8 @@ class _ServerHostBasedAuth(ServerAuth):
                            client_host, algorithm)
 
         if (await self._conn.validate_host_based_auth(self._username,
-                                                      key_data, client_host,
+                                                      algorithm, key_data,
+                                                      client_host,
                                                       client_username,
                                                       msg, signature)):
             await self.send_success()
@@ -841,8 +842,8 @@ class _ServerPublicKeyAuth(ServerAuth):
         else:
             self.logger.debug1('Trying public key auth with %s key', algorithm)
 
-        if (await self._conn.validate_public_key(self._username, key_data,
-                                                 msg, signature)):
+        if (await self._conn.validate_public_key(self._username, algorithm,
+                                                 key_data, msg, signature)):
             if sig_present:
                 await self.send_success()
             else:

@@ -710,6 +710,67 @@ def _select_algs(alg_type: str, algs: _AlgsArg, config_algs: _AlgsArg,
         raise ValueError(f'No {alg_type} algorithms selected')
 
 
+_LEGACY_RSA_CERT_ALG = b'ssh-rsa-cert-v01@openssh.com'
+_RSA_CERT_SIG_ALGS = (b'rsa-sha2-256', b'rsa-sha2-512', b'ssh-rsa')
+
+
+def _get_legacy_rsa_cert_sig_algs(sig_algs: Sequence[bytes]) -> \
+        Sequence[bytes]:
+    """Return signature algorithms allowed with the legacy RSA cert alg
+
+       OpenSSH before 7.8 sends ssh-rsa-cert-v01@openssh.com as the
+       algorithm for RSA certificates even with SHA-2 signatures, so
+       accept any allowed RSA signature algorithm.
+
+    """
+
+    return [sig_alg for sig_alg in _RSA_CERT_SIG_ALGS if sig_alg in sig_algs]
+
+
+def _auth_alg_allowed(alg: bytes, sig_algs: Sequence[bytes]) -> bool:
+    """Return if an algorithm in an auth request is allowed
+
+       A certificate algorithm is allowed when the signature algorithm
+       it uses is allowed.
+
+    """
+
+    if alg == _LEGACY_RSA_CERT_ALG:
+        return bool(_get_legacy_rsa_cert_sig_algs(sig_algs))
+    elif alg in get_certificate_algs():
+        return get_signature_alg(alg) in sig_algs
+    else:
+        return alg in sig_algs
+
+
+def _verify_auth_sig(key: SSHKey, alg: bytes, sig_algs: Sequence[bytes],
+                     data: bytes, sig: bytes) -> bool:
+    """Verify a signature in a public key or host-based auth request
+
+       The signature algorithm must match the public key algorithm in
+       the request, except that a WebAuthn signature is allowed with
+       a security key algorithm and an allowed RSA signature algorithm
+       is allowed with ssh-rsa-cert-v01@openssh.com.
+
+    """
+
+    try:
+        sig_alg = SSHPacket(sig).get_string()
+    except PacketDecodeError:
+        return False
+
+    if alg == _LEGACY_RSA_CERT_ALG:
+        allowed_sig_algs = _get_legacy_rsa_cert_sig_algs(sig_algs)
+    else:
+        allowed_sig_algs = [get_signature_alg(alg)]
+        webauthn_alg = b'webauthn-' + allowed_sig_algs[0]
+
+        if webauthn_alg in key.sig_algorithms:
+            allowed_sig_algs.append(webauthn_alg)
+
+    return sig_alg in allowed_sig_algs and key.verify(data, sig)
+
+
 def _select_host_key_algs(algs: _AlgsArg, config_algs: _AlgsArg,
                           default_algs: List[bytes]) -> Sequence[bytes]:
     """Select a set of allowed host key algorithms"""
@@ -1379,12 +1440,11 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         return cert.key
 
     def _validate_host_key(self, host: str, addr: str, port: int,
-                           key_data: bytes,
-                           alg: Optional[bytes] = None) -> SSHKey:
+                           key_data: bytes, alg: bytes) -> SSHKey:
         """Validate and return a trusted host key
 
-           If an algorithm is specified, the key is also checked against
-           the public key algorithm it was presented with.
+           The key is checked against the public key algorithm it was
+           presented with in addition to being checked for trust.
 
         """
 
@@ -1394,13 +1454,13 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
             pass
         else:
             if cert.is_x509_chain:
-                if alg is not None and alg != cert.algorithm:
+                if alg != cert.algorithm:
                     raise ValueError('Host key algorithm mismatch')
 
                 return self._validate_x509_host_certificate_chain(
                     host, cast(SSHX509CertificateChain, cert))
             else:
-                if alg is not None and alg not in cert.host_key_algorithms:
+                if alg not in cert.host_key_algorithms:
                     raise ValueError('Host key algorithm mismatch')
 
                 return self._validate_openssh_host_certificate(
@@ -1411,7 +1471,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         except KeyImportError:
             pass
         else:
-            if alg is not None and alg not in key.sig_algorithms:
+            if alg not in key.sig_algorithms:
                 raise ValueError('Host key algorithm mismatch')
 
             if self._trusted_host_keys is not None:
@@ -6328,10 +6388,15 @@ class SSHServerConnection(SSHConnection):
                 (bool(self._known_client_hosts) or
                  self._owner.host_based_auth_supported()))
 
-    async def validate_host_based_auth(self, username: str, key_data: bytes,
-                                       client_host: str, client_username: str,
-                                       msg: bytes, signature: bytes) -> bool:
+    async def validate_host_based_auth(self, username: str, alg: bytes,
+                                       key_data: bytes, client_host: str,
+                                       client_username: str, msg: bytes,
+                                       signature: bytes) -> bool:
         """Validate host based authentication for the specified host and user"""
+
+        if not _auth_alg_allowed(alg, self._sig_algs):
+            self.logger.debug1('Host key algorithm not allowed')
+            return False
 
         # Remove a trailing '.' from the client host if present
         if client_host[-1:] == '.':
@@ -6358,12 +6423,13 @@ class SSHServerConnection(SSHConnection):
 
         try:
             key = self._validate_host_key(resolved_host, self._peer_addr,
-                                          self._peer_port, key_data)
+                                          self._peer_port, key_data, alg)
         except ValueError as exc:
             self.logger.debug1('Invalid host key: %s', exc)
             return False
 
-        if not key.verify(String(self._session_id) + msg, signature):
+        if not _verify_auth_sig(key, alg, self._sig_algs,
+                                String(self._session_id) + msg, signature):
             self.logger.debug1('Invalid host-based auth signature')
             return False
 
@@ -6458,7 +6524,8 @@ class SSHServerConnection(SSHConnection):
         return cert.key
 
     async def _validate_client_certificate(
-            self, username: str, key_data: bytes) -> Optional[SSHKey]:
+            self, username: str, alg: bytes,
+            key_data: bytes) -> Optional[SSHKey]:
         """Validate a client certificate for the specified user"""
 
         try:
@@ -6467,19 +6534,28 @@ class SSHServerConnection(SSHConnection):
             return None
 
         if cert.is_x509_chain:
+            if alg != cert.algorithm:
+                return None
+
             return await self._validate_x509_certificate_chain(
                 username, cast(SSHX509CertificateChain, cert))
         else:
+            if alg not in cert.host_key_algorithms:
+                return None
+
             return await self._validate_openssh_certificate(
                 username, cast(SSHOpenSSHCertificate, cert))
 
-    async def _validate_client_public_key(self, username: str,
+    async def _validate_client_public_key(self, username: str, alg: bytes,
                                           key_data: bytes) -> Optional[SSHKey]:
         """Validate a client public key for the specified user"""
 
         try:
             key = decode_ssh_public_key(key_data)
         except KeyImportError:
+            return None
+
+        if alg not in key.sig_algorithms:
             return None
 
         options: Optional[_KeyOrCertOptions] = None
@@ -6531,25 +6607,33 @@ class SSHServerConnection(SSHConnection):
                 (bool(self._authorized_client_keys) or
                  self._owner.public_key_auth_supported()))
 
-    async def validate_public_key(self, username: str, key_data: bytes,
-                                  msg: bytes, signature: bytes) -> bool:
+    async def validate_public_key(self, username: str, alg: bytes,
+                                  key_data: bytes, msg: bytes,
+                                  signature: bytes) -> bool:
         """Validate the public key or certificate for the specified user
 
            This method validates that the public key or certificate provided
-           is allowed for the specified user. If msg and signature are
-           provided, the key is used to also validate the message signature.
-           It returns `True` when the key is allowed and the signature (if
-           present) is valid. Otherwise, it returns `False`.
+           matches the requested public key algorithm and is allowed for the
+           specified user. If msg and signature are provided, the key is used
+           to also validate the message signature. It returns `True` when
+           the key is allowed and the signature (if present) is valid.
+           Otherwise, it returns `False`.
 
         """
 
-        key = ((await self._validate_client_certificate(username, key_data)) or
-               (await self._validate_client_public_key(username, key_data)))
+        if not _auth_alg_allowed(alg, self._sig_algs):
+            return False
+
+        key = ((await self._validate_client_certificate(username, alg,
+                                                        key_data)) or
+               (await self._validate_client_public_key(username, alg,
+                                                       key_data)))
 
         if key is None:
             return False
         elif msg:
-            return key.verify(String(self._session_id) + msg, signature)
+            return _verify_auth_sig(key, alg, self._sig_algs,
+                                    String(self._session_id) + msg, signature)
         else:
             return True
 

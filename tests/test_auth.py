@@ -378,8 +378,9 @@ class _AuthServerStub(_AuthConnectionStub):
 
         return self._host_based_auth
 
-    async def validate_host_based_auth(self, _username, _key_data, _client_host,
-                                       _client_username, _msg, _signature):
+    async def validate_host_based_auth(self, _username, _alg, _key_data,
+                                       _client_host, _client_username, _msg,
+                                       _signature):
         """Validate host based authentication for the specified host and user"""
 
         return self._success
@@ -394,7 +395,8 @@ class _AuthServerStub(_AuthConnectionStub):
 
         return key_data == _HOSTBOUND_KEY
 
-    async def validate_public_key(self, _username, _key_data, _msg, _signature):
+    async def validate_public_key(self, _username, _alg, _key_data, _msg,
+                                  _signature):
         """Validate public key"""
 
         return self._success

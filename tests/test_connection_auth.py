@@ -46,14 +46,41 @@ from .util import make_certificate, nc_available, x509_available
 class _FailValidateHostSSHServerConnection(asyncssh.SSHServerConnection):
     """Test error in validating host key signature"""
 
-    async def validate_host_based_auth(self, username, key_data, client_host,
-                                       client_username, msg, signature):
+    async def validate_host_based_auth(self, username, alg, key_data,
+                                       client_host, client_username, msg,
+                                       signature):
         """Validate host based authentication for the specified host and user"""
 
-        return await super().validate_host_based_auth(username, key_data,
+        return await super().validate_host_based_auth(username, alg, key_data,
                                                       client_host,
                                                       client_username,
                                                       msg + b'\xff', signature)
+
+
+class _BadAlgClientConnection(asyncssh.SSHClientConnection):
+    """Test sending an algorithm which doesn't match the key or signature"""
+
+    bad_alg = b''
+
+    async def public_key_auth_requested(self):
+        """Return a client key to authenticate with"""
+
+        key = await super().public_key_auth_requested()
+
+        if key:
+            key.algorithm = self.bad_alg
+
+        return key
+
+    async def host_based_auth_requested(self):
+        """Return a host key, host, and user to authenticate with"""
+
+        key, host, user = await super().host_based_auth_requested()
+
+        if key:
+            key.algorithm = self.bad_alg
+
+        return key, host, user
 
 
 class _AsyncGSSServer(asyncssh.SSHServer):
@@ -854,6 +881,24 @@ class _TestHostBasedAuth(ServerTestCase):
                                    client_username='user')
 
     @asynctest
+    async def test_mismatched_client_host_alg(self):
+        """Test client host key not matching the requested algorithm"""
+
+        skey = asyncssh.read_private_key('skey')
+
+        for alg in (b'rsa-sha2-512', b'ecdsa-sha2-nistp256'):
+            with self.subTest(alg=alg):
+                _BadAlgClientConnection.bad_alg = alg
+
+                with patch('asyncssh.connection.SSHClientConnection',
+                           _BadAlgClientConnection):
+                    with self.assertRaises(asyncssh.PermissionDenied):
+                        async with self.connect(username='user',
+                                                client_host_keys=[skey],
+                                                client_username='user'):
+                            pass # pragma: no cover
+
+    @asynctest
     async def test_client_host_trailing_dot(self):
         """Test stripping of trailing dot from client host"""
 
@@ -1248,6 +1293,20 @@ class _TestLimitedHostBasedSignatureAlgs(ServerTestCase):
                                signature_algs=['rsa-sha2-256'])
 
     @asynctest
+    async def test_host_key_alg_not_allowed(self):
+        """Test host key algorithm not allowed by the server"""
+
+        _BadAlgClientConnection.bad_alg = b'rsa-sha2-256'
+
+        with patch('asyncssh.connection.SSHClientConnection',
+                   _BadAlgClientConnection):
+            with self.assertRaises(asyncssh.PermissionDenied):
+                async with self.connect(username='ckey',
+                                        client_host_keys='skey',
+                                        client_username='user'):
+                    pass # pragma: no cover
+
+    @asynctest
     async def test_host_signature_alg_fallback(self):
         """Test fall back to default host key signature algorithm"""
 
@@ -1374,6 +1433,57 @@ class _TestPublicKeyAuth(ServerTestCase):
         async with self.connect(username='ckey', client_keys='ckey',
                                 client_certs='ckey-cert.pub'):
             pass
+
+    @asynctest
+    async def test_rsa_cert_legacy_alg(self):
+        """Test RSA certificate with legacy algorithm and SHA-2 signature"""
+
+        for sig_alg in ('rsa-sha2-256', 'rsa-sha2-512'):
+            with self.subTest(sig_alg=sig_alg):
+                _BadAlgClientConnection.bad_alg = \
+                    b'ssh-rsa-cert-v01@openssh.com'
+
+                with patch('asyncssh.connection.SSHClientConnection',
+                           _BadAlgClientConnection):
+                    async with self.connect(username='ckey',
+                                            client_keys='ckey',
+                                            client_certs='ckey-cert.pub',
+                                            signature_algs=[sig_alg]):
+                        pass
+
+    @asynctest
+    async def test_mismatched_client_key_alg(self):
+        """Test client key not matching the requested algorithm"""
+
+        ckey = asyncssh.read_private_key('ckey')
+
+        for alg, certs in ((b'rsa-sha2-512', ()),
+                           (b'ecdsa-sha2-nistp256', ()),
+                           (b'rsa-sha2-512-cert-v01@openssh.com',
+                            'ckey-cert.pub'),
+                           (b'ecdsa-sha2-nistp256-cert-v01@openssh.com',
+                            'ckey-cert.pub')):
+            with self.subTest(alg=alg):
+                _BadAlgClientConnection.bad_alg = alg
+
+                with patch('asyncssh.connection.SSHClientConnection',
+                           _BadAlgClientConnection):
+                    with self.assertRaises(asyncssh.PermissionDenied):
+                        async with self.connect(
+                                username='ckey', client_keys=[ckey],
+                                client_certs=certs, agent_path=None,
+                                signature_algs=['rsa-sha2-256']):
+                            pass # pragma: no cover
+
+    @asynctest
+    async def test_invalid_client_key_signature(self):
+        """Test client key signature which can't be decoded"""
+
+        key = asyncssh.read_public_key('ckey.pub')
+
+        # pylint: disable=protected-access
+        self.assertFalse(asyncssh.connection._verify_auth_sig(
+            key, b'rsa-sha2-256', [b'rsa-sha2-256'], b'', b''))
 
     @asynctest
     async def test_agent_auth(self):
@@ -1848,6 +1958,19 @@ class _TestLimitedPublicKeySignatureAlgs(ServerTestCase):
             await self.connect(username='ckey', client_keys='ckey',
                                signature_algs=['rsa-sha2-256'])
 
+    @asynctest
+    async def test_client_key_alg_not_allowed(self):
+        """Test client key algorithm not allowed by the server"""
+
+        _BadAlgClientConnection.bad_alg = b'rsa-sha2-256'
+
+        with patch('asyncssh.connection.SSHClientConnection',
+                   _BadAlgClientConnection):
+            with self.assertRaises(asyncssh.PermissionDenied):
+                async with self.connect(username='ckey', client_keys='ckey',
+                                        agent_path=None):
+                    pass # pragma: no cover
+
 
 class _TestSetAuthorizedKeys(ServerTestCase):
     """Unit tests for public key authentication with set_authorized_keys"""
@@ -1974,6 +2097,19 @@ class _TestX509Auth(ServerTestCase):
         async with self.connect(username='ckey',
                                 client_keys=['ckey_x509_self']):
             pass
+
+    @asynctest
+    async def test_mismatched_x509_alg(self):
+        """Test X.509 certificate not matching the requested algorithm"""
+
+        _BadAlgClientConnection.bad_alg = b'x509v3-rsa2048-sha256'
+
+        with patch('asyncssh.connection.SSHClientConnection',
+                   _BadAlgClientConnection):
+            with self.assertRaises(asyncssh.PermissionDenied):
+                async with self.connect(username='ckey',
+                                        client_keys=['ckey_x509_self']):
+                    pass # pragma: no cover
 
     @asynctest
     async def test_x509_chain(self):
