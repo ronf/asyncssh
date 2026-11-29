@@ -141,7 +141,7 @@ from .public_key import SSHX509Certificate, SSHX509CertificateChain
 from .public_key import decode_ssh_public_key, decode_ssh_certificate
 from .public_key import get_public_key_algs, get_default_public_key_algs
 from .public_key import get_certificate_algs, get_default_certificate_algs
-from .public_key import get_x509_certificate_algs
+from .public_key import get_x509_certificate_algs, get_signature_alg
 from .public_key import get_default_x509_certificate_algs
 from .public_key import load_keypairs, load_default_keypairs
 from .public_key import load_public_keys, load_default_host_public_keys
@@ -1379,8 +1379,14 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         return cert.key
 
     def _validate_host_key(self, host: str, addr: str, port: int,
-                           key_data: bytes) -> SSHKey:
-        """Validate and return a trusted host key"""
+                           key_data: bytes,
+                           alg: Optional[bytes] = None) -> SSHKey:
+        """Validate and return a trusted host key
+
+           If an algorithm is specified, the key is also checked against
+           the public key algorithm it was presented with.
+
+        """
 
         try:
             cert = decode_ssh_certificate(key_data)
@@ -1388,9 +1394,15 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
             pass
         else:
             if cert.is_x509_chain:
+                if alg is not None and alg != cert.algorithm:
+                    raise ValueError('Host key algorithm mismatch')
+
                 return self._validate_x509_host_certificate_chain(
                     host, cast(SSHX509CertificateChain, cert))
             else:
+                if alg is not None and alg not in cert.host_key_algorithms:
+                    raise ValueError('Host key algorithm mismatch')
+
                 return self._validate_openssh_host_certificate(
                     host, addr, port, cast(SSHOpenSSHCertificate, cert))
 
@@ -1399,6 +1411,9 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         except KeyImportError:
             pass
         else:
+            if alg is not None and alg not in key.sig_algorithms:
+                raise ValueError('Host key algorithm mismatch')
+
             if self._trusted_host_keys is not None:
                 if key in self._revoked_host_keys:
                     raise ValueError('Host key is revoked')
@@ -2555,6 +2570,14 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
                     peer_host_key_algs) and not kex_alg.startswith(b'gss-')):
                 raise KeyExchangeFailed('Unable to find compatible '
                                         'server host key')
+        elif not kex_alg.startswith(b'gss-'):
+            assert self._server_host_key_algs is not None
+
+            # This method is only in SSHClientConnection
+            # pylint: disable=no-member
+            cast(SSHClientConnection, self).set_server_host_key_alg(
+                self._choose_alg('host key', self._server_host_key_algs,
+                                 peer_host_key_algs))
 
         self._enc_alg_cs = self._choose_alg('encryption', self._enc_algs,
                                             enc_algs_cs)
@@ -3569,6 +3592,7 @@ class SSHClientConnection(SSHConnection):
         self._host_key_alias = options.host_key_alias
 
         self._server_host_key_algs: Optional[Sequence[bytes]] = None
+        self._server_host_key_alg = b''
         self._server_host_key: Optional[SSHKey] = None
 
         self._initial_host_key_sig = b''
@@ -3746,13 +3770,31 @@ class SSHClientConnection(SSHConnection):
 
         return keypair.sig_algorithms[-1] in self._sig_algs
 
-    def validate_server_host_key(self, key_data: bytes) -> SSHKey:
-        """Validate and return the server's host key"""
+    def set_server_host_key_alg(self, alg: bytes) -> None:
+        """Set the host key algorithm negotiated in key exchange"""
+
+        self._server_host_key_alg = alg
+
+    def validate_server_host_key(self, key_data: bytes, sig: bytes) -> SSHKey:
+        """Validate and return the server's host key
+
+           In addition to checking that the server's host key is
+           trusted, this checks that the host key and the signature
+           algorithm used in the key exchange both match the host key
+           algorithm which was negotiated.
+
+        """
+
+        sig_alg = SSHPacket(sig).get_string()
+
+        if sig_alg != get_signature_alg(self._server_host_key_alg):
+            raise KeyExchangeFailed('Host key signature algorithm mismatch')
 
         try:
             host_key = self._validate_host_key(
                 self._host_key_alias or self._host,
-                self._peer_addr, self._port, key_data)
+                self._peer_addr, self._port, key_data,
+                self._server_host_key_alg)
         except ValueError as exc:
             host = self._host
 

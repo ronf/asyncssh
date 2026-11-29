@@ -165,6 +165,30 @@ class _BadHostKeyServerConnection(asyncssh.SSHServerConnection):
         return result
 
 
+class _MismatchHostKeyServerConnection(asyncssh.SSHServerConnection):
+    """Test returning a host key which doesn't match the negotiated alg"""
+
+    host_key_data = b''
+
+    def get_server_host_key(self):
+        """Return the chosen server host key"""
+
+        result = copy(super().get_server_host_key())
+        result.public_data = self.host_key_data
+        return result
+
+
+class _MismatchSigAlgServerConnection(asyncssh.SSHServerConnection):
+    """Test signing with an alg which doesn't match the negotiated alg"""
+
+    def get_server_host_key(self):
+        """Return the chosen server host key"""
+
+        result = copy(super().get_server_host_key())
+        result.set_sig_algorithm(b'rsa-sha2-512')
+        return result
+
+
 class _ExtInfoServerConnection(asyncssh.SSHServerConnection):
     """Test adding an unrecognized extension in extension info"""
 
@@ -994,6 +1018,39 @@ class _TestConnection(ServerTestCase):
                    _BadHostKeyServerConnection):
             with self.assertRaises(asyncssh.HostKeyNotVerifiable):
                 await self.connect()
+
+    @asynctest
+    async def test_mismatched_server_host_key(self):
+        """Test server host key not matching negotiated algorithm"""
+
+        host_keys = [asyncssh.read_public_key('skey_ecdsa.pub'),
+                     asyncssh.read_certificate('skey_ecdsa-cert.pub')]
+
+        if x509_available: # pragma: no branch
+            host_keys.append(asyncssh.load_keypairs('skey_x509_self')[0])
+
+        for host_key in host_keys:
+            with self.subTest(host_key=host_key.algorithm):
+                _MismatchHostKeyServerConnection.host_key_data = \
+                    host_key.public_data
+
+                with patch('asyncssh.connection.SSHServerConnection',
+                           _MismatchHostKeyServerConnection):
+                    with self.assertRaises(asyncssh.HostKeyNotVerifiable):
+                        async with self.connect(
+                                known_hosts=None,
+                                server_host_key_algs=['rsa-sha2-256']):
+                            pass # pragma: no cover
+
+    @asynctest
+    async def test_mismatched_server_host_key_sig_alg(self):
+        """Test server host key signature not matching negotiated algorithm"""
+
+        with patch('asyncssh.connection.SSHServerConnection',
+                   _MismatchSigAlgServerConnection):
+            with self.assertRaises(asyncssh.KeyExchangeFailed):
+                async with self.connect(server_host_key_algs=['rsa-sha2-256']):
+                    pass # pragma: no cover
 
     @asynctest
     async def test_changing_server_host_key(self):

@@ -155,7 +155,8 @@ class _KexRSA(Kex):
         packet.check_end()
 
         client_conn = cast('SSHClientConnection', self._conn)
-        host_key = client_conn.validate_server_host_key(self._host_key_data)
+        host_key = client_conn.validate_server_host_key(
+            self._host_key_data, sig)
 
         h = self._compute_hash()
         if not host_key.verify(h, sig):

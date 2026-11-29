@@ -207,8 +207,10 @@ class _KexClientStub(_KexConnectionStub):
 
         self.close()
 
-    def validate_server_host_key(self, host_key_data):
+    def validate_server_host_key(self, host_key_data, sig):
         """Validate and return the server's host key"""
+
+        # pylint: disable=unused-argument
 
         return decode_ssh_public_key(host_key_data)
 
