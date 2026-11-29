@@ -100,7 +100,10 @@ class RSAKey(SSHKey):
                       b'ssh-rsa-sha224@ssh.com', b'ssh-rsa-sha256@ssh.com',
                       b'ssh-rsa-sha384@ssh.com', b'ssh-rsa-sha512@ssh.com',
                       b'ssh-rsa')
+    # These are used both for RSA certificate algorithm names and as
+    # the signature algorithms allowed when an RSA key signs certificates
     cert_sig_algorithms = (b'rsa-sha2-256', b'rsa-sha2-512', b'ssh-rsa')
+    default_cert_sig_algorithms = (b'rsa-sha2-256', b'rsa-sha2-512')
     cert_algorithms = tuple(alg + b'-cert-v01@openssh.com'
                             for alg in cert_sig_algorithms)
     x509_sig_algorithms = (b'rsa2048-sha256', b'ssh-rsa')

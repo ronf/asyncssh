@@ -122,6 +122,9 @@ _hashes = {'md5': md5, 'sha1': sha1, 'sha256': sha256,
 _public_key_algs: List[bytes] = []
 _default_public_key_algs: List[bytes] = []
 
+_ca_sig_algs: List[bytes] = []
+_default_ca_sig_algs: List[bytes] = []
+
 _certificate_algs: List[bytes] = []
 _default_certificate_algs: List[bytes] = []
 
@@ -249,6 +252,8 @@ class SSHKey:
 
     algorithm: bytes = b''
     sig_algorithms: Sequence[bytes] = ()
+    cert_sig_algorithms: Sequence[bytes] = ()
+    default_cert_sig_algorithms: Sequence[bytes] = ()
     cert_algorithms: Sequence[bytes] = ()
     x509_algorithms: Sequence[bytes] = ()
     all_sig_algorithms: Set[bytes] = set()
@@ -1548,9 +1553,9 @@ class SSHOpenSSHCertificate(SSHCertificate):
 
     def __init__(self, algorithm: bytes, key: SSHKey, data: bytes,
                  principals: Sequence[str], options: _OpenSSHCertOptions,
-                 signing_key: SSHKey, serial: int, cert_type: int,
-                 key_id: str, valid_after: int, valid_before: int,
-                 comment: _Comment):
+                 signing_key: SSHKey, ca_sig_algorithm: bytes, serial: int,
+                 cert_type: int, key_id: str, valid_after: int,
+                 valid_before: int, comment: _Comment):
         super().__init__(algorithm, key.sig_algorithms,
                          key.cert_algorithms or (algorithm,),
                          key, data, comment)
@@ -1559,6 +1564,7 @@ class SSHOpenSSHCertificate(SSHCertificate):
         self.options = options
         self.signing_key = signing_key
         self.cert_type = cert_type
+        self.ca_sig_algorithm = ca_sig_algorithm
 
         self._serial = serial
         self._key_id = key_id
@@ -1595,13 +1601,15 @@ class SSHOpenSSHCertificate(SSHCertificate):
                                      cert_extensions),
                          String(signing_key.public_data)))
 
-        data += String(signing_key.sign(data, sig_alg))
+        signature = signing_key.sign(data, sig_alg)
+        data += String(signature)
 
         signing_key = signing_key.convert_to_public()
+        ca_sig_algorithm = SSHPacket(signature).get_string()
 
         return cls(algorithm, key, data, principals, options, signing_key,
-                   serial, cert_type, key_id, valid_after, valid_before,
-                   comment)
+                   ca_sig_algorithm, serial, cert_type, key_id, valid_after,
+                   valid_before, comment)
 
     @classmethod
     def construct(cls, packet: SSHPacket, algorithm: bytes,
@@ -1622,6 +1630,8 @@ class SSHOpenSSHCertificate(SSHCertificate):
 
         if not signing_key.verify(data, signature):
             raise KeyImportError('Invalid certificate signature')
+
+        ca_sig_algorithm = SSHPacket(signature).get_string()
 
         key = key_handler.make_public(key_params)
         data = packet.get_consumed_payload()
@@ -1657,8 +1667,8 @@ class SSHOpenSSHCertificate(SSHCertificate):
             raise KeyImportError('Unknown certificate type')
 
         return cls(algorithm, key, data, principals, cert_options, signing_key,
-                   serial, cert_type, key_id_bytes, valid_after, valid_before,
-                   comment)
+                   ca_sig_algorithm, serial, cert_type, key_id_bytes,
+                   valid_after, valid_before, comment)
 
     @classmethod
     def _encode(cls, key: SSHKey, serial: int, cert_type: int, key_id: str,
@@ -2896,8 +2906,18 @@ def register_sk_alg(sk_alg: int, handler: Type[SSHKey], *args: object) -> None:
 def register_public_key_alg(algorithm: bytes, handler: Type[SSHKey],
                             default: bool,
                             sig_algorithms: Optional[Sequence[bytes]] = \
-                                None) -> None:
-    """Register a new public key algorithm"""
+                                None,
+                            default_cert_sig_algorithms: \
+                                Optional[Sequence[bytes]] = None) -> None:
+    """Register a new public key algorithm
+
+       The signature algorithms allowed when this type of key signs
+       certificates are taken from the handler's cert_sig_algorithms,
+       falling back to its signature algorithms. The defaults among
+       these are taken from default_cert_sig_algorithms if passed
+       here or set on the handler, falling back to all of them.
+
+    """
 
     if not sig_algorithms:
         sig_algorithms = handler.sig_algorithms
@@ -2906,6 +2926,14 @@ def register_public_key_alg(algorithm: bytes, handler: Type[SSHKey],
 
     if default:
         _default_public_key_algs.extend(sig_algorithms)
+
+    ca_sig_algorithms = handler.cert_sig_algorithms or sig_algorithms
+    _ca_sig_algs.extend(ca_sig_algorithms)
+
+    if default:
+        _default_ca_sig_algs.extend(default_cert_sig_algorithms or
+                                    handler.default_cert_sig_algorithms or
+                                    ca_sig_algorithms)
 
     _public_key_alg_map[algorithm] = handler
 
@@ -2982,6 +3010,18 @@ def get_default_x509_certificate_algs() -> List[bytes]:
     """Return default X.509 certificate-based public key algorithms"""
 
     return _default_x509_certificate_algs
+
+
+def get_ca_signature_algs() -> List[bytes]:
+    """Return signature algorithms allowed for signing certificates"""
+
+    return _ca_sig_algs
+
+
+def get_default_ca_signature_algs() -> List[bytes]:
+    """Return default signature algorithms for signing certificates"""
+
+    return _default_ca_sig_algs
 
 
 def get_signature_alg(algorithm: bytes) -> bytes:

@@ -34,6 +34,8 @@ from asyncssh.public_key import get_public_key_algs
 from asyncssh.public_key import get_default_public_key_algs
 from asyncssh.public_key import get_certificate_algs
 from asyncssh.public_key import get_default_certificate_algs
+from asyncssh.public_key import get_ca_signature_algs
+from asyncssh.public_key import get_default_ca_signature_algs
 from asyncssh.public_key import get_x509_certificate_algs
 from asyncssh.public_key import get_default_x509_certificate_algs
 
@@ -123,6 +125,13 @@ class _TestAlgDocs(unittest.TestCase):
                          get_default_x509_certificate_algs() +
                          get_default_public_key_algs(),
                          get_x509_certificate_algs() + get_public_key_algs())
+
+    def test_ca_signature_algs(self):
+        """Check documented CA signature algorithms"""
+
+        self._check_algs('CA signature algorithms',
+                         get_default_ca_signature_algs(),
+                         get_ca_signature_algs())
 
     def test_public_key_algs(self):
         """Check documented public key and certificate algorithms"""

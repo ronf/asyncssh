@@ -283,6 +283,26 @@ class _TestSSHSIG(TempDirTestCase):
                                              allowed_signers.encode()),
                     sig_alg in (b'rsa-sha2-256', b'rsa-sha2-512'))
 
+    def test_sshsig_ca_signature_alg(self):
+        """Test SSHSIG validation checking the CA signature algorithm"""
+
+        data = os.urandom(256)
+        rsa_key, _ = self._good_cert_keypair
+
+        for sig_alg, result in (('rsa-sha2-256', True), ('ssh-rsa', False)):
+            with self.subTest(sig_alg=sig_alg):
+                cert = rsa_key.generate_user_certificate(
+                    rsa_key, 'id', principals=['principal'], sig_alg=sig_alg)
+                keypair = (rsa_key, cert)
+
+                allowed_signers = self._build_signers(
+                    (('principal', 'cert-authority', keypair),))
+
+                sig = asyncssh.create_sshsig(keypair, data)
+
+                self.assertEqual(asyncssh.validate_sshsig(
+                    data, sig, 'principal', allowed_signers.encode()), result)
+
     def test_sshsig_host_cert(self):
         """Test SSHSIG validation rejecting a host certificate"""
 

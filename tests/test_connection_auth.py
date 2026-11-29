@@ -1483,6 +1483,22 @@ class _TestPublicKeyAuth(ServerTestCase):
                         pass
 
     @asynctest
+    async def test_sha1_ca_signature_rejected(self):
+        """Test SHA-1 RSA CA signature rejected by default"""
+
+        ckey = asyncssh.read_private_key('ckey')
+        key = asyncssh.generate_private_key('ecdsa-sha2-nistp256')
+        cert = ckey.generate_user_certificate(key, 'name',
+                                              principals=['ckey'],
+                                              sig_alg='ssh-rsa')
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(username='ckey',
+                                    client_keys=[(key, cert)],
+                                    agent_path=None):
+                pass # pragma: no cover
+
+    @asynctest
     async def test_legacy_rsa_cert_fallback(self):
         """Test falling back to the legacy RSA certificate algorithm"""
 
@@ -2120,6 +2136,47 @@ class _TestLegacyRSACertSignatureAlgs(ServerTestCase):
                                         agent_path=None,
                                         signature_algs=['rsa-sha2-512']):
                     pass # pragma: no cover
+
+
+class _TestCASignatureAlgs(ServerTestCase):
+    """Unit tests for a server only accepting SHA-1 RSA CA signatures"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which supports public key authentication"""
+
+        return await cls.create_server(
+            _PublicKeyServer, authorized_client_keys='authorized_keys',
+            ca_signature_algs=['ssh-rsa'])
+
+    @asynctest
+    async def test_ca_signature_alg(self):
+        """Test client certificate with an allowed CA signature algorithm"""
+
+        ckey = asyncssh.read_private_key('ckey')
+        key = asyncssh.generate_private_key('ecdsa-sha2-nistp256')
+        cert = ckey.generate_user_certificate(key, 'name',
+                                              principals=['ckey'],
+                                              sig_alg='ssh-rsa')
+
+        async with self.connect(username='ckey', client_keys=[(key, cert)],
+                                agent_path=None):
+            pass
+
+    @asynctest
+    async def test_ca_signature_alg_not_allowed(self):
+        """Test client certificate with a disallowed CA signature algorithm"""
+
+        ckey = asyncssh.read_private_key('ckey')
+        key = asyncssh.generate_private_key('ecdsa-sha2-nistp256')
+        cert = ckey.generate_user_certificate(key, 'name',
+                                              principals=['ckey'])
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(username='ckey',
+                                    client_keys=[(key, cert)],
+                                    agent_path=None):
+                pass # pragma: no cover
 
 
 class _TestSetAuthorizedKeys(ServerTestCase):

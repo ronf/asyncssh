@@ -2341,6 +2341,37 @@ without accepting plain keys of the same type, or the reverse. This
 setting can be configured using the OpenSSH PubkeyAcceptedAlgorithms
 config option.
 
+.. index:: CA signature algorithms
+.. _CASignatureAlgs:
+
+CA signature algorithms
+-----------------------
+
+The following are the default signature algorithms a certificate
+authority is allowed to use when signing OpenSSH certificates:
+
+  | sk-ssh-ed25519\@openssh.com
+  | sk-ecdsa-sha2-nistp256\@openssh.com
+  | ssh-ed25519
+  | ssh-ed448
+  | ecdsa-sha2-nistp521
+  | ecdsa-sha2-nistp384
+  | ecdsa-sha2-nistp256
+  | ecdsa-sha2-1.3.132.0.10
+  | rsa-sha2-256
+  | rsa-sha2-512
+
+The following CA signature algorithms are supported by AsyncSSH, but
+disabled by default:
+
+  | webauthn-sk-ecdsa-sha2-nistp256\@openssh.com
+  | ssh-rsa
+  | ssh-dss
+
+This setting can be configured using the OpenSSH CASignatureAlgorithms
+config option. When validating SSHSIG signatures made with
+certificates, the default list above is always used.
+
 .. index:: Public key & certificate algorithms
 .. _PublicKeyAlgs:
 

@@ -237,7 +237,8 @@ def register_algorithms() -> None:
     register_sk_alg(SSH_SK_ECDSA, _SKECDSAKey, b'nistp256')
 
     register_public_key_alg(algorithm, _SKECDSAKey, True,
-                            (algorithm, b'webauthn-' + algorithm))
+                            (algorithm, b'webauthn-' + algorithm),
+                            default_cert_sig_algorithms=(algorithm,))
 
     register_certificate_alg(1, algorithm, cert_algorithm,
                              _SKECDSAKey, SSHOpenSSHCertificateV01, True)

@@ -50,6 +50,7 @@ from asyncssh.packet import SSHPacket, Boolean, Byte, NameList, String
 from asyncssh.packet import UInt32
 from asyncssh.public_key import get_default_public_key_algs
 from asyncssh.public_key import get_certificate_algs
+from asyncssh.public_key import get_default_ca_signature_algs
 from asyncssh.public_key import get_default_certificate_algs
 from asyncssh.public_key import get_default_x509_certificate_algs
 
@@ -535,6 +536,8 @@ class _TestConnection(ServerTestCase):
             with self.subTest(options=options_cls.__name__):
                 options = options_cls(x509_trusted_certs=None)
                 self.assertEqual(options.signature_algs, default_algs)
+                self.assertEqual(options.ca_signature_algs,
+                                 get_default_ca_signature_algs())
 
                 options = options_cls()
                 self.assertEqual(options.signature_algs, x509_default_algs)
@@ -554,6 +557,15 @@ class _TestConnection(ServerTestCase):
                 self.assertEqual(options.signature_algs,
                                  [b'rsa-sha2-256',
                                   b'ecdsa-sha2-nistp256-cert-v01@openssh.com'])
+                self.assertEqual(options.ca_signature_algs,
+                                 [b'ecdsa-sha2-nistp256'])
+
+    def test_invalid_ca_signature_alg(self):
+        """Test invalid CA signature algorithm"""
+
+        with self.assertRaises(ValueError):
+            asyncssh.SSHClientConnectionOptions(
+                ca_signature_algs=['ssh-rsa-cert-v01@openssh.com'])
 
     def test_expand_signature_algs(self):
         """Test implicit certificate signature algorithms"""
@@ -3117,6 +3129,37 @@ class _TestExpiredServerHostCertificate(ServerTestCase):
         """Test disabled known hosts checking with expired host certificate"""
 
         async with self.connect(known_hosts=None):
+            pass
+
+
+class _TestSHA1ServerHostCertificate(ServerTestCase):
+    """Unit tests for server host certificate signed with SHA-1 RSA"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server with a SHA-1 RSA signed host certificate"""
+
+        skey = asyncssh.read_private_key('skey')
+        cert = skey.generate_host_certificate(
+            skey, 'name', principals=['127.0.0.1', 'localhost'],
+            sig_alg='ssh-rsa')
+
+        return await cls.create_server(server_host_keys=[(skey, cert)])
+
+    @asynctest
+    async def test_sha1_host_cert_rejected(self):
+        """Test SHA-1 RSA CA signature rejected by default"""
+
+        with self.assertRaises(asyncssh.HostKeyNotVerifiable):
+            async with self.connect(known_hosts=([], ['skey.pub'], [])):
+                pass # pragma: no cover
+
+    @asynctest
+    async def test_sha1_host_cert_allowed(self):
+        """Test SHA-1 RSA CA signature allowed when enabled"""
+
+        async with self.connect(known_hosts=([], ['skey.pub'], []),
+                                ca_signature_algs=['ssh-rsa']):
             pass
 
 

@@ -142,6 +142,7 @@ from .public_key import decode_ssh_public_key, decode_ssh_certificate
 from .public_key import get_public_key_algs, get_default_public_key_algs
 from .public_key import get_certificate_algs, get_default_certificate_algs
 from .public_key import get_x509_certificate_algs, get_signature_alg
+from .public_key import get_ca_signature_algs, get_default_ca_signature_algs
 from .public_key import get_default_x509_certificate_algs
 from .public_key import load_keypairs, load_default_keypairs
 from .public_key import load_public_keys, load_default_host_public_keys
@@ -831,9 +832,9 @@ def _select_host_key_algs(algs: _AlgsArg, config_algs: _AlgsArg,
 def _validate_algs(config: SSHConfig, kex_algs_arg: _AlgsArg,
                    enc_algs_arg: _AlgsArg, mac_algs_arg: _AlgsArg,
                    cmp_algs_arg: _AlgsArg, sig_algs_arg: _AlgsArg,
-                   allow_x509: bool) -> \
+                   ca_sig_algs_arg: _AlgsArg, allow_x509: bool) -> \
         Tuple[Sequence[bytes], Sequence[bytes], Sequence[bytes],
-              Sequence[bytes], Sequence[bytes]]:
+              Sequence[bytes], Sequence[bytes], Sequence[bytes]]:
     """Validate requested algorithms"""
 
     kex_algs = _select_algs('key exchange', kex_algs_arg,
@@ -863,7 +864,13 @@ def _validate_algs(config: SSHConfig, kex_algs_arg: _AlgsArg,
                                  config.get('PubkeyAcceptedAlgorithms', ())),
                             allowed_sig_algs, default_sig_algs)
 
-    return kex_algs, enc_algs, mac_algs, cmp_algs, sig_algs
+    ca_sig_algs = _select_algs('CA signature', ca_sig_algs_arg,
+                               cast(_AlgsArg,
+                                    config.get('CASignatureAlgorithms', ())),
+                               get_ca_signature_algs(),
+                               get_default_ca_signature_algs())
+
+    return kex_algs, enc_algs, mac_algs, cmp_algs, sig_algs, ca_sig_algs
 
 
 class SSHAcceptor:
@@ -1067,6 +1074,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         self._mac_algs = options.mac_algs
         self._cmp_algs = options.compression_algs
         self._sig_algs = _expand_sig_algs(options.signature_algs)
+        self._ca_sig_algs = options.ca_signature_algs
 
         self._host_based_auth = options.host_based_auth
         self._public_key_auth = options.public_key_auth
@@ -1437,6 +1445,9 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         """Validate an OpenSSH host certificate"""
 
         if self._trusted_ca_keys is not None:
+            if cert.ca_sig_algorithm not in self._ca_sig_algs:
+                raise ValueError('Host CA signature algorithm not allowed')
+
             if cert.signing_key in self._revoked_host_keys:
                 raise ValueError('Host CA key is revoked')
 
@@ -6493,6 +6504,9 @@ class SSHServerConnection(SSHConnection):
                 Optional[SSHKey]:
         """Validate an OpenSSH client certificate for the specified user"""
 
+        if cert.ca_sig_algorithm not in self._ca_sig_algs:
+            return None
+
         options: Optional[_KeyOrCertOptions] = None
 
         if self._authorized_client_keys:
@@ -7798,6 +7812,7 @@ class SSHConnectionOptions(Options, Generic[_Options]):
     mac_algs: Sequence[bytes]
     compression_algs: Sequence[bytes]
     signature_algs: Sequence[bytes]
+    ca_signature_algs: Sequence[bytes]
     host_based_auth: bool
     public_key_auth: bool
     kbdint_auth: bool
@@ -7841,9 +7856,10 @@ class SSHConnectionOptions(Options, Generic[_Options]):
                 canonicalize_permitted_cnames: _CNAMEArg,
                 kex_algs: _AlgsArg, encryption_algs: _AlgsArg,
                 mac_algs: _AlgsArg, compression_algs: _AlgsArg,
-                signature_algs: _AlgsArg, host_based_auth: _AuthArg,
-                public_key_auth: _AuthArg, kbdint_auth: _AuthArg,
-                password_auth: _AuthArg, x509_trusted_certs: CertListArg,
+                signature_algs: _AlgsArg, ca_signature_algs: _AlgsArg,
+                host_based_auth: _AuthArg, public_key_auth: _AuthArg,
+                kbdint_auth: _AuthArg, password_auth: _AuthArg,
+                x509_trusted_certs: CertListArg,
                 x509_trusted_cert_paths: Sequence[FilePath],
                 x509_purposes: X509CertPurposes,
                 rekey_bytes: DefTuple[Union[int, str]],
@@ -7929,10 +7945,11 @@ class SSHConnectionOptions(Options, Generic[_Options]):
             [_split_cname_patterns(patterns) for patterns in permitted_cnames]
 
         self.kex_algs, self.encryption_algs, self.mac_algs, \
-        self.compression_algs, self.signature_algs = \
+        self.compression_algs, self.signature_algs, \
+        self.ca_signature_algs = \
             _validate_algs(config, kex_algs, encryption_algs, mac_algs,
                            compression_algs, signature_algs,
-                           x509_trusted_certs is not None)
+                           ca_signature_algs, x509_trusted_certs is not None)
 
         self.host_based_auth = \
             cast(bool, host_based_auth if host_based_auth != () else
@@ -8302,6 +8319,10 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
            <SignatureAlgs>` and :ref:`certificate algorithms <PublicKeyAlgs>`.
            If no certificate algorithms are listed, certificates which use
            any of the listed signature algorithms are also allowed.
+       :param ca_signature_algs: (optional)
+           A list of signature algorithms a certificate authority is
+           allowed to use when signing OpenSSH certificates, taken from
+           :ref:`CA signature algorithms <CASignatureAlgs>`.
        :param rekey_bytes: (optional)
            The number of bytes which can be sent before the SSH session
            key is renegotiated, defaulting to 1 GB.
@@ -8511,6 +8532,7 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
        :type mac_algs: `str` or `list` of `str`
        :type compression_algs: `str` or `list` of `str`
        :type signature_algs: `str` or `list` of `str`
+       :type ca_signature_algs: `str` or `list` of `str`
        :type rekey_bytes: *see* :ref:`SpecifyingByteCounts`
        :type rekey_seconds: *see* :ref:`SpecifyingTimeIntervals`
        :type connect_timeout: *see* :ref:`SpecifyingTimeIntervals`
@@ -8613,7 +8635,9 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
                 canonicalize_permitted_cnames: DefTuple[Sequence[str]] = (),
                 kex_algs: _AlgsArg = (), encryption_algs: _AlgsArg = (),
                 mac_algs: _AlgsArg = (), compression_algs: _AlgsArg = (),
-                signature_algs: _AlgsArg = (), host_based_auth: _AuthArg = (),
+                signature_algs: _AlgsArg = (),
+                ca_signature_algs: _AlgsArg = (),
+                host_based_auth: _AuthArg = (),
                 public_key_auth: DefTuple[Union[bool, str]] = (),
                 kbdint_auth: _AuthArg = (), password_auth: _AuthArg = (),
                 x509_trusted_certs: CertListArg = (),
@@ -8737,11 +8761,12 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
                         canonicalize_fallback_local, canonicalize_max_dots,
                         canonicalize_permitted_cnames, kex_algs,
                         encryption_algs, mac_algs, compression_algs,
-                        signature_algs, host_based_auth, public_key_auth,
-                        kbdint_auth, password_auth, x509_trusted_certs,
-                        x509_trusted_cert_paths, x509_purposes, rekey_bytes,
-                        rekey_seconds, connect_timeout, login_timeout,
-                        keepalive_interval, keepalive_count_max)
+                        signature_algs, ca_signature_algs, host_based_auth,
+                        public_key_auth, kbdint_auth, password_auth,
+                        x509_trusted_certs, x509_trusted_cert_paths,
+                        x509_purposes, rekey_bytes, rekey_seconds,
+                        connect_timeout, login_timeout, keepalive_interval,
+                        keepalive_count_max)
 
         if known_hosts != ():
             self.known_hosts = known_hosts
@@ -9194,6 +9219,10 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
            <SignatureAlgs>` and :ref:`certificate algorithms <PublicKeyAlgs>`.
            If no certificate algorithms are listed, certificates which use
            any of the listed signature algorithms are also allowed.
+       :param ca_signature_algs: (optional)
+           A list of signature algorithms a certificate authority is
+           allowed to use when signing OpenSSH certificates, taken from
+           :ref:`CA signature algorithms <CASignatureAlgs>`.
        :param rekey_bytes: (optional)
            The number of bytes which can be sent before the SSH session
            key is renegotiated, defaulting to 1 GB.
@@ -9326,6 +9355,7 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
        :type mac_algs: `str` or `list` of `str`
        :type compression_algs: `str` or `list` of `str`
        :type signature_algs: `str` or `list` of `str`
+       :type ca_signature_algs: `str` or `list` of `str`
        :type rekey_bytes: *see* :ref:`SpecifyingByteCounts`
        :type rekey_seconds: *see* :ref:`SpecifyingTimeIntervals`
        :type connect_timeout: *see* :ref:`SpecifyingTimeIntervals`
@@ -9402,7 +9432,9 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
                 canonicalize_permitted_cnames: DefTuple[Sequence[str]] = (),
                 kex_algs: _AlgsArg = (), encryption_algs: _AlgsArg = (),
                 mac_algs: _AlgsArg = (), compression_algs: _AlgsArg = (),
-                signature_algs: _AlgsArg = (), host_based_auth: _AuthArg = (),
+                signature_algs: _AlgsArg = (),
+                ca_signature_algs: _AlgsArg = (),
+                host_based_auth: _AuthArg = (),
                 public_key_auth: _AuthArg = (), kbdint_auth: _AuthArg = (),
                 password_auth: _AuthArg = (),
                 x509_trusted_certs: CertListArg = (),
@@ -9477,11 +9509,12 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
                         canonicalize_fallback_local, canonicalize_max_dots,
                         canonicalize_permitted_cnames, kex_algs,
                         encryption_algs, mac_algs, compression_algs,
-                        signature_algs, host_based_auth, public_key_auth,
-                        kbdint_auth, password_auth, x509_trusted_certs,
-                        x509_trusted_cert_paths, x509_purposes,
-                        rekey_bytes, rekey_seconds, connect_timeout,
-                        login_timeout, keepalive_interval, keepalive_count_max)
+                        signature_algs, ca_signature_algs, host_based_auth,
+                        public_key_auth, kbdint_auth, password_auth,
+                        x509_trusted_certs, x509_trusted_cert_paths,
+                        x509_purposes, rekey_bytes, rekey_seconds,
+                        connect_timeout, login_timeout, keepalive_interval,
+                        keepalive_count_max)
 
         if server_host_keys == ():
             server_host_keys = cast(Sequence[str], config.get('HostKey'))

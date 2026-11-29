@@ -35,6 +35,7 @@ from .pattern import WildcardPatternList
 from .public_key import CERT_TYPE_USER, KeyImportError, KeyPairListArg
 from .public_key import SSHKey, SSHOpenSSHCertificate
 from .public_key import decode_ssh_public_key, decode_ssh_certificate
+from .public_key import get_default_ca_signature_algs
 from .public_key import import_public_key, load_keypairs
 
 
@@ -449,6 +450,9 @@ def validate_sshsig(data: BytesOrFilePath, sig: BytesOrFilePath,
                                           namespace, ca=True)
 
         if result:
+            if cert.ca_sig_algorithm not in get_default_ca_signature_algs():
+                return False
+
             try:
                 cert.validate(CERT_TYPE_USER, principal)
             except ValueError:
