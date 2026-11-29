@@ -499,6 +499,22 @@ class _TestConnection(ServerTestCase):
             await self.connect(options=options)
 
     @asynctest
+    async def test_default_signature_algs(self):
+        """Test default signature algorithms"""
+
+        default_algs = get_default_public_key_algs()
+        x509_default_algs = get_default_x509_certificate_algs() + default_algs
+
+        for options_cls in (asyncssh.SSHClientConnectionOptions,
+                            asyncssh.SSHServerConnectionOptions):
+            with self.subTest(options=options_cls.__name__):
+                options = options_cls(x509_trusted_certs=None)
+                self.assertEqual(options.signature_algs, default_algs)
+
+                options = options_cls()
+                self.assertEqual(options.signature_algs, x509_default_algs)
+
+    @asynctest
     async def test_connect_invalid_option_name(self):
         """Test connecting using incorrect option name"""
 

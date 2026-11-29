@@ -748,7 +748,7 @@ def _validate_algs(config: SSHConfig, kex_algs_arg: _AlgsArg,
     allowed_sig_algs = allowed_sig_algs + get_public_key_algs()
 
     default_sig_algs = get_default_x509_certificate_algs() if allow_x509 else []
-    default_sig_algs = allowed_sig_algs + get_default_public_key_algs()
+    default_sig_algs = default_sig_algs + get_default_public_key_algs()
 
     sig_algs = _select_algs('signature', sig_algs_arg,
                             cast(_AlgsArg,
