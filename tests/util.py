@@ -25,6 +25,7 @@ import binascii
 import functools
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -301,6 +302,47 @@ def make_certificate(cert_version, cert_type, key, signing_key, principals,
 
     return b''.join((cert_version.encode('ascii'), b' ',
                      binascii.b2a_base64(data)))
+
+
+def start_ssh_agent():
+    """Start an ssh-agent listening on 'agent' in the current directory
+
+       The agent is started running a command which waits for this
+       process to exit, so that the agent also exits if a test run is
+       killed before it can stop the agent. Returns the agent process
+       ID, or `None` if an agent couldn't be started.
+
+    """
+
+    try:
+        proc = subprocess.Popen(['ssh-agent', '-a', 'agent', 'sh', '-c',
+                                 'echo $SSH_AGENT_PID; exec cat >/dev/null'],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL)
+    except OSError: # pragma: no cover
+        return None
+
+    try:
+        pid = int(proc.stdout.readline())
+    except ValueError: # pragma: no cover
+        proc.stdin.close()
+        proc.stdout.close()
+        proc.wait()
+        return None
+
+    def _stop_ssh_agent():
+        """Stop the agent and the command it is running"""
+
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError: # pragma: no cover
+            pass
+
+        proc.stdin.close()
+        proc.stdout.close()
+        proc.wait()
+
+    return pid, _stop_ssh_agent
 
 
 def run(cmd):

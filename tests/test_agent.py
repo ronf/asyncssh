@@ -24,8 +24,6 @@ import asyncio
 import functools
 import os
 from pathlib import Path
-import signal
-import subprocess
 import unittest
 
 import asyncssh
@@ -42,8 +40,8 @@ from asyncssh.packet import Byte, String, UInt32, SSHPacket
 from asyncssh.public_key import get_signature_alg
 
 from .sk_stub import sk_available, patch_sk
-from .util import AsyncTestCase, asynctest, get_test_key, run, try_remove
-from .util import x509_available
+from .util import AsyncTestCase, asynctest, get_test_key, try_remove
+from .util import start_ssh_agent, x509_available
 
 
 def agent_test(func):
@@ -120,20 +118,15 @@ class _TestAgent(AsyncTestCase):
         os.environ['HOME'] = '.'
         os.environ['SSH_ASKPASS'] = os.path.join(os.getcwd(), 'ssh-askpass')
 
-        try:
-            output = run('ssh-agent -a agent 2>/dev/null')
-        except subprocess.CalledProcessError: # pragma: no cover
+        agent = start_ssh_agent()
+
+        if agent is None: # pragma: no cover
             return
 
-        cls._agent_pid = int(output.splitlines()[2].split()[3][:-1])
+        cls._agent_pid, stop_agent = agent
+        cls.addClassCleanup(stop_agent)
+
         os.environ['SSH_AUTH_SOCK'] = 'agent'
-
-    @classmethod
-    async def asyncTearDownClass(cls):
-        """Shut down agents"""
-
-        if cls._agent_pid: # pragma: no branch
-            os.kill(cls._agent_pid, signal.SIGTERM)
 
     def setUp(self):
         """Skip unit tests if we couldn't start an agent"""

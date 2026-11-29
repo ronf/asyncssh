@@ -23,16 +23,14 @@
 import asyncio
 import os
 import shutil
-import signal
 import socket
-import subprocess
 import sys
 
 import asyncssh
 from asyncssh.misc import async_context_manager
 
 from .util import AsyncTestCase, all_tasks, current_task, get_test_key
-from .util import run, x509_available
+from .util import start_ssh_agent, x509_available
 
 
 class Server(asyncssh.SSHServer):
@@ -277,12 +275,13 @@ class ServerTestCase(AsyncTestCase):
             del os.environ['XAUTHORITY']
 
         if sys.platform != 'win32':
-            try:
-                output = run('ssh-agent -a agent 2>/dev/null')
-            except subprocess.CalledProcessError: # pragma: no cover
+            agent = start_ssh_agent()
+
+            if agent is None: # pragma: no cover
                 cls._agent_pid = None
             else:
-                cls._agent_pid = int(output.splitlines()[2].split()[3][:-1])
+                cls._agent_pid, stop_agent = agent
+                cls.addClassCleanup(stop_agent)
 
                 os.environ['SSH_AUTH_SOCK'] = 'agent'
 
@@ -305,9 +304,6 @@ class ServerTestCase(AsyncTestCase):
         tasks.remove(current_task())
 
         await asyncio.gather(*tasks, return_exceptions=True)
-
-        if cls._agent_pid: # pragma: no branch
-            os.kill(cls._agent_pid, signal.SIGTERM)
 
     # pylint: enable=invalid-name
 
