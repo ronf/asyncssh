@@ -228,13 +228,16 @@ class _SKECDSAKey(SSHKey):
                                 sig, 'sha256')
 
 
-_algorithm = b'sk-ecdsa-sha2-nistp256@openssh.com'
-_cert_algorithm = b'sk-ecdsa-sha2-nistp256-cert-v01@openssh.com'
+def register_algorithms() -> None:
+    """Register U2F ECDSA public key and certificate algorithms"""
 
-register_sk_alg(SSH_SK_ECDSA, _SKECDSAKey, b'nistp256')
+    algorithm = b'sk-ecdsa-sha2-nistp256@openssh.com'
+    cert_algorithm = b'sk-ecdsa-sha2-nistp256-cert-v01@openssh.com'
 
-register_public_key_alg(_algorithm, _SKECDSAKey, True,
-                        (_algorithm, b'webauthn-' + _algorithm))
+    register_sk_alg(SSH_SK_ECDSA, _SKECDSAKey, b'nistp256')
 
-register_certificate_alg(1, _algorithm, _cert_algorithm,
-                         _SKECDSAKey, SSHOpenSSHCertificateV01, True)
+    register_public_key_alg(algorithm, _SKECDSAKey, True,
+                            (algorithm, b'webauthn-' + algorithm))
+
+    register_certificate_alg(1, algorithm, cert_algorithm,
+                             _SKECDSAKey, SSHOpenSSHCertificateV01, True)

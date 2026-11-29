@@ -320,19 +320,26 @@ class _ECKey(SSHKey):
         return self._key.verify(data, der_encode((r, s)), self._hash_alg)
 
 
-for _curve_id, _oid_str in ((b'nistp521', '1.3.132.0.35'),
-                            (b'nistp384', '1.3.132.0.34'),
-                            (b'nistp256', '1.2.840.10045.3.1.7'),
-                            (b'1.3.132.0.10', '1.3.132.0.10')):
-    _algorithm = b'ecdsa-sha2-' + _curve_id
-    _cert_algorithm = _algorithm + b'-cert-v01@openssh.com'
-    _x509_algorithm = b'x509v3-' + _algorithm
+_curves = ((b'nistp521', '1.3.132.0.35'),
+           (b'nistp384', '1.3.132.0.34'),
+           (b'nistp256', '1.2.840.10045.3.1.7'),
+           (b'1.3.132.0.10', '1.3.132.0.10'))
 
+for _curve_id, _oid_str in _curves:
     _oid = ObjectIdentifier(_oid_str)
     _alg_oids[_curve_id] = _oid
     _alg_oid_map[_oid] = _curve_id
 
-    register_public_key_alg(_algorithm, _ECKey, True, (_algorithm,))
-    register_certificate_alg(1, _algorithm, _cert_algorithm,
-                             _ECKey, SSHOpenSSHCertificateV01, True)
-    register_x509_certificate_alg(_x509_algorithm, True)
+
+def register_algorithms() -> None:
+    """Register ECDSA public key and certificate algorithms"""
+
+    for curve_id, _ in _curves:
+        algorithm = b'ecdsa-sha2-' + curve_id
+        cert_algorithm = algorithm + b'-cert-v01@openssh.com'
+        x509_algorithm = b'x509v3-' + algorithm
+
+        register_public_key_alg(algorithm, _ECKey, True, (algorithm,))
+        register_certificate_alg(1, algorithm, cert_algorithm,
+                                 _ECKey, SSHOpenSSHCertificateV01, True)
+        register_x509_certificate_alg(x509_algorithm, True)

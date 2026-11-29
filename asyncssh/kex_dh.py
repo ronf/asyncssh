@@ -756,77 +756,85 @@ class _KexGSSECDH(_KexGSSBase, _KexECDH):
     }
 
 
-if mlkem_available: # pragma: no branch
+_dh_groups = (
+    (b'group14-sha256',         sha256, _group14_g, _group14_p, True),
+    (b'group15-sha512',         sha512, _group15_g, _group15_p, True),
+    (b'group16-sha512',         sha512, _group16_g, _group16_p, True),
+    (b'group17-sha512',         sha512, _group17_g, _group17_p, True),
+    (b'group18-sha512',         sha512, _group18_g, _group18_p, True),
+    (b'group14-sha256@ssh.com', sha256, _group14_g, _group14_p, True),
+    (b'group14-sha224@ssh.com', sha224, _group14_g, _group14_p, False),
+    (b'group15-sha256@ssh.com', sha256, _group15_g, _group15_p, False),
+    (b'group15-sha384@ssh.com', sha384, _group15_g, _group15_p, False),
+    (b'group16-sha384@ssh.com', sha384, _group16_g, _group16_p, False),
+    (b'group16-sha512@ssh.com', sha512, _group16_g, _group16_p, False),
+    (b'group18-sha512@ssh.com', sha512, _group18_g, _group18_p, False),
+    (b'group14-sha1',           sha1,   _group14_g, _group14_p, True),
+    (b'group1-sha1',            sha1,   _group1_g,  _group1_p,  False),
+)
+
+
+def register_algorithms() -> None:
+    """Register Diffie-Hellman and hybrid key exchange algorithms"""
+
+    if mlkem_available: # pragma: no branch
+        if curve25519_available: # pragma: no branch
+            register_kex_alg(b'mlkem768x25519-sha256', _KexHybridECDH,
+                             sha256, (MLKEM, b'mlkem768', Curve25519DH), True)
+
+        register_kex_alg(b'mlkem768nistp256-sha256', _KexHybridECDH, sha256,
+                         (MLKEM, b'mlkem768', ECDH, b'nistp256'), True)
+        register_kex_alg(b'mlkem1024nistp384-sha384', _KexHybridECDH, sha384,
+                         (MLKEM, b'mlkem1024', ECDH, b'nistp384'), True)
+
     if curve25519_available: # pragma: no branch
-        register_kex_alg(b'mlkem768x25519-sha256', _KexHybridECDH,
-                         sha256, (MLKEM, b'mlkem768', Curve25519DH), True)
+        if sntrup_available: # pragma: no branch
+            register_kex_alg(b'sntrup761x25519-sha512', _KexHybridECDH, sha512,
+                             (SNTRUP, b'sntrup761', Curve25519DH), True)
+            register_kex_alg(b'sntrup761x25519-sha512@openssh.com',
+                             _KexHybridECDH, sha512,
+                             (SNTRUP, b'sntrup761', Curve25519DH), True)
 
-    register_kex_alg(b'mlkem768nistp256-sha256', _KexHybridECDH,
-                     sha256, (MLKEM, b'mlkem768', ECDH, b'nistp256'), True)
-    register_kex_alg(b'mlkem1024nistp384-sha384', _KexHybridECDH,
-                     sha384, (MLKEM, b'mlkem1024', ECDH, b'nistp384'), True)
-
-if curve25519_available: # pragma: no branch
-    if sntrup_available: # pragma: no branch
-        register_kex_alg(b'sntrup761x25519-sha512', _KexHybridECDH,
-                         sha512, (SNTRUP, b'sntrup761', Curve25519DH), True)
-        register_kex_alg(b'sntrup761x25519-sha512@openssh.com', _KexHybridECDH,
-                         sha512, (SNTRUP, b'sntrup761', Curve25519DH), True)
-
-    register_kex_alg(b'curve25519-sha256', _KexECDH, sha256,
-                     (Curve25519DH,), True)
-    register_kex_alg(b'curve25519-sha256@libssh.org', _KexECDH, sha256,
-                     (Curve25519DH,), True)
-    register_gss_kex_alg(b'gss-curve25519-sha256', _KexGSSECDH, sha256,
+        register_kex_alg(b'curve25519-sha256', _KexECDH, sha256,
                          (Curve25519DH,), True)
+        register_kex_alg(b'curve25519-sha256@libssh.org', _KexECDH, sha256,
+                         (Curve25519DH,), True)
+        register_gss_kex_alg(b'gss-curve25519-sha256', _KexGSSECDH, sha256,
+                             (Curve25519DH,), True)
 
-if curve448_available: # pragma: no branch
-    register_kex_alg(b'curve448-sha512', _KexECDH, sha512,
-                     (Curve448DH,), True)
-    register_gss_kex_alg(b'gss-curve448-sha512', _KexGSSECDH, sha512,
+    if curve448_available: # pragma: no branch
+        register_kex_alg(b'curve448-sha512', _KexECDH, sha512,
                          (Curve448DH,), True)
+        register_gss_kex_alg(b'gss-curve448-sha512', _KexGSSECDH, sha512,
+                             (Curve448DH,), True)
 
-for _curve_id, _hash_name, _hash_alg, _default in (
-        (b'nistp521',     b'sha512', sha512, True),
-        (b'nistp384',     b'sha384', sha384, True),
-        (b'nistp256',     b'sha256', sha256, True),
-        (b'1.3.132.0.10', b'sha256', sha256, True)):
-    register_kex_alg(b'ecdh-sha2-' + _curve_id, _KexECDH, _hash_alg,
-                     (ECDH, _curve_id), _default)
-    register_gss_kex_alg(b'gss-' + _curve_id + b'-' + _hash_name, _KexGSSECDH,
-                         _hash_alg, (ECDH, _curve_id), _default)
+    for curve_id, hash_name, hash_alg, default in (
+            (b'nistp521',     b'sha512', sha512, True),
+            (b'nistp384',     b'sha384', sha384, True),
+            (b'nistp256',     b'sha256', sha256, True),
+            (b'1.3.132.0.10', b'sha256', sha256, True)):
+        register_kex_alg(b'ecdh-sha2-' + curve_id, _KexECDH, hash_alg,
+                         (ECDH, curve_id), default)
+        register_gss_kex_alg(b'gss-' + curve_id + b'-' + hash_name,
+                             _KexGSSECDH, hash_alg, (ECDH, curve_id), default)
 
-for _hash_name, _hash_alg, _default in (
-        (b'sha256',         sha256, True),
-        (b'sha224@ssh.com', sha224, False),
-        (b'sha384@ssh.com', sha384, False),
-        (b'sha512@ssh.com', sha512, False),
-        (b'sha1',           sha1,   False)):
-    register_kex_alg(b'diffie-hellman-group-exchange-' + _hash_name,
-                     _KexDHGex, _hash_alg, (), _default)
+    for hash_name, hash_alg, default in (
+            (b'sha256',         sha256, True),
+            (b'sha224@ssh.com', sha224, False),
+            (b'sha384@ssh.com', sha384, False),
+            (b'sha512@ssh.com', sha512, False),
+            (b'sha1',           sha1,   False)):
+        register_kex_alg(b'diffie-hellman-group-exchange-' + hash_name,
+                         _KexDHGex, hash_alg, (), default)
 
-    if not _hash_name.endswith(b'@ssh.com'):
-        register_gss_kex_alg(b'gss-gex-' + _hash_name,
-                             _KexGSSGex, _hash_alg, (), _default)
+        if not hash_name.endswith(b'@ssh.com'):
+            register_gss_kex_alg(b'gss-gex-' + hash_name,
+                                 _KexGSSGex, hash_alg, (), default)
 
-for _name, _hash_alg, _g, _p, _default in (
-        (b'group14-sha256',         sha256, _group14_g, _group14_p, True),
-        (b'group15-sha512',         sha512, _group15_g, _group15_p, True),
-        (b'group16-sha512',         sha512, _group16_g, _group16_p, True),
-        (b'group17-sha512',         sha512, _group17_g, _group17_p, True),
-        (b'group18-sha512',         sha512, _group18_g, _group18_p, True),
-        (b'group14-sha256@ssh.com', sha256, _group14_g, _group14_p, True),
-        (b'group14-sha224@ssh.com', sha224, _group14_g, _group14_p, False),
-        (b'group15-sha256@ssh.com', sha256, _group15_g, _group15_p, False),
-        (b'group15-sha384@ssh.com', sha384, _group15_g, _group15_p, False),
-        (b'group16-sha384@ssh.com', sha384, _group16_g, _group16_p, False),
-        (b'group16-sha512@ssh.com', sha512, _group16_g, _group16_p, False),
-        (b'group18-sha512@ssh.com', sha512, _group18_g, _group18_p, False),
-        (b'group14-sha1',           sha1,   _group14_g, _group14_p, True),
-        (b'group1-sha1',            sha1,   _group1_g,  _group1_p,  False)):
-    register_kex_alg(b'diffie-hellman-' + _name, _KexDH, _hash_alg,
-                     (_g, _p), _default)
+    for name, hash_alg, g, p, default in _dh_groups:
+        register_kex_alg(b'diffie-hellman-' + name, _KexDH, hash_alg,
+                         (g, p), default)
 
-    if not _name.endswith(b'@ssh.com'):
-        register_gss_kex_alg(b'gss-' + _name, _KexGSS, _hash_alg,
-                             (_g, _p), _default)
+        if not name.endswith(b'@ssh.com'):
+            register_gss_kex_alg(b'gss-' + name, _KexGSS, hash_alg,
+                                 (g, p), default)

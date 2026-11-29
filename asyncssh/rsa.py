@@ -316,11 +316,14 @@ class RSAKey(SSHKey):
         return priv_key.decrypt(data, _hash_algs[algorithm])
 
 
-register_public_key_alg(b'ssh-rsa', RSAKey, True)
+def register_algorithms() -> None:
+    """Register RSA public key and certificate algorithms"""
 
-for _alg in RSAKey.cert_sig_algorithms:
-    register_certificate_alg(1, _alg, _alg + b'-cert-v01@openssh.com',
-                             RSAKey, SSHOpenSSHCertificateV01, True)
+    register_public_key_alg(b'ssh-rsa', RSAKey, True)
 
-for _alg in RSAKey.x509_algorithms:
-    register_x509_certificate_alg(_alg, True)
+    for alg in RSAKey.cert_sig_algorithms:
+        register_certificate_alg(1, alg, alg + b'-cert-v01@openssh.com',
+                                 RSAKey, SSHOpenSSHCertificateV01, True)
+
+    for alg in RSAKey.x509_algorithms:
+        register_x509_certificate_alg(alg, True)

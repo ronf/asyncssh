@@ -2282,8 +2282,8 @@ Compression algorithms
 The following are the default compression algorithms currently supported
 by AsyncSSH:
 
-  | zlib\@openssh.com
   | none
+  | zlib\@openssh.com
 
 The following compression algorithms are supported by AsyncSSH, but disabled
 by default:
@@ -2360,6 +2360,7 @@ currently supported by AsyncSSH:
   | ssh-rsa-cert-v01\@openssh.com
   | sk-ssh-ed25519\@openssh.com
   | sk-ecdsa-sha2-nistp256\@openssh.com
+  | webauthn-sk-ecdsa-sha2-nistp256\@openssh.com
   | ssh-ed25519
   | ssh-ed448
   | ecdsa-sha2-nistp521

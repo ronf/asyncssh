@@ -20,6 +20,8 @@
 
 """An asynchronous SSH2 library for Python"""
 
+import importlib
+
 from .version import __author__, __author_email__, __url__, __version__
 
 from .constants import *
@@ -118,8 +120,11 @@ from .stream import SFTPServerFactory, SSHReader, SSHWriter
 from .subprocess import SSHSubprocessReadPipe, SSHSubprocessWritePipe
 from .subprocess import SSHSubprocessProtocol, SSHSubprocessTransport
 
-# Import these explicitly to trigger register calls in them
-from . import sk_eddsa, sk_ecdsa, eddsa, ecdsa, rsa, dsa, kex_dh, kex_rsa
+# Register public key and key exchange algorithms, in order of preference
+for _module_name in ('sk_eddsa', 'sk_ecdsa', 'eddsa', 'ecdsa', 'rsa', 'dsa',
+                     'kex_dh', 'kex_rsa'):
+    _module = importlib.import_module('.' + _module_name, __name__)
+    _module.register_algorithms()
 
 __all__ = [
     '__author__', '__author_email__', '__url__', '__version__',

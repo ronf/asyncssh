@@ -2195,7 +2195,8 @@ class _TestConnectionHostKeysHandler(ServerTestCase):
     async def test_host_key_handler_disabled(self):
         """Test server host keys handler being disabled"""
 
-        async with self.connect():
+        async with self.connect(known_hosts=(['skey.pub', 'skey_ecdsa.pub'],
+                                             [], [])):
             await asyncio.sleep(0.1)
 
     @asynctest

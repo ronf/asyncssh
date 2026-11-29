@@ -189,21 +189,25 @@ class _Ed448Key(_EdKey):
     all_sig_algorithms = set(sig_algorithms)
 
 
-if ed25519_available: # pragma: no branch
-    register_public_key_alg(b'ssh-ed25519', _Ed25519Key, True)
+def register_algorithms() -> None:
+    """Register EdDSA public key and certificate algorithms"""
 
-    register_certificate_alg(1, b'ssh-ed25519',
-                             b'ssh-ed25519-cert-v01@openssh.com',
-                             _Ed25519Key, SSHOpenSSHCertificateV01, True)
+    if ed25519_available: # pragma: no branch
+        register_public_key_alg(b'ssh-ed25519', _Ed25519Key, True)
 
-    for alg in _Ed25519Key.x509_algorithms:
-        register_x509_certificate_alg(alg, True)
+        register_certificate_alg(1, b'ssh-ed25519',
+                                 b'ssh-ed25519-cert-v01@openssh.com',
+                                 _Ed25519Key, SSHOpenSSHCertificateV01, True)
 
-if ed448_available: # pragma: no branch
-    register_public_key_alg(b'ssh-ed448', _Ed448Key, True)
+        for alg in _Ed25519Key.x509_algorithms:
+            register_x509_certificate_alg(alg, True)
 
-    register_certificate_alg(1, b'ssh-ed448', b'ssh-ed448-cert-v01@openssh.com',
-                             _Ed448Key, SSHOpenSSHCertificateV01, True)
+    if ed448_available: # pragma: no branch
+        register_public_key_alg(b'ssh-ed448', _Ed448Key, True)
 
-    for alg in _Ed448Key.x509_algorithms:
-        register_x509_certificate_alg(alg, True)
+        register_certificate_alg(1, b'ssh-ed448',
+                                 b'ssh-ed448-cert-v01@openssh.com',
+                                 _Ed448Key, SSHOpenSSHCertificateV01, True)
+
+        for alg in _Ed448Key.x509_algorithms:
+            register_x509_certificate_alg(alg, True)

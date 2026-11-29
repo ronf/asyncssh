@@ -248,10 +248,13 @@ class _DSAKey(SSHKey):
         return self._key.verify(data, der_encode((r, s)), 'sha1')
 
 
-register_public_key_alg(b'ssh-dss', _DSAKey, False)
+def register_algorithms() -> None:
+    """Register DSA public key and certificate algorithms"""
 
-register_certificate_alg(1, b'ssh-dss', b'ssh-dss-cert-v01@openssh.com',
-                         _DSAKey, SSHOpenSSHCertificateV01, False)
+    register_public_key_alg(b'ssh-dss', _DSAKey, False)
 
-for alg in _DSAKey.x509_algorithms:
-    register_x509_certificate_alg(alg, False)
+    register_certificate_alg(1, b'ssh-dss', b'ssh-dss-cert-v01@openssh.com',
+                             _DSAKey, SSHOpenSSHCertificateV01, False)
+
+    for alg in _DSAKey.x509_algorithms:
+        register_x509_certificate_alg(alg, False)
