@@ -1661,6 +1661,7 @@ The following OpenSSH client config options are currently supported:
   | Port
   | ProxyCommand
   | ProxyJump
+  | PubkeyAcceptedAlgorithms
   | PubkeyAuthentication
   | RekeyLimit
   | RemoteCommand
@@ -1763,6 +1764,7 @@ The following OpenSSH server config options are currently supported:
   | PermitTTY
   | Port
   | ProxyCommand
+  | PubkeyAcceptedAlgorithms
   | PubkeyAuthentication
   | RekeyLimit
   | SetEnv
@@ -2329,6 +2331,15 @@ but disabled by default:
 
   | x509v3-ssh-dss
   | ssh-dss
+
+The signature algorithms setting can also include OpenSSH certificate
+algorithms from the :ref:`list below <PublicKeyAlgs>`. If no certificate
+algorithms are included, certificates which use any of the listed
+signature algorithms are also allowed. Otherwise, only the listed
+algorithms are allowed, making it possible to accept certificates
+without accepting plain keys of the same type, or the reverse. This
+setting can be configured using the OpenSSH PubkeyAcceptedAlgorithms
+config option.
 
 .. index:: Public key & certificate algorithms
 .. _PublicKeyAlgs:

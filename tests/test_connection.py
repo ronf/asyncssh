@@ -49,6 +49,7 @@ from asyncssh.mac import _HMAC, _mac_handler, get_mac_algs
 from asyncssh.packet import SSHPacket, Boolean, Byte, NameList, String
 from asyncssh.packet import UInt32
 from asyncssh.public_key import get_default_public_key_algs
+from asyncssh.public_key import get_certificate_algs
 from asyncssh.public_key import get_default_certificate_algs
 from asyncssh.public_key import get_default_x509_certificate_algs
 
@@ -537,6 +538,69 @@ class _TestConnection(ServerTestCase):
 
                 options = options_cls()
                 self.assertEqual(options.signature_algs, x509_default_algs)
+
+    def test_signature_algs_config(self):
+        """Test signature algorithms set from config"""
+
+        with open('config', 'w') as f:
+            f.write('PubkeyAcceptedAlgorithms rsa-sha2-256,'
+                    'ecdsa-sha2-nistp256-cert-v01@openssh.com\n'
+                    'CASignatureAlgorithms ecdsa-sha2-nistp256\n')
+
+        for options_cls in (asyncssh.SSHClientConnectionOptions,
+                            asyncssh.SSHServerConnectionOptions):
+            with self.subTest(options=options_cls.__name__):
+                options = options_cls(config='config')
+                self.assertEqual(options.signature_algs,
+                                 [b'rsa-sha2-256',
+                                  b'ecdsa-sha2-nistp256-cert-v01@openssh.com'])
+
+    def test_expand_signature_algs(self):
+        """Test implicit certificate signature algorithms"""
+
+        # pylint: disable=protected-access
+
+        self.assertEqual(asyncssh.connection._expand_sig_algs(
+            [b'rsa-sha2-256', b'ecdsa-sha2-nistp256']),
+            [b'rsa-sha2-256', b'ecdsa-sha2-nistp256',
+             b'ecdsa-sha2-nistp256-cert-v01@openssh.com',
+             b'rsa-sha2-256-cert-v01@openssh.com'])
+
+        cert_only_algs = [b'rsa-sha2-256',
+                          b'ecdsa-sha2-nistp256-cert-v01@openssh.com']
+
+        self.assertEqual(asyncssh.connection._expand_sig_algs(cert_only_algs),
+                         cert_only_algs)
+
+    def test_webauthn_cert_auth_alg(self):
+        """Test certificate algorithm sent with a WebAuthn signature"""
+
+        cert_alg = b'sk-ecdsa-sha2-nistp256-cert-v01@openssh.com'
+
+        if cert_alg not in get_certificate_algs(): # pragma: no cover
+            self.skipTest('security key certificates not available')
+
+        class _CertKeyPair:
+            """Stub key pair with an OpenSSH certificate"""
+
+            has_cert = True
+            has_x509_chain = False
+
+        # pylint: disable=protected-access
+
+        self.assertEqual(asyncssh.connection._get_auth_alg(
+            _CertKeyPair(), b'webauthn-sk-ecdsa-sha2-nistp256@openssh.com'),
+            cert_alg)
+
+    def test_server_sig_algs(self):
+        """Test signature algorithms advertised in server-sig-algs"""
+
+        # pylint: disable=protected-access
+
+        self.assertEqual(asyncssh.connection._get_server_sig_algs(
+            [b'rsa-sha2-256-cert-v01@openssh.com', b'rsa-sha2-256',
+             b'ssh-rsa-cert-v01@openssh.com', b'x509v3-ssh-rsa']),
+            [b'rsa-sha2-256', b'ssh-rsa', b'x509v3-ssh-rsa'])
 
     @asynctest
     async def test_connect_invalid_option_name(self):

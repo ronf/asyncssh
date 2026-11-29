@@ -714,43 +714,89 @@ _LEGACY_RSA_CERT_ALG = b'ssh-rsa-cert-v01@openssh.com'
 _RSA_CERT_SIG_ALGS = (b'rsa-sha2-256', b'rsa-sha2-512', b'ssh-rsa')
 
 
-def _get_legacy_rsa_cert_sig_algs(sig_algs: Sequence[bytes]) -> \
+def _expand_sig_algs(sig_algs: Sequence[bytes]) -> Sequence[bytes]:
+    """Return the full set of allowed public key auth algorithms
+
+       If no certificate algorithms are listed, the certificate
+       algorithms which use any of the listed signature algorithms
+       are also allowed. Otherwise, only the listed algorithms are
+       allowed.
+
+    """
+
+    cert_algs = get_certificate_algs()
+
+    if any(alg in cert_algs for alg in sig_algs):
+        return sig_algs
+    else:
+        return list(sig_algs) + [cert_alg for cert_alg in cert_algs
+                                 if get_signature_alg(cert_alg) in sig_algs]
+
+
+def _get_server_sig_algs(sig_algs: Sequence[bytes]) -> Sequence[bytes]:
+    """Return the signature algorithms to advertise in server-sig-algs"""
+
+    cert_algs = get_certificate_algs()
+    result: List[bytes] = []
+
+    for alg in sig_algs:
+        if alg in cert_algs:
+            alg = get_signature_alg(alg)
+
+        if alg not in result:
+            result.append(alg)
+
+    return result
+
+
+def _get_auth_alg(keypair: _ClientHostKey, sig_alg: bytes) -> bytes:
+    """Return the public key algorithm to send with a signature algorithm"""
+
+    if keypair.has_cert and not keypair.has_x509_chain:
+        if sig_alg.startswith(b'webauthn-'):
+            sig_alg = sig_alg[9:]
+
+        for cert_alg in get_certificate_algs():
+            if get_signature_alg(cert_alg) == sig_alg:
+                return cert_alg
+
+        return b'' # pragma: no cover
+    else:
+        return sig_alg
+
+
+def _get_legacy_rsa_cert_sig_algs(allowed_algs: Sequence[bytes]) -> \
         Sequence[bytes]:
     """Return signature algorithms allowed with the legacy RSA cert alg
 
        OpenSSH before 7.8 sends ssh-rsa-cert-v01@openssh.com as the
        algorithm for RSA certificates even with SHA-2 signatures, so
-       accept any allowed RSA signature algorithm.
+       accept any RSA signature algorithm whose certificate algorithm
+       is allowed.
 
     """
 
-    return [sig_alg for sig_alg in _RSA_CERT_SIG_ALGS if sig_alg in sig_algs]
+    return [sig_alg for sig_alg in _RSA_CERT_SIG_ALGS
+            if sig_alg + b'-cert-v01@openssh.com' in allowed_algs]
 
 
-def _auth_alg_allowed(alg: bytes, sig_algs: Sequence[bytes]) -> bool:
-    """Return if an algorithm in an auth request is allowed
-
-       A certificate algorithm is allowed when the signature algorithm
-       it uses is allowed.
-
-    """
+def _auth_alg_allowed(alg: bytes, allowed_algs: Sequence[bytes]) -> bool:
+    """Return if an algorithm in an auth request is allowed"""
 
     if alg == _LEGACY_RSA_CERT_ALG:
-        return bool(_get_legacy_rsa_cert_sig_algs(sig_algs))
-    elif alg in get_certificate_algs():
-        return get_signature_alg(alg) in sig_algs
+        return bool(_get_legacy_rsa_cert_sig_algs(allowed_algs))
     else:
-        return alg in sig_algs
+        return alg in allowed_algs
 
 
-def _verify_auth_sig(key: SSHKey, alg: bytes, sig_algs: Sequence[bytes],
+def _verify_auth_sig(key: SSHKey, alg: bytes, allowed_algs: Sequence[bytes],
                      data: bytes, sig: bytes) -> bool:
     """Verify a signature in a public key or host-based auth request
 
        The signature algorithm must match the public key algorithm in
        the request, except that a WebAuthn signature is allowed with
-       a security key algorithm and an allowed RSA signature algorithm
-       is allowed with ssh-rsa-cert-v01@openssh.com.
+       a security key algorithm and an allowed RSA SHA-2 signature
+       algorithm is allowed with ssh-rsa-cert-v01@openssh.com.
 
     """
 
@@ -760,15 +806,15 @@ def _verify_auth_sig(key: SSHKey, alg: bytes, sig_algs: Sequence[bytes],
         return False
 
     if alg == _LEGACY_RSA_CERT_ALG:
-        allowed_sig_algs = _get_legacy_rsa_cert_sig_algs(sig_algs)
+        sig_algs = _get_legacy_rsa_cert_sig_algs(allowed_algs)
     else:
-        allowed_sig_algs = [get_signature_alg(alg)]
-        webauthn_alg = b'webauthn-' + allowed_sig_algs[0]
+        sig_algs = [get_signature_alg(alg)]
+        webauthn_alg = b'webauthn-' + sig_algs[0]
 
         if webauthn_alg in key.sig_algorithms:
-            allowed_sig_algs.append(webauthn_alg)
+            sig_algs.append(webauthn_alg)
 
-    return sig_alg in allowed_sig_algs and key.verify(data, sig)
+    return sig_alg in sig_algs and key.verify(data, sig)
 
 
 def _select_host_key_algs(algs: _AlgsArg, config_algs: _AlgsArg,
@@ -806,14 +852,15 @@ def _validate_algs(config: SSHConfig, kex_algs_arg: _AlgsArg,
                             get_default_compression_algs(), b'none')
 
     allowed_sig_algs = get_x509_certificate_algs() if allow_x509 else []
-    allowed_sig_algs = allowed_sig_algs + get_public_key_algs()
+    allowed_sig_algs = allowed_sig_algs + get_certificate_algs() + \
+        get_public_key_algs()
 
     default_sig_algs = get_default_x509_certificate_algs() if allow_x509 else []
     default_sig_algs = default_sig_algs + get_default_public_key_algs()
 
     sig_algs = _select_algs('signature', sig_algs_arg,
                             cast(_AlgsArg,
-                                 config.get('CASignatureAlgorithms', ())),
+                                 config.get('PubkeyAcceptedAlgorithms', ())),
                             allowed_sig_algs, default_sig_algs)
 
     return kex_algs, enc_algs, mac_algs, cmp_algs, sig_algs
@@ -1019,7 +1066,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         self._enc_algs = options.encryption_algs
         self._mac_algs = options.mac_algs
         self._cmp_algs = options.compression_algs
-        self._sig_algs = options.signature_algs
+        self._sig_algs = _expand_sig_algs(options.signature_algs)
 
         self._host_based_auth = options.host_based_auth
         self._public_key_auth = options.public_key_auth
@@ -2176,7 +2223,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
                     return
         else:
             self._extensions_to_send[b'server-sig-algs'] = \
-                b','.join(self._sig_algs)
+                b','.join(_get_server_sig_algs(self._sig_algs))
             self._extensions_to_send[b'publickey-hostbound@openssh.com'] = b'0'
 
             self._send_encryption = next_enc_sc
@@ -3824,11 +3871,28 @@ class SSHClientConnection(SSHConnection):
                 if keypair.use_webauthn and not alg.startswith(b'webauthn-'):
                     continue
 
-                if alg in self._sig_algs and alg in self._server_sig_algs:
+                if (_get_auth_alg(keypair, alg) in self._sig_algs and
+                        alg in self._server_sig_algs):
                     keypair.set_sig_algorithm(alg)
                     return True
 
-        return keypair.sig_algorithms[-1] in self._sig_algs
+        return _get_auth_alg(keypair, keypair.sig_algorithms[-1]) in \
+            self._sig_algs
+
+    def _check_legacy_rsa_cert(self, key: _ClientHostKey) -> None:
+        """Set the RSA SHA-2 certificate algorithm to send
+
+           When an RSA certificate is used with a SHA-2 signature, send
+           the matching SHA-2 certificate algorithm, and save a copy of
+           the key to retry with ssh-rsa-cert-v01@openssh.com, which
+           OpenSSH before 7.8 requires even with SHA-2 signatures.
+
+        """
+
+        if key.algorithm == _LEGACY_RSA_CERT_ALG and \
+                key.sig_algorithm != b'ssh-rsa':
+            self._saved_rsa_key = copy.copy(key)
+            key.algorithm = key.sig_algorithm + b'-cert-v01@openssh.com'
 
     def set_server_host_key_alg(self, alg: bytes) -> None:
         """Set the host key algorithm negotiated in key exchange"""
@@ -4008,22 +4072,17 @@ class SSHClientConnection(SSHConnection):
         while True:
             if self._saved_rsa_key:
                 key = self._saved_rsa_key
-                key.algorithm = key.sig_algorithm + b'-cert-v01@openssh.com'
                 self._saved_rsa_key = None
-            else:
-                try:
-                    key = copy.copy(self._client_host_keys.pop(0))
-                except IndexError:
-                    key = None
-                    break
+                break
 
-            assert key is not None
+            try:
+                key = copy.copy(self._client_host_keys.pop(0))
+            except IndexError:
+                key = None
+                break
 
             if self._choose_signature_alg(key):
-                if key.algorithm == b'ssh-rsa-cert-v01@openssh.com' and \
-                        key.sig_algorithm != b'ssh-rsa':
-                    self._saved_rsa_key = key
-
+                self._check_legacy_rsa_cert(key)
                 break
 
         client_host = self._options.client_host
@@ -4076,6 +4135,16 @@ class SSHClientConnection(SSHConnection):
             self._get_pkcs11_keys = False
 
         while True:
+            # When an RSA certificate was tried with a SHA-2 certificate
+            # algorithm, retry it with ssh-rsa-cert-v01@openssh.com for
+            # compatibility with OpenSSH versions before 7.8, which
+            # don't support the SHA-2 certificate algorithm names.
+
+            if self._saved_rsa_key:
+                key = self._saved_rsa_key
+                self._saved_rsa_key = None
+                return key
+
             if not self._client_keys:
                 result = self._owner.public_key_auth_requested()
 
@@ -4089,32 +4158,10 @@ class SSHClientConnection(SSHConnection):
 
                 self._client_keys = list(load_keypairs(result))
 
-            # OpenSSH versions before 7.8 didn't support RSA SHA-2
-            # signature names in certificate key types, requiring the
-            # use of ssh-rsa-cert-v01@openssh.com as the key type even
-            # when using SHA-2 signatures. However, OpenSSL 8.8 and
-            # later reject ssh-rsa-cert-v01@openssh.com as a key type
-            # by default, requiring that the RSA SHA-2 version of the key
-            # type be used. This makes it difficult to use RSA keys with
-            # certificates without knowing the version of the remote
-            # server and which key types it will accept.
-            #
-            # The code below works around this by trying multiple key
-            # types during public key and host-based authentication when
-            # using SHA-2 signatures with RSA keys signed by certificates.
-
-            if self._saved_rsa_key:
-                key = self._saved_rsa_key
-                key.algorithm = key.sig_algorithm + b'-cert-v01@openssh.com'
-                self._saved_rsa_key = None
-            else:
-                key = copy.copy(self._client_keys.pop(0))
+            key = copy.copy(self._client_keys.pop(0))
 
             if self._choose_signature_alg(key):
-                if key.algorithm == b'ssh-rsa-cert-v01@openssh.com' and \
-                        key.sig_algorithm != b'ssh-rsa':
-                    self._saved_rsa_key = key
-
+                self._check_legacy_rsa_cert(key)
                 return key
 
     async def password_auth_requested(self) -> Optional[str]:
@@ -8250,8 +8297,11 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
            `None` to disable compression. The client prefers to disable
            compression, but will enable it if the server requires it.
        :param signature_algs: (optional)
-           A list of public key signature algorithms to use during the SSH
-           handshake, taken from :ref:`signature algorithms <SignatureAlgs>`.
+           A list of public key algorithms allowed for public key and
+           host-based authentication, taken from :ref:`signature algorithms
+           <SignatureAlgs>` and :ref:`certificate algorithms <PublicKeyAlgs>`.
+           If no certificate algorithms are listed, certificates which use
+           any of the listed signature algorithms are also allowed.
        :param rekey_bytes: (optional)
            The number of bytes which can be sent before the SSH session
            key is renegotiated, defaulting to 1 GB.
@@ -9139,8 +9189,11 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
            either no compression or compression after auth, depending on
            what the client requests.
        :param signature_algs: (optional)
-           A list of public key signature algorithms to use during the SSH
-           handshake, taken from :ref:`signature algorithms <SignatureAlgs>`.
+           A list of public key algorithms allowed for public key and
+           host-based authentication, taken from :ref:`signature algorithms
+           <SignatureAlgs>` and :ref:`certificate algorithms <PublicKeyAlgs>`.
+           If no certificate algorithms are listed, certificates which use
+           any of the listed signature algorithms are also allowed.
        :param rekey_bytes: (optional)
            The number of bytes which can be sent before the SSH session
            key is renegotiated, defaulting to 1 GB.

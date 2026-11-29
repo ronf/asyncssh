@@ -83,6 +83,37 @@ class _BadAlgClientConnection(asyncssh.SSHClientConnection):
         return key, host, user
 
 
+class _RecordAlgClientConnection(asyncssh.SSHClientConnection):
+    """Record the algorithms sent in public key auth requests"""
+
+    algs = []
+
+    async def public_key_auth_requested(self):
+        """Return a client key to authenticate with"""
+
+        key = await super().public_key_auth_requested()
+
+        if key: # pragma: no branch
+            self.algs.append(key.algorithm)
+
+        return key
+
+
+class _Pre78ServerConnection(asyncssh.SSHServerConnection):
+    """Test a server which doesn't accept RSA SHA-2 certificate algorithms"""
+
+    async def validate_public_key(self, username, alg, key_data, msg,
+                                  signature):
+        """Reject RSA SHA-2 certificate algorithms"""
+
+        if alg in (b'rsa-sha2-256-cert-v01@openssh.com',
+                   b'rsa-sha2-512-cert-v01@openssh.com'):
+            return False
+
+        return await super().validate_public_key(username, alg, key_data,
+                                                 msg, signature)
+
+
 class _AsyncGSSServer(asyncssh.SSHServer):
     """Server for testing async GSS authentication"""
 
@@ -1452,6 +1483,26 @@ class _TestPublicKeyAuth(ServerTestCase):
                         pass
 
     @asynctest
+    async def test_legacy_rsa_cert_fallback(self):
+        """Test falling back to the legacy RSA certificate algorithm"""
+
+        _RecordAlgClientConnection.algs = []
+
+        with patch('asyncssh.connection.SSHServerConnection',
+                   _Pre78ServerConnection):
+            with patch('asyncssh.connection.SSHClientConnection',
+                       _RecordAlgClientConnection):
+                async with self.connect(username='ckey', client_keys='ckey',
+                                        client_certs='ckey-cert.pub',
+                                        agent_path=None,
+                                        signature_algs=['rsa-sha2-256']):
+                    pass
+
+        self.assertEqual(_RecordAlgClientConnection.algs,
+                         [b'rsa-sha2-256-cert-v01@openssh.com',
+                          b'ssh-rsa-cert-v01@openssh.com'])
+
+    @asynctest
     async def test_mismatched_client_key_alg(self):
         """Test client key not matching the requested algorithm"""
 
@@ -1969,6 +2020,105 @@ class _TestLimitedPublicKeySignatureAlgs(ServerTestCase):
             with self.assertRaises(asyncssh.PermissionDenied):
                 async with self.connect(username='ckey', client_keys='ckey',
                                         agent_path=None):
+                    pass # pragma: no cover
+
+
+class _TestCertOnlySignatureAlgs(ServerTestCase):
+    """Unit tests for a server only accepting RSA certificates"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which supports public key authentication"""
+
+        return await cls.create_server(
+            _PublicKeyServer, authorized_client_keys='authorized_keys',
+            signature_algs=['rsa-sha2-256-cert-v01@openssh.com'])
+
+    @asynctest
+    async def test_plain_key_rejected(self):
+        """Test plain key rejected when only certificates are allowed"""
+
+        ckey = asyncssh.read_private_key('ckey')
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(username='ckey', client_keys=[ckey],
+                                    agent_path=None):
+                pass # pragma: no cover
+
+    @asynctest
+    async def test_cert_accepted(self):
+        """Test certificate accepted when only certificates are allowed"""
+
+        _RecordAlgClientConnection.algs = []
+
+        with patch('asyncssh.connection.SSHClientConnection',
+                   _RecordAlgClientConnection):
+            async with self.connect(username='ckey', client_keys='ckey',
+                                    client_certs='ckey-cert.pub',
+                                    agent_path=None):
+                pass
+
+        self.assertEqual(_RecordAlgClientConnection.algs,
+                         [b'rsa-sha2-256-cert-v01@openssh.com'])
+
+    @asynctest
+    async def test_client_cert_only(self):
+        """Test client only allowing certificates"""
+
+        ckey = asyncssh.read_private_key('ckey')
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(
+                    username='ckey', client_keys=[ckey], agent_path=None,
+                    signature_algs=['rsa-sha2-256-cert-v01@openssh.com']):
+                pass # pragma: no cover
+
+        async with self.connect(
+                username='ckey', client_keys='ckey',
+                client_certs='ckey-cert.pub', agent_path=None,
+                signature_algs=['rsa-sha2-256-cert-v01@openssh.com']):
+            pass
+
+
+class _TestLegacyRSACertSignatureAlgs(ServerTestCase):
+    """Unit tests for receiving the legacy RSA certificate algorithm"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which supports public key authentication"""
+
+        return await cls.create_server(
+            _PublicKeyServer, authorized_client_keys='authorized_keys',
+            signature_algs=['rsa-sha2-256-cert-v01@openssh.com',
+                            'rsa-sha2-512'])
+
+    @asynctest
+    async def test_legacy_rsa_cert_alg(self):
+        """Test legacy RSA cert algorithm with an allowed SHA-2 signature"""
+
+        _BadAlgClientConnection.bad_alg = b'ssh-rsa-cert-v01@openssh.com'
+
+        with patch('asyncssh.connection.SSHClientConnection',
+                   _BadAlgClientConnection):
+            async with self.connect(username='ckey', client_keys='ckey',
+                                    client_certs='ckey-cert.pub',
+                                    agent_path=None,
+                                    signature_algs=['rsa-sha2-256']):
+                pass
+
+    @asynctest
+    async def test_legacy_rsa_cert_alg_not_allowed(self):
+        """Test legacy RSA cert algorithm with a disallowed signature"""
+
+        _BadAlgClientConnection.bad_alg = b'ssh-rsa-cert-v01@openssh.com'
+
+        with patch('asyncssh.connection.SSHClientConnection',
+                   _BadAlgClientConnection):
+            with self.assertRaises(asyncssh.PermissionDenied):
+                async with self.connect(username='ckey', client_keys='ckey',
+                                        client_certs='ckey-cert.pub',
+                                        agent_path=None,
+                                        signature_algs=['rsa-sha2-512']):
                     pass # pragma: no cover
 
 
