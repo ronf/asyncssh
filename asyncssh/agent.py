@@ -154,12 +154,6 @@ class SSHAgentKeyPair(SSHKeyPair):
 
         return self._is_cert
 
-    @property
-    def has_x509_chain(self) -> bool:
-        """ Return if this key pair has an associated X.509 cert chain"""
-
-        return False
-
     def set_certificate(self, cert: SSHCertificate) -> None:
         """Set certificate to use with this key"""
 
@@ -172,15 +166,30 @@ class SSHAgentKeyPair(SSHKeyPair):
 
         super().set_sig_algorithm(sig_algorithm)
 
+        # Use the signature algorithm after any certificate algorithm
+        # name has been mapped to it
+        sig_algorithm = self.sig_algorithm
+
         if sig_algorithm in (b'rsa-sha2-256', b'x509v3-rsa2048-sha256'):
-            self._flags |= SSH_AGENT_RSA_SHA2_256
+            self._flags = SSH_AGENT_RSA_SHA2_256
         elif sig_algorithm == b'rsa-sha2-512':
-            self._flags |= SSH_AGENT_RSA_SHA2_512
+            self._flags = SSH_AGENT_RSA_SHA2_512
+        else:
+            self._flags = 0
 
     async def sign_async(self, data: bytes) -> bytes:
         """Asynchronously sign a block of data with this private key"""
 
-        return await self._agent.sign(self.key_public_data, data, self._flags)
+        sig = await self._agent.sign(self.key_public_data, data, self._flags)
+
+        if self.sig_algorithm.startswith(b'x509v3-'):
+            # X.509 signatures use their own names for RSA SHA-2
+            # algorithms, so replace the name returned by the agent
+            packet = SSHPacket(sig)
+            packet.get_string()
+            sig = String(self.sig_algorithm[7:]) + packet.get_remaining_payload()
+
+        return sig
 
     async def remove(self) -> None:
         """Remove this key pair from the agent"""

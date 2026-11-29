@@ -2984,6 +2984,15 @@ def get_default_x509_certificate_algs() -> List[bytes]:
     return _default_x509_certificate_algs
 
 
+def get_signature_alg(algorithm: bytes) -> bytes:
+    """Return the signature algorithm used by a public key algorithm"""
+
+    if algorithm.startswith(b'x509v3-'):
+        return algorithm[7:]
+    else:
+        return _certificate_sig_alg_map.get(algorithm, algorithm)
+
+
 def decode_ssh_public_key(data: bytes) -> SSHKey:
     """Decode a packetized SSH public key"""
 

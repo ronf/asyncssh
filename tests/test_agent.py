@@ -38,10 +38,12 @@ from asyncssh.agent import SSH_AGENT_EXTENSION_FAILURE
 from asyncssh.agent import SSH_AGENT_EXTENSION_RESPONSE
 from asyncssh.crypto import ed25519_available
 from asyncssh.forward import SSHForwarder
-from asyncssh.packet import Byte, String, UInt32
+from asyncssh.packet import Byte, String, UInt32, SSHPacket
+from asyncssh.public_key import get_signature_alg
 
 from .sk_stub import sk_available, patch_sk
 from .util import AsyncTestCase, asynctest, get_test_key, run, try_remove
+from .util import x509_available
 
 
 def agent_test(func):
@@ -195,6 +197,47 @@ class _TestAgent(AsyncTestCase):
                 self.assertTrue(pubkey.verify(b'test', sig))
 
             await agent.remove_keys(agent_keys)
+
+    @agent_test
+    async def test_rsa_sig_algs(self, agent):
+        """Test RSA signature algorithms with plain keys and certificates
+
+           RSA signatures are deterministic, so the signature returned
+           by the agent should exactly match one generated locally,
+           confirming that both the signature algorithm name and the
+           hash used to compute the signature are correct.
+
+        """
+
+        key = get_test_key('ssh-rsa')
+        certs = [None, key.generate_user_certificate(key, 'name')]
+
+        if x509_available: # pragma: no branch
+            certs.append(key.generate_x509_user_certificate(key, 'OU=name'))
+
+        await agent.add_keys([key])
+        agent_key = (await agent.get_keys())[0]
+
+        for cert in certs:
+            local_keypair = asyncssh.load_keypairs([(key, cert)])[0]
+            agent_keypair = asyncssh.load_keypairs([(agent_key, cert)])[0]
+
+            for alg in agent_keypair.host_key_algorithms:
+                with self.subTest(alg=alg):
+                    local_keypair.set_sig_algorithm(alg)
+                    agent_keypair.set_sig_algorithm(alg)
+
+                    self.assertEqual(agent_keypair.algorithm,
+                                     local_keypair.algorithm)
+                    self.assertEqual(agent_keypair.public_data,
+                                     local_keypair.public_data)
+
+                    local_sig = local_keypair.sign(b'test')
+                    agent_sig = await agent_keypair.sign_async(b'test')
+
+                    self.assertEqual(SSHPacket(agent_sig).get_string(),
+                                     get_signature_alg(alg))
+                    self.assertEqual(agent_sig, local_sig)
 
     @agent_test
     async def test_set_certificate(self, agent):
