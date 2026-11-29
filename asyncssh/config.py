@@ -957,6 +957,7 @@ class SSHServerConfig(SSHConfig):
         ('HostbasedAuthentication',         SSHConfig._set_bool),
         ('HostCertificate',                 SSHConfig._append_string),
         ('HostKey',                         SSHConfig._append_string),
+        ('HostKeyAlgorithms',               SSHConfig._set_string),
         ('KbdInteractiveAuthentication',    SSHConfig._set_bool),
         ('KexAlgorithms',                   SSHConfig._set_string),
         ('LoginGraceTime',                  SSHConfig._set_int),

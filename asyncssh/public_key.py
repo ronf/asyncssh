@@ -2908,8 +2908,13 @@ def register_public_key_alg(algorithm: bytes, handler: Type[SSHKey],
                             sig_algorithms: Optional[Sequence[bytes]] = \
                                 None,
                             default_cert_sig_algorithms: \
+                                Optional[Sequence[bytes]] = None,
+                            default_sig_algorithms: \
                                 Optional[Sequence[bytes]] = None) -> None:
     """Register a new public key algorithm
+
+       If default_sig_algorithms is passed, only those signature
+       algorithms are enabled by default for this type of key.
 
        The signature algorithms allowed when this type of key signs
        certificates are taken from the handler's cert_sig_algorithms,
@@ -2925,7 +2930,8 @@ def register_public_key_alg(algorithm: bytes, handler: Type[SSHKey],
     _public_key_algs.extend(sig_algorithms)
 
     if default:
-        _default_public_key_algs.extend(sig_algorithms)
+        _default_public_key_algs.extend(default_sig_algorithms or
+                                        sig_algorithms)
 
     ca_sig_algorithms = handler.cert_sig_algorithms or sig_algorithms
     _ca_sig_algs.extend(ca_sig_algorithms)

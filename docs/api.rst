@@ -1756,6 +1756,7 @@ The following OpenSSH server config options are currently supported:
   | HostbasedAuthentication
   | HostCertificate
   | HostKey
+  | HostKeyAlgorithms
   | KbdInteractiveAuthentication
   | KexAlgorithms
   | LoginGraceTime
@@ -2308,7 +2309,6 @@ supported by AsyncSSH:
   | x509v3-ecdsa-sha2-nistp256
   | x509v3-ecdsa-sha2-1.3.132.0.10
   | x509v3-rsa2048-sha256
-  | x509v3-ssh-rsa
   | sk-ssh-ed25519\@openssh.com
   | sk-ecdsa-sha2-nistp256\@openssh.com
   | webauthn-sk-ecdsa-sha2-nistp256\@openssh.com
@@ -2324,12 +2324,13 @@ supported by AsyncSSH:
   | ssh-rsa-sha256\@ssh.com
   | ssh-rsa-sha384\@ssh.com
   | ssh-rsa-sha512\@ssh.com
-  | ssh-rsa
 
 The following public key signature algorithms are supported by AsyncSSH,
 but disabled by default:
 
+  | x509v3-ssh-rsa
   | x509v3-ssh-dss
+  | ssh-rsa
   | ssh-dss
 
 The signature algorithms setting can also include OpenSSH certificate
@@ -2372,6 +2373,26 @@ This setting can be configured using the OpenSSH CASignatureAlgorithms
 config option. When validating SSHSIG signatures made with
 certificates, the default list above is always used.
 
+.. index:: X.509 certificate signature algorithms
+.. _X509SignatureAlgs:
+
+X.509 certificate signature algorithms
+--------------------------------------
+
+AsyncSSH does not restrict the signature algorithms used to sign the
+certificates in an X.509 certificate chain. Chains are validated
+using OpenSSL's certificate verification with its default settings,
+which accept any signature algorithm OpenSSL supports, including
+those using SHA-1 and MD5. The trust anchor's own signature is never
+checked. Applications which need to reject chains signed with weak
+algorithms should do so in their own validation code.
+
+The algorithm used for the SSH handshake signature made with an X.509
+certificate's key, such as x509v3-rsa2048-sha256, is controlled
+separately by the ``signature_algs`` and ``server_host_key_algs``
+options, using the x509v3 names listed in :ref:`public key &
+certificate algorithms <PublicKeyAlgs>`.
+
 .. index:: Public key & certificate algorithms
 .. _PublicKeyAlgs:
 
@@ -2388,7 +2409,6 @@ currently supported by AsyncSSH:
   | x509v3-ecdsa-sha2-nistp256
   | x509v3-ecdsa-sha2-1.3.132.0.10
   | x509v3-rsa2048-sha256
-  | x509v3-ssh-rsa
   | sk-ssh-ed25519-cert-v01\@openssh.com
   | sk-ecdsa-sha2-nistp256-cert-v01\@openssh.com
   | ssh-ed25519-cert-v01\@openssh.com
@@ -2399,7 +2419,6 @@ currently supported by AsyncSSH:
   | ecdsa-sha2-1.3.132.0.10-cert-v01\@openssh.com
   | rsa-sha2-256-cert-v01\@openssh.com
   | rsa-sha2-512-cert-v01\@openssh.com
-  | ssh-rsa-cert-v01\@openssh.com
   | sk-ssh-ed25519\@openssh.com
   | sk-ecdsa-sha2-nistp256\@openssh.com
   | webauthn-sk-ecdsa-sha2-nistp256\@openssh.com
@@ -2415,14 +2434,20 @@ currently supported by AsyncSSH:
   | ssh-rsa-sha256\@ssh.com
   | ssh-rsa-sha384\@ssh.com
   | ssh-rsa-sha512\@ssh.com
-  | ssh-rsa
 
 The following public key and certificate algorithms are supported by
 AsyncSSH, but disabled by default:
 
+  | x509v3-ssh-rsa
   | x509v3-ssh-dss
+  | ssh-rsa-cert-v01\@openssh.com
   | ssh-dss-cert-v01\@openssh.com
+  | ssh-rsa
   | ssh-dss
+
+SHA-1 RSA host key algorithms are only offered when explicitly listed in
+the client or server ``server_host_key_algs`` option, even when an RSA key
+is configured or present in known_hosts.
 
 .. index:: Constants
 .. _Constants:

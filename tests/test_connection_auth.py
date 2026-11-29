@@ -874,15 +874,15 @@ class _TestHostBasedAuth(ServerTestCase):
 
             return []
 
+        # Without server-sig-algs, RSA keys can only use SHA-1 signatures,
+        # which are disabled by default
         with patch('asyncssh.connection.SSHConnection._get_extra_kex_algs',
                    skip_ext_info):
-            try:
+            with self.assertRaises(asyncssh.PermissionDenied):
                 async with self.connect(username='user',
                                         client_host_keys='skey',
                                         client_username='user'):
-                    pass
-            except UnsupportedAlgorithm: # pragma: no cover
-                pass
+                    pass # pragma: no cover
 
     @asynctest
     async def test_untrusted_client_host_key(self):
@@ -928,6 +928,16 @@ class _TestHostBasedAuth(ServerTestCase):
                                                 client_host_keys=[skey],
                                                 client_username='user'):
                             pass # pragma: no cover
+
+    @asynctest
+    async def test_sha1_host_based_auth_rejected(self):
+        """Test SHA-1 RSA host-based auth signature rejected by default"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(username='user', client_host_keys='skey',
+                                    client_username='user',
+                                    signature_algs=['ssh-rsa']):
+                pass # pragma: no cover
 
     @asynctest
     async def test_client_host_trailing_dot(self):
@@ -1483,6 +1493,16 @@ class _TestPublicKeyAuth(ServerTestCase):
                         pass
 
     @asynctest
+    async def test_sha1_public_key_auth_rejected(self):
+        """Test SHA-1 RSA public key auth signature rejected by default"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(username='ckey', client_keys='ckey',
+                                    agent_path=None,
+                                    signature_algs=['ssh-rsa']):
+                pass # pragma: no cover
+
+    @asynctest
     async def test_sha1_ca_signature_rejected(self):
         """Test SHA-1 RSA CA signature rejected by default"""
 
@@ -1765,14 +1785,14 @@ class _TestPublicKeyAuth(ServerTestCase):
 
             return []
 
+        # Without server-sig-algs, RSA keys can only use SHA-1 signatures,
+        # which are disabled by default
         with patch('asyncssh.connection.SSHConnection._get_extra_kex_algs',
                    skip_ext_info):
-            try:
+            with self.assertRaises(asyncssh.PermissionDenied):
                 async with self.connect(username='ckey', client_keys='ckey',
                                         agent_path=None):
-                    pass
-            except UnsupportedAlgorithm: # pragma: no cover
-                pass
+                    pass # pragma: no cover
 
     @asynctest
     async def test_default_public_key_auth(self):

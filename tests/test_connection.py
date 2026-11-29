@@ -928,6 +928,35 @@ class _TestConnection(ServerTestCase):
             self.assertEqual(conn.get_server_host_key_algs(), rsa_algs)
 
     @asynctest
+    async def test_known_hosts_no_sha1(self):
+        """Test SHA-1 RSA not offered by default for a known RSA key"""
+
+        async with self.connect(x509_trusted_certs=None,
+                                known_hosts=(['skey.pub'], [], [])) as conn:
+            self.assertNotIn(b'ssh-rsa', conn.get_server_host_key_algs())
+            self.assertIn(b'rsa-sha2-256', conn.get_server_host_key_algs())
+
+    @asynctest
+    async def test_known_hosts_intersect(self):
+        """Test server host key algorithms intersected with known_hosts"""
+
+        async with self.connect(x509_trusted_certs=None,
+                                known_hosts=(['skey.pub'], [], []),
+                                server_host_key_algs=['ecdsa-sha2-nistp256',
+                                                      'rsa-sha2-512']) as conn:
+            self.assertEqual(conn.get_server_host_key_algs(),
+                             [b'rsa-sha2-512'])
+
+    @asynctest
+    async def test_server_sha1_host_key_disabled(self):
+        """Test server not offering SHA-1 RSA host key by default"""
+
+        with self.assertRaises(asyncssh.KeyExchangeFailed):
+            async with self.connect(known_hosts=None,
+                                    server_host_key_algs=['ssh-rsa']):
+                pass # pragma: no cover
+
+    @asynctest
     async def test_known_hosts_ca(self):
         """Test connecting with a known hosts CA"""
 
@@ -3161,6 +3190,63 @@ class _TestSHA1ServerHostCertificate(ServerTestCase):
         async with self.connect(known_hosts=([], ['skey.pub'], []),
                                 ca_signature_algs=['ssh-rsa']):
             pass
+
+
+class _TestServerHostKeyAlgs(ServerTestCase):
+    """Unit tests for server host key algorithm filtering"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server with explicit host key algorithms"""
+
+        return await cls.create_server(
+            server_host_keys=['skey'],
+            server_host_key_algs=['ssh-rsa', 'rsa-sha2-256'])
+
+    @asynctest
+    async def test_sha1_host_key_enabled(self):
+        """Test SHA-1 RSA host key explicitly enabled on both sides"""
+
+        async with self.connect(known_hosts=(['skey.pub'], [], []),
+                                server_host_key_algs=['ssh-rsa']):
+            pass
+
+    @asynctest
+    async def test_host_key_alg_filtered(self):
+        """Test host key algorithm not in server's list"""
+
+        with self.assertRaises(asyncssh.KeyExchangeFailed):
+            async with self.connect(known_hosts=None,
+                                    server_host_key_algs=['rsa-sha2-512']):
+                pass # pragma: no cover
+
+    def test_no_allowed_host_key_algs(self):
+        """Test no server host keys matching allowed algorithms"""
+
+        with self.assertRaises(ValueError):
+            asyncssh.SSHServerConnectionOptions(
+                server_host_keys=['skey'],
+                server_host_key_algs=['ecdsa-sha2-nistp256'])
+
+    def test_host_key_algs_config(self):
+        """Test server host key algorithms set from config"""
+
+        with open('sshd_config_hostkeyalgs', 'w') as f:
+            f.write('HostKeyAlgorithms rsa-sha2-512\n')
+
+        options = asyncssh.SSHServerConnectionOptions(
+            config='sshd_config_hostkeyalgs', server_host_keys=['skey'])
+
+        self.assertEqual(list(options.server_host_keys), [b'rsa-sha2-512'])
+
+    def test_default_host_key_algs(self):
+        """Test default server host key algorithms omit SHA-1 RSA"""
+
+        options = asyncssh.SSHServerConnectionOptions(
+            server_host_keys=['skey'])
+
+        self.assertNotIn(b'ssh-rsa', options.server_host_keys)
+        self.assertIn(b'rsa-sha2-256', options.server_host_keys)
 
 
 class _TestCustomClientVersion(ServerTestCase):

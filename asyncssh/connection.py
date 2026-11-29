@@ -712,6 +712,10 @@ def _select_algs(alg_type: str, algs: _AlgsArg, config_algs: _AlgsArg,
 
 
 _LEGACY_RSA_CERT_ALG = b'ssh-rsa-cert-v01@openssh.com'
+
+# SHA-1 RSA host key algorithms, only offered when explicitly enabled
+_SHA1_RSA_HOST_KEY_ALGS = (b'ssh-rsa', b'ssh-rsa-cert-v01@openssh.com',
+                           b'x509v3-ssh-rsa')
 _RSA_CERT_SIG_ALGS = (b'rsa-sha2-256', b'rsa-sha2-512', b'ssh-rsa')
 
 
@@ -3811,31 +3815,51 @@ class SSHClientConnection(SSHConnection):
                                     self._host_key_alias or self._host,
                                     self._peer_addr, port)
 
-        default_host_key_algs = []
+        host_key_algs_arg = self._options.server_host_key_algs
+        config_host_key_algs = cast(DefTuple[str], self._options.config.get(
+            'HostKeyAlgorithms', ()))
 
-        if self._options.server_host_key_algs != 'default':
-            if self._trusted_host_key_algs:
-                default_host_key_algs = self._trusted_host_key_algs
+        # When known_hosts has matching entries for this host, offer only
+        # algorithms which could match them. Otherwise, offer the defaults.
+        # SHA-1 RSA algorithms are only offered when explicitly enabled.
 
+        trusted_host_key_algs: List[bytes] = []
+
+        if host_key_algs_arg != 'default':
             if self._trusted_ca_keys:
-                default_host_key_algs = \
-                    get_default_certificate_algs() + default_host_key_algs
+                trusted_host_key_algs = get_certificate_algs()
 
-        if not default_host_key_algs:
+            trusted_host_key_algs = trusted_host_key_algs + \
+                list(self._trusted_host_key_algs)
+
+        known_host_match = bool(trusted_host_key_algs)
+
+        if known_host_match:
+            default_host_key_algs = \
+                [alg for alg in trusted_host_key_algs
+                 if alg in get_default_certificate_algs() or
+                 (alg in self._trusted_host_key_algs and
+                  alg not in _SHA1_RSA_HOST_KEY_ALGS)]
+        else:
             default_host_key_algs = \
                 get_default_certificate_algs() + get_default_public_key_algs()
 
         if self._x509_trusted_certs is not None:
             if self._x509_trusted_certs or self._x509_known_host_certs or \
                     self._x509_trusted_cert_paths:
+                trusted_host_key_algs = \
+                    get_x509_certificate_algs() + trusted_host_key_algs
                 default_host_key_algs = \
                     get_default_x509_certificate_algs() + default_host_key_algs
 
-        self._server_host_key_algs = _select_host_key_algs(
-            self._options.server_host_key_algs,
-            cast(DefTuple[str], self._options.config.get(
-                'HostKeyAlgorithms', ())),
-            default_host_key_algs)
+        host_key_algs = _select_host_key_algs(
+            host_key_algs_arg, config_host_key_algs, default_host_key_algs)
+
+        if known_host_match and host_key_algs is not default_host_key_algs:
+            host_key_algs = [alg for alg in host_key_algs
+                             if alg in trusted_host_key_algs]
+
+        self._server_host_key_algs = host_key_algs
 
         self.logger.info('Connected to SSH server at %s',
                          (self._host, self._port))
@@ -8068,16 +8092,18 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
            An alias to use instead of the real host name when looking up a host
            key in known_hosts and when validating host certificates.
        :param server_host_key_algs: (optional)
-           A list of server host key algorithms to use instead of the
-           default of those present in known_hosts when performing the SSH
-           handshake, taken from :ref:`server host key algorithms
-           <PublicKeyAlgs>`. This is useful when using the
-           validate_host_public_key callback to validate server host keys,
-           since AsyncSSH can not determine which server host key algorithms
-           are preferred. This argument can also be set to 'default' to
-           specify that the client should always send its default list of
-           supported algorithms to avoid leaking information about what
-           algorithms are present for the server in known_hosts.
+           A list of server host key algorithms to allow when performing
+           the SSH handshake, taken from :ref:`server host key algorithms
+           <PublicKeyAlgs>`. By default, when known_hosts has entries
+           matching the server, only algorithms matching those entries are
+           offered. Otherwise, the default algorithms are offered. If this
+           argument is set and known_hosts has matching entries, only
+           algorithms in both are offered. SHA-1 RSA algorithms are only
+           offered when explicitly listed here. This argument can also be
+           set to 'default' to specify that the client should always send
+           its default list of supported algorithms to avoid leaking
+           information about what algorithms are present for the server
+           in known_hosts.
 
                .. note:: The 'default' keyword should be used with
                          caution, as it can result in a host key mismatch
@@ -8982,6 +9008,13 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
        :param server_host_certs: (optional)
            A list of optional certificates which can be paired with the
            provided server host keys.
+       :param server_host_key_algs: (optional)
+           A list of server host key algorithms to allow during the SSH
+           handshake, taken from :ref:`server host key algorithms
+           <PublicKeyAlgs>`. Only host keys and signature algorithms in
+           this list will be offered. By default, all algorithms supported
+           by the configured host keys are offered except SHA-1 RSA
+           algorithms, which must be explicitly listed to be enabled.
        :param send_server_host_keys: (optional)
            Whether or not to send a list of the allowed server host keys
            for clients to use to update their known hosts list for the
@@ -9312,6 +9345,7 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
        :type family: `socket.AF_UNSPEC`, `socket.AF_INET`, or `socket.AF_INET6`
        :type server_host_keys: *see* :ref:`SpecifyingPrivateKeys`
        :type server_host_certs: *see* :ref:`SpecifyingCertificates`
+       :type server_host_key_algs: `str` or `list` of `str`
        :type send_server_host_keys: `bool`
        :type passphrase: `str` or `bytes`
        :type known_client_hosts: *see* :ref:`SpecifyingKnownHosts`
@@ -9448,6 +9482,7 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
                 keepalive_count_max: DefTuple[int] = (),
                 server_host_keys: KeyPairListArg = (),
                 server_host_certs: CertListArg = (),
+                server_host_key_algs: _AlgsArg = (),
                 send_server_host_keys: bool = False,
                 passphrase: Optional[BytesOrStr] = None,
                 known_client_hosts: KnownHostsArg = None,
@@ -9526,11 +9561,30 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
         server_keys = load_keypairs(server_host_keys, passphrase,
                                     server_host_certs, loop=loop)
 
+        if server_host_key_algs in ((), 'default'):
+            server_host_key_algs = cast(_AlgsArg,
+                                        config.get('HostKeyAlgorithms', ()))
+
+        allowed_host_key_algs: Optional[Sequence[bytes]]
+
+        if server_host_key_algs in ((), 'default'):
+            allowed_host_key_algs = None
+        else:
+            allowed_host_key_algs = \
+                _select_host_key_algs(server_host_key_algs, (), [])
+
         self.server_host_keys = OrderedDict()
         self.all_server_host_keys = OrderedDict()
 
         for keypair in server_keys:
-            for alg in keypair.host_key_algorithms:
+            if allowed_host_key_algs is None:
+                host_key_algs = [alg for alg in keypair.host_key_algorithms
+                                 if alg not in _SHA1_RSA_HOST_KEY_ALGS]
+            else:
+                host_key_algs = [alg for alg in keypair.host_key_algorithms
+                                 if alg in allowed_host_key_algs]
+
+            for alg in host_key_algs:
                 if alg in self.server_host_keys and not send_server_host_keys:
                     raise ValueError('Multiple keys of type '
                                      f'{alg.decode("ascii")} found: '
@@ -9542,6 +9596,9 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
 
                 if send_server_host_keys:
                     self.all_server_host_keys[keypair.public_data] = keypair
+
+        if server_keys and not self.server_host_keys:
+            raise ValueError('No allowed server host key algorithms found')
 
         self.known_client_hosts = known_client_hosts
         self.trust_client_host = trust_client_host

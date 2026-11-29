@@ -322,11 +322,16 @@ class RSAKey(SSHKey):
 def register_algorithms() -> None:
     """Register RSA public key and certificate algorithms"""
 
-    register_public_key_alg(b'ssh-rsa', RSAKey, True)
+    # SHA-1 RSA signature algorithms are supported, but disabled by default
+    register_public_key_alg(
+        b'ssh-rsa', RSAKey, True,
+        default_sig_algorithms=tuple(alg for alg in RSAKey.sig_algorithms
+                                     if alg != b'ssh-rsa'))
 
     for alg in RSAKey.cert_sig_algorithms:
         register_certificate_alg(1, alg, alg + b'-cert-v01@openssh.com',
-                                 RSAKey, SSHOpenSSHCertificateV01, True)
+                                 RSAKey, SSHOpenSSHCertificateV01,
+                                 alg != b'ssh-rsa')
 
     for alg in RSAKey.x509_algorithms:
-        register_x509_certificate_alg(alg, True)
+        register_x509_certificate_alg(alg, alg != b'x509v3-ssh-rsa')
