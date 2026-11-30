@@ -2346,7 +2346,10 @@ supports and the server lists in server-sig-algs is used. If the
 server doesn't send server-sig-algs, any algorithm is assumed to be
 accepted, so connecting to older servers which only support SHA-1
 RSA signatures requires putting ssh-rsa first, such as with
-``^ssh-rsa``.
+``^ssh-rsa``. For host-based auth, which has no equivalent of
+server-sig-algs, clients try each allowed algorithm in turn, so the
+client's default host-based list leaves out the ssh-rsa-sha*\@ssh.com
+algorithms. They can be added back with a ``+`` prefix.
 
 These settings can also include OpenSSH certificate algorithms from
 the :ref:`list below <PublicKeyAlgs>`. If no certificate algorithms

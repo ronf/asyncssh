@@ -864,7 +864,8 @@ def _validate_algs(config: SSHConfig, kex_algs_arg: _AlgsArg,
                    cmp_algs_arg: _AlgsArg, sig_algs_arg: _AlgsArg,
                    pubkey_sig_algs_arg: _AlgsArg,
                    hostbased_sig_algs_arg: _AlgsArg,
-                   ca_sig_algs_arg: _AlgsArg, allow_x509: bool) -> \
+                   ca_sig_algs_arg: _AlgsArg, allow_x509: bool,
+                   is_client: bool) -> \
         Tuple[Sequence[bytes], Sequence[bytes], Sequence[bytes],
               Sequence[bytes], Sequence[bytes], Sequence[bytes],
               Sequence[bytes]]:
@@ -901,10 +902,20 @@ def _validate_algs(config: SSHConfig, kex_algs_arg: _AlgsArg,
         cast(_AlgsArg, config.get('PubkeyAcceptedAlgorithms', ())),
         allowed_sig_algs, default_sig_algs)
 
+    # Clients try each allowed host-based algorithm in turn, with no
+    # equivalent of server-sig-algs to filter them, so leave the
+    # SSH.com RSA SHA-2 algorithms out of the client's default list
+
+    if is_client:
+        default_hostbased_sig_algs = [alg for alg in default_sig_algs
+                                      if not alg.endswith(b'@ssh.com')]
+    else:
+        default_hostbased_sig_algs = default_sig_algs
+
     hostbased_sig_algs = _select_auth_sig_algs(
         'host-based signature', hostbased_sig_algs_arg, sig_algs_arg,
         cast(_AlgsArg, config.get('HostbasedAcceptedAlgorithms', ())),
-        allowed_sig_algs, default_sig_algs)
+        allowed_sig_algs, default_hostbased_sig_algs)
 
     ca_sig_algs = _select_algs('CA signature', ca_sig_algs_arg,
                                cast(_AlgsArg,
@@ -8054,7 +8065,8 @@ class SSHConnectionOptions(Options, Generic[_Options]):
             _validate_algs(config, kex_algs, encryption_algs, mac_algs,
                            compression_algs, signature_algs,
                            pubkey_signature_algs, hostbased_signature_algs,
-                           ca_signature_algs, x509_trusted_certs is not None)
+                           ca_signature_algs, x509_trusted_certs is not None,
+                           isinstance(config, SSHClientConfig))
 
         self.host_based_auth = \
             cast(bool, host_based_auth if host_based_auth != () else

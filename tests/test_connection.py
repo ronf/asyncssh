@@ -537,13 +537,17 @@ class _TestConnection(ServerTestCase):
             get_default_x509_certificate_algs() +
             get_default_public_key_algs()))
 
-        for options_cls in (asyncssh.SSHClientConnectionOptions,
-                            asyncssh.SSHServerConnectionOptions):
+        def no_ssh_com(algs):
+            return [alg for alg in algs if not alg.endswith(b'@ssh.com')]
+
+        for options_cls, hostbased_filter in (
+                (asyncssh.SSHClientConnectionOptions, no_ssh_com),
+                (asyncssh.SSHServerConnectionOptions, list)):
             with self.subTest(options=options_cls.__name__):
                 options = options_cls(x509_trusted_certs=None)
                 self.assertEqual(options.pubkey_signature_algs, default_algs)
                 self.assertEqual(options.hostbased_signature_algs,
-                                 default_algs)
+                                 hostbased_filter(default_algs))
                 self.assertEqual(options.ca_signature_algs,
                                  get_default_ca_signature_algs())
 
@@ -551,7 +555,16 @@ class _TestConnection(ServerTestCase):
                 self.assertEqual(options.pubkey_signature_algs,
                                  x509_default_algs)
                 self.assertEqual(options.hostbased_signature_algs,
-                                 x509_default_algs)
+                                 hostbased_filter(x509_default_algs))
+
+        self.assertIn(b'ssh-rsa-sha256@ssh.com', default_algs)
+
+        options = asyncssh.SSHClientConnectionOptions(
+            hostbased_signature_algs='+ssh-rsa-sha256@ssh.com')
+        self.assertIn(b'ssh-rsa-sha256@ssh.com',
+                      options.hostbased_signature_algs)
+        self.assertNotIn(b'ssh-rsa-sha512@ssh.com',
+                         options.hostbased_signature_algs)
 
     def test_signature_algs_cert_prefix(self):
         """Test adding and removing certificate signature algorithms"""
