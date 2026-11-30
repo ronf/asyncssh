@@ -36,6 +36,10 @@ KeySignPath = Union[None, bool, FilePath]
 
 KEYSIGN_VERSION = 2
 
+# OpenSSH ssh-keysign signs with the algorithm in the request, but
+# doesn't recognize the SSH.com RSA SHA-2 algorithm names
+_KEYSIGN_RSA_SIG_ALGS = (b'rsa-sha2-256', b'rsa-sha2-512', b'ssh-rsa')
+
 _DEFAULT_KEYSIGN_DIRS = ('/opt/local/libexec', '/usr/local/libexec',
                          '/usr/libexec', '/usr/libexec/openssh',
                          '/usr/lib/openssh')
@@ -47,7 +51,9 @@ class SSHKeySignKeyPair(SSHKeyPair):
     def __init__(self, keysign_path: str, sock_fd: int,
                  key_or_cert: _KeySignKey):
         algorithm = key_or_cert.algorithm
-        sig_algorithms = key_or_cert.sig_algorithms[:1]
+        sig_algorithms = tuple(alg for alg in key_or_cert.sig_algorithms
+                               if alg in _KEYSIGN_RSA_SIG_ALGS) or \
+            key_or_cert.sig_algorithms[:1]
         public_data = key_or_cert.public_data
         comment = key_or_cert.get_comment_bytes()
 

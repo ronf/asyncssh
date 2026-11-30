@@ -46,7 +46,25 @@ class SSHKeysignStub:
         elif version == 1:
             return b'', b'invalid request'
         else:
-            skey = asyncssh.load_keypairs('skey_ecdsa')[0]
+            # Like OpenSSH ssh-keysign, sign RSA requests using the
+            # algorithm named in the request
+            packet = SSHPacket(data)
+            packet.get_string()     # session_id
+            packet.get_byte()       # msg type
+            packet.get_string()     # username
+            packet.get_string()     # service
+            packet.get_string()     # method
+            alg = packet.get_string()
+            key_data = packet.get_string()
+
+            rsa_key = asyncssh.read_private_key('skey')
+
+            if key_data == rsa_key.public_data:
+                skey = asyncssh.load_keypairs([rsa_key])[0]
+                skey.set_sig_algorithm(alg)
+            else:
+                skey = asyncssh.load_keypairs('skey_ecdsa')[0]
+
             sig = skey.sign(data)
             return String(Byte(KEYSIGN_VERSION) + String(sig)), b''
 

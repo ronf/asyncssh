@@ -1331,6 +1331,38 @@ class _TestHostBasedAuthTrustedHostChange(ServerTestCase):
 
 
 @patch_getnameinfo
+class _TestKeysignRSAHostBasedAuth(ServerTestCase):
+    """Unit tests for host-based auth using ssh-keysign with an RSA key"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which only accepts RSA SHA-512 host keys"""
+
+        return await cls.create_server(
+            _HostBasedServer, known_client_hosts=(['skey.pub'], [], []),
+            hostbased_signature_algs=['rsa-sha2-512'])
+
+    @asynctest
+    async def test_keysign_rsa_sha512(self):
+        """Test ssh-keysign RSA signature using an algorithm besides the first"""
+
+        _RecordAlgClientConnection.algs = []
+
+        with patch('asyncio.create_subprocess_exec',
+                   create_subprocess_exec_stub):
+            with patch('asyncssh.connection.SSHClientConnection',
+                       _RecordAlgClientConnection):
+                async with self.connect(username='user',
+                                        client_host_keysign='.',
+                                        client_host_keys='skey.pub',
+                                        client_username='user'):
+                    pass
+
+        self.assertEqual(_RecordAlgClientConnection.algs[-1],
+                         b'rsa-sha2-512')
+
+
+@patch_getnameinfo
 class _TestLimitedHostBasedSignatureAlgs(ServerTestCase):
     """Unit tests for limited host key signature algorithms"""
 
