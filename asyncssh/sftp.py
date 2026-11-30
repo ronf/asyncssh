@@ -6398,6 +6398,10 @@ class SFTPServerHandler(SFTPHandler):
 
         self.send_packet(return_type, pktid, UInt32(pktid), response)
 
+        # Stop processing requests until the client reads responses
+        assert self._writer is not None
+        await self._writer.drain()
+
     async def _process_open(self, packet: SSHPacket) -> bytes:
         """Process an incoming SFTP open request"""
 
@@ -6472,7 +6476,7 @@ class SFTPServerHandler(SFTPHandler):
 
         handle = packet.get_string()
         offset = packet.get_uint64()
-        length = packet.get_uint32()
+        length = min(packet.get_uint32(), MAX_SFTP_READ_LEN)
 
         if self._version < 6:
             packet.check_end()

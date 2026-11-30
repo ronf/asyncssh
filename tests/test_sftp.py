@@ -52,7 +52,7 @@ from asyncssh import SFTPAttrs, SFTPVFSAttrs, SFTPName, SFTPServer
 from asyncssh import SEEK_CUR, SEEK_END
 from asyncssh import FXP_INIT, FXP_VERSION, FXP_OPEN, FXP_READ
 from asyncssh import FXP_WRITE, FXP_STATUS, FXP_HANDLE, FXP_DATA
-from asyncssh import FXF_WRITE, FXF_APPEND, FXF_CREAT, FXF_TRUNC
+from asyncssh import FXF_READ, FXF_WRITE, FXF_APPEND, FXF_CREAT, FXF_TRUNC
 from asyncssh import FXF_CREATE_NEW, FXF_CREATE_TRUNCATE, FXF_OPEN_EXISTING
 from asyncssh import FXF_OPEN_OR_CREATE, FXF_TRUNCATE_EXISTING
 from asyncssh import FXF_APPEND_DATA, FXF_BLOCK_READ
@@ -70,7 +70,7 @@ from asyncssh import FX_OK, scp
 
 from asyncssh.misc import make_sparse_file
 
-from asyncssh.packet import SSHPacket, String, UInt32
+from asyncssh.packet import Byte, SSHPacket, String, UInt32, UInt64
 
 from asyncssh.scp import _get_name_patterns
 
@@ -396,6 +396,18 @@ class _EndlessSFTPServer(SFTPServer):
 
     def write(self, file_obj, offset, data):
         """Discard written data"""
+
+
+class _CountReadSFTPServer(SFTPServer):
+    """Count the number of reads performed"""
+
+    reads = 0
+
+    def read(self, file_obj, offset, size):
+        """Count a read and return data from the file"""
+
+        _CountReadSFTPServer.reads += 1
+        return super().read(file_obj, offset, size)
 
 
 class _NotImplSFTPServer(SFTPServer):
@@ -2603,6 +2615,21 @@ class _TestSFTP(_CheckSFTP):
             if f: # pragma: no branch
                 await f.close()
 
+            remove('file')
+
+    @sftp_test
+    async def test_open_read_max_len(self, sftp):
+        """Test a read larger than the server's max read length"""
+
+        try:
+            data = os.urandom(8*1024*1024)
+            self._create_file('file', data)
+
+            async with sftp.open('file', 'rb', block_size=0) as f:
+                result = await f.read(len(data))
+
+            self.assertEqual(result, data[:sftp.limits.max_read_len])
+        finally:
             remove('file')
 
     @sftp_test
@@ -5942,6 +5969,73 @@ class _TestSFTPEndlessCopy(_CheckSFTP):
             self.assertEqual(_EndlessSFTPServer.reads, reads)
         finally:
             remove('src dst')
+
+
+class _TestSFTPReadBackpressure(_CheckSFTP):
+    """Unit test for SFTP server flow control on read responses"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SFTP server which counts reads"""
+
+        return await cls.create_server(sftp_factory=_CountReadSFTPServer)
+
+    @asynctest
+    async def test_read_backpressure(self):
+        """Test server stops reading when the client stops consuming data"""
+
+        def send(pkttype, *args):
+            """Send an SFTP packet"""
+
+            payload = Byte(pkttype) + b''.join(args)
+            writer.write(UInt32(len(payload)) + payload)
+
+        async def recv():
+            """Receive an SFTP packet"""
+
+            pktlen = int.from_bytes(await reader.readexactly(4), 'big')
+            return SSHPacket(await reader.readexactly(pktlen))
+
+        try:
+            self._create_file('file', os.urandom(1024*1024))
+            _CountReadSFTPServer.reads = 0
+
+            async with self.connect() as conn:
+                writer, reader, _ = await conn.open_session(
+                    subsystem='sftp', encoding=None)
+
+                send(FXP_INIT, UInt32(3))
+                self.assertEqual((await recv()).get_byte(), FXP_VERSION)
+
+                send(FXP_OPEN, UInt32(0), String('file'),
+                     UInt32(FXF_READ), UInt32(0))
+                packet = await recv()
+                self.assertEqual(packet.get_byte(), FXP_HANDLE)
+                packet.get_uint32()
+                handle = packet.get_string()
+
+                reader.channel.pause_reading()
+
+                for i in range(32):
+                    send(FXP_READ, UInt32(i + 1), String(handle),
+                         UInt64(0), UInt32(1024*1024))
+
+                await asyncio.sleep(0.5)
+                self.assertLess(_CountReadSFTPServer.reads, 32)
+
+                reader.channel.resume_reading()
+
+                for _ in range(32):
+                    packet = await recv()
+                    self.assertEqual(packet.get_byte(), FXP_DATA)
+                    packet.get_uint32()
+                    self.assertEqual(len(packet.get_string()), 1024*1024)
+
+                self.assertEqual(_CountReadSFTPServer.reads, 32)
+
+                writer.close()
+        finally:
+            remove('file')
 
 
 class _TestSFTPNotImplemented(_CheckSFTP):
