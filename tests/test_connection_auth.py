@@ -1711,7 +1711,7 @@ class _TestPublicKeyAuth(ServerTestCase):
 
     @unittest.skipUnless(hasattr(asyncio, 'eager_task_factory'),
                          'Eager task factory not available')
-    @asynctest
+    @asynctest # pragma: cover py312 and later
     async def test_public_key_auth_after_disabled_gss_eager(self):
         """Test eager public key authentication after skipping GSS methods"""
 

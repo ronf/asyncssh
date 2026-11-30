@@ -12,6 +12,7 @@ omit =
 [coverage_conditional_plugin]
     rules =
         "sys_platform != 'win32'":  cover only win32
+        "sys_version_info < (3, 12)":  cover py312 and later
 
 [report]
 exclude_lines =
