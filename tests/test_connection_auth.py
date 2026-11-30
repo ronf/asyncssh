@@ -884,15 +884,20 @@ class _TestHostBasedAuth(ServerTestCase):
 
             return []
 
-        # Without server-sig-algs, RSA keys can only use SHA-1 signatures,
-        # which are disabled by default
+        skey = asyncssh.read_private_key('skey')
+        _RecordAlgClientConnection.algs = []
+
+        # Without server-sig-algs, the first allowed algorithm is tried
         with patch('asyncssh.connection.SSHConnection._get_extra_kex_algs',
                    skip_ext_info):
-            with self.assertRaises(asyncssh.PermissionDenied):
+            with patch('asyncssh.connection.SSHClientConnection',
+                       _RecordAlgClientConnection):
                 async with self.connect(username='user',
-                                        client_host_keys='skey',
+                                        client_host_keys=[skey],
                                         client_username='user'):
-                    pass # pragma: no cover
+                    pass
+
+        self.assertEqual(_RecordAlgClientConnection.algs, [b'rsa-sha2-256'])
 
     @asynctest
     async def test_untrusted_client_host_key(self):
@@ -1941,14 +1946,36 @@ class _TestPublicKeyAuth(ServerTestCase):
 
             return []
 
-        # Without server-sig-algs, RSA keys can only use SHA-1 signatures,
-        # which are disabled by default
+        ckey = asyncssh.read_private_key('ckey')
+        _RecordAlgClientConnection.algs = []
+
+        # Without server-sig-algs, the first allowed algorithm is tried
         with patch('asyncssh.connection.SSHConnection._get_extra_kex_algs',
                    skip_ext_info):
-            with self.assertRaises(asyncssh.PermissionDenied):
-                async with self.connect(username='ckey', client_keys='ckey',
+            with patch('asyncssh.connection.SSHClientConnection',
+                       _RecordAlgClientConnection):
+                async with self.connect(username='ckey', client_keys=[ckey],
                                         agent_path=None):
-                    pass # pragma: no cover
+                    pass
+
+        self.assertEqual(_RecordAlgClientConnection.algs, [b'rsa-sha2-256'])
+
+    @asynctest
+    async def test_empty_server_signature_algs(self):
+        """Test a server which sends an empty server-sig-algs list"""
+
+        ckey = asyncssh.read_private_key('ckey')
+        _RecordAlgClientConnection.algs = []
+
+        with patch('asyncssh.connection._get_server_sig_algs',
+                   return_value=[]):
+            with patch('asyncssh.connection.SSHClientConnection',
+                       _RecordAlgClientConnection):
+                async with self.connect(username='ckey', client_keys=[ckey],
+                                        agent_path=None):
+                    pass
+
+        self.assertEqual(_RecordAlgClientConnection.algs, [b'rsa-sha2-256'])
 
     @asynctest
     async def test_default_public_key_auth(self):

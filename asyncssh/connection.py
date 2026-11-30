@@ -2636,7 +2636,8 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         if self.is_client():
             self._server_sig_algs = \
-                set(extensions.get(b'server-sig-algs', b'').split(b','))
+                set(extensions.get(b'server-sig-algs', b'').split(b',')) - \
+                {b''}
 
             if not self._auth_complete:
                 self._server_pubkey_hostbound = \
@@ -3944,25 +3945,25 @@ class SSHClientConnection(SSHConnection):
     def _choose_signature_alg(self, keypair: _ClientHostKey) -> bool:
         """Choose signature algorithm to use for public key authentication
 
-           Like OpenSSH, the first algorithm in the allowed public key
-           algorithms which the key supports and the server lists in
-           server-sig-algs is chosen. Keys with only one signature
-           algorithm fall back to using it if it is allowed, so in
-           practice server-sig-algs only filters RSA algorithms.
+           The first algorithm in the allowed public key algorithms
+           which the key supports is chosen, limited to those listed in
+           server-sig-algs if the server sent it. Keys with only one
+           signature algorithm fall back to using it if it is allowed,
+           so in practice server-sig-algs only filters RSA algorithms.
 
         """
 
-        if self._server_sig_algs:
-            sig_algs = [alg for alg in keypair.sig_algorithms
-                        if alg in self._server_sig_algs and
-                        (not keypair.use_webauthn or
-                         alg.startswith(b'webauthn-'))]
+        sig_algs = [alg for alg in keypair.sig_algorithms
+                    if (not self._server_sig_algs or
+                        alg in self._server_sig_algs) and
+                    (not keypair.use_webauthn or
+                     alg.startswith(b'webauthn-'))]
 
-            for auth_alg in self._pubkey_sig_algs:
-                for sig_alg in sig_algs:
-                    if _get_auth_alg(keypair, sig_alg) == auth_alg:
-                        keypair.set_sig_algorithm(sig_alg)
-                        return True
+        for auth_alg in self._pubkey_sig_algs:
+            for sig_alg in sig_algs:
+                if _get_auth_alg(keypair, sig_alg) == auth_alg:
+                    keypair.set_sig_algorithm(sig_alg)
+                    return True
 
         return _get_auth_alg(keypair, keypair.sig_algorithms[-1]) in \
             self._pubkey_sig_algs
@@ -3974,9 +3975,7 @@ class SSHClientConnection(SSHConnection):
            algorithms, trying each client host key which supports an
            algorithm before moving on to the next one. The server-sig-algs
            extension only lists the algorithms the server accepts for
-           public key auth, so it isn't used to filter these. If the
-           server didn't send it, only each key's last signature
-           algorithm is tried, matching what is done for public key auth.
+           public key auth, so it isn't used to filter these.
 
         """
 
@@ -3984,22 +3983,14 @@ class SSHClientConnection(SSHConnection):
 
         for auth_alg in self._hostbased_sig_algs:
             for keypair in self._client_host_keys:
-                sig_algs: Sequence[bytes]
-
-                if self._server_sig_algs:
-                    sig_algs = [alg for alg in keypair.sig_algorithms
-                                if not keypair.use_webauthn or
-                                alg.startswith(b'webauthn-')]
-                else:
-                    sig_algs = keypair.sig_algorithms[-1:]
+                sig_algs = [alg for alg in keypair.sig_algorithms
+                            if not keypair.use_webauthn or
+                            alg.startswith(b'webauthn-')]
 
                 for sig_alg in sig_algs:
                     if _get_auth_alg(keypair, sig_alg) == auth_alg:
                         key = copy.copy(keypair)
-
-                        if self._server_sig_algs:
-                            key.set_sig_algorithm(sig_alg)
-
+                        key.set_sig_algorithm(sig_alg)
                         attempts.append(key)
                         break
 

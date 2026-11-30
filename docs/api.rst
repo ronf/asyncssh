@@ -2340,7 +2340,13 @@ are set separately, using the ``pubkey_signature_algs`` and
 ``hostbased_signature_algs`` options or the OpenSSH
 PubkeyAcceptedAlgorithms and HostbasedAcceptedAlgorithms config
 options. On the server, the public key list is the one advertised to
-clients in the server-sig-algs extension.
+clients in the server-sig-algs extension. Clients try algorithms in
+the order listed. For public key auth, the first one which the key
+supports and the server lists in server-sig-algs is used. If the
+server doesn't send server-sig-algs, any algorithm is assumed to be
+accepted, so connecting to older servers which only support SHA-1
+RSA signatures requires putting ssh-rsa first, such as with
+``^ssh-rsa``.
 
 These settings can also include OpenSSH certificate algorithms from
 the :ref:`list below <PublicKeyAlgs>`. If no certificate algorithms
