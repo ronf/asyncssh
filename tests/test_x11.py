@@ -21,6 +21,7 @@
 """Unit tests for AsyncSSH X11 forwarding"""
 
 import asyncio
+import contextlib
 import os
 import socket
 
@@ -215,10 +216,11 @@ class _X11Server(Server):
 
         writer.close()
 
-        try:
+        # After a rejected cookie, the client may reset the connection
+        # in response to the data sent above, depending on timing
+        with contextlib.suppress(ConnectionError):
             await maybe_wait_closed(writer)
-        except ConnectionError:
-            pass
+
         return result[0]
 
     async def _begin_session(self, stdin, _stdout, _stderr):
