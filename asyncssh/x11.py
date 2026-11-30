@@ -273,7 +273,7 @@ class SSHX11ClientListener:
             self._connect_args: Sequence[object] = (host + ':' + dpynum,)
         elif host in ('', 'unix'):
             self._connect_coro = loop.create_unix_connection
-            self._connect_args = ('/tmp/.X11-unix/X' + dpynum,)
+            self._connect_args = ('/tmp/.X11-unix/X' + dpynum,)  # nosec B108
         else:
             self._connect_coro = loop.create_connection
             self._connect_args = (host, X11_BASE_PORT + int(dpynum))

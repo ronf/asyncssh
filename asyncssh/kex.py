@@ -134,7 +134,8 @@ def expand_kex_algs(kex_algs: Sequence[bytes], mechs: Sequence[bytes],
     for alg in kex_algs:
         if alg.startswith(b'gss-'):
             for mech in mechs:
-                suffix = b'-' + binascii.b2a_base64(md5(mech).digest())[:-1]
+                suffix = b'-' + binascii.b2a_base64(
+                    md5(mech, usedforsecurity=False).digest())[:-1]
                 expanded_kex_algs.append(alg + suffix)
         elif host_key_available:
             expanded_kex_algs.append(alg)
