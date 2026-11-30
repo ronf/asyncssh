@@ -1647,6 +1647,7 @@ The following OpenSSH client config options are currently supported:
   | GSSAPIAuthentication
   | GSSAPIDelegateCredentials
   | GSSAPIKeyExchange
+  | HostbasedAcceptedAlgorithms
   | HostbasedAuthentication
   | HostKeyAlgorithms
   | HostKeyAlias
@@ -1753,6 +1754,7 @@ The following OpenSSH server config options are currently supported:
   | Compression
   | GSSAPIAuthentication
   | GSSAPIKeyExchange
+  | HostbasedAcceptedAlgorithms
   | HostbasedAuthentication
   | HostCertificate
   | HostKey
@@ -2333,17 +2335,23 @@ but disabled by default:
   | ssh-rsa
   | ssh-dss
 
-The signature algorithms setting can also include OpenSSH certificate
-algorithms from the :ref:`list below <PublicKeyAlgs>`. If no certificate
-algorithms are included, certificates which use any of the listed
-signature algorithms are also allowed. Otherwise, only the listed
-algorithms are allowed, making it possible to accept certificates
-without accepting plain keys of the same type, or the reverse. When
-the setting begins with a ``+``, ``-``, or ``^``, it is applied to a
+The algorithms allowed for public key and host-based authentication
+are set separately, using the ``pubkey_signature_algs`` and
+``hostbased_signature_algs`` options or the OpenSSH
+PubkeyAcceptedAlgorithms and HostbasedAcceptedAlgorithms config
+options. On the server, the public key list is the one advertised to
+clients in the server-sig-algs extension.
+
+These settings can also include OpenSSH certificate algorithms from
+the :ref:`list below <PublicKeyAlgs>`. If no certificate algorithms
+are included, certificates which use any of the listed signature
+algorithms are also allowed. Otherwise, only the listed algorithms
+are allowed, making it possible to accept certificates without
+accepting plain keys of the same type, or the reverse. When a
+setting begins with a ``+``, ``-``, or ``^``, it is applied to a
 default list which includes the certificate algorithms for each of
 the default signature algorithms, so certificate algorithms can be
-added to or removed from it individually. This setting can be
-configured using the OpenSSH PubkeyAcceptedAlgorithms config option.
+added to or removed from it individually.
 
 .. index:: CA signature algorithms
 .. _CASignatureAlgs:
@@ -2392,9 +2400,10 @@ algorithms should do so in their own validation code.
 
 The algorithm used for the SSH handshake signature made with an X.509
 certificate's key, such as x509v3-rsa2048-sha256, is controlled
-separately by the ``signature_algs`` and ``server_host_key_algs``
-options, using the x509v3 names listed in :ref:`public key &
-certificate algorithms <PublicKeyAlgs>`.
+separately by the ``pubkey_signature_algs``,
+``hostbased_signature_algs``, and ``server_host_key_algs`` options,
+using the x509v3 names listed in :ref:`public key & certificate
+algorithms <PublicKeyAlgs>`.
 
 .. index:: Public key & certificate algorithms
 .. _PublicKeyAlgs:

@@ -84,7 +84,7 @@ class _BadAlgClientConnection(asyncssh.SSHClientConnection):
 
 
 class _RecordAlgClientConnection(asyncssh.SSHClientConnection):
-    """Record the algorithms sent in public key auth requests"""
+    """Record the algorithms sent in key-based auth requests"""
 
     algs = []
 
@@ -97,6 +97,16 @@ class _RecordAlgClientConnection(asyncssh.SSHClientConnection):
             self.algs.append(key.algorithm)
 
         return key
+
+    async def host_based_auth_requested(self):
+        """Return a host key, host, and user to authenticate with"""
+
+        key, host, user = await super().host_based_auth_requested()
+
+        if key: # pragma: no branch
+            self.algs.append(key.algorithm)
+
+        return key, host, user
 
 
 class _Pre78ServerConnection(asyncssh.SSHServerConnection):
@@ -921,12 +931,15 @@ class _TestHostBasedAuth(ServerTestCase):
             with self.subTest(alg=alg):
                 _BadAlgClientConnection.bad_alg = alg
 
+                # Limit the client to a single attempt, since a retry
+                # with a different signature algorithm could match
                 with patch('asyncssh.connection.SSHClientConnection',
                            _BadAlgClientConnection):
                     with self.assertRaises(asyncssh.PermissionDenied):
-                        async with self.connect(username='user',
-                                                client_host_keys=[skey],
-                                                client_username='user'):
+                        async with self.connect(
+                                username='user', client_host_keys=[skey],
+                                client_username='user',
+                                hostbased_signature_algs=['rsa-sha2-256']):
                             pass # pragma: no cover
 
     @asynctest
@@ -1348,6 +1361,28 @@ class _TestLimitedHostBasedSignatureAlgs(ServerTestCase):
                     pass # pragma: no cover
 
     @asynctest
+    async def test_host_signature_alg_no_server_sig_algs(self):
+        """Test SHA-1 host signature when server-sig-algs isn't sent"""
+
+        def skip_ext_info(self):
+            """Don't send extension information"""
+
+            # pylint: disable=unused-argument
+
+            return []
+
+        with patch('asyncssh.connection.SSHConnection._get_extra_kex_algs',
+                   skip_ext_info):
+            try:
+                async with self.connect(username='ckey',
+                                        client_host_keys='skey',
+                                        client_username='user',
+                                        hostbased_signature_algs=['ssh-rsa']):
+                    pass
+            except UnsupportedAlgorithm: # pragma: no cover
+                pass
+
+    @asynctest
     async def test_host_signature_alg_fallback(self):
         """Test fall back to default host key signature algorithm"""
 
@@ -1358,6 +1393,105 @@ class _TestLimitedHostBasedSignatureAlgs(ServerTestCase):
                 pass
         except UnsupportedAlgorithm: # pragma: no cover
             pass
+
+
+@patch_getnameinfo
+class _TestSplitHostBasedSignatureAlgs(ServerTestCase):
+    """Unit tests for separate host-based signature algorithms"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which supports host-based authentication"""
+
+        return await cls.create_server(
+            _HostBasedServer, known_client_hosts='known_hosts',
+            pubkey_signature_algs=['rsa-sha2-512'],
+            hostbased_signature_algs=['rsa-sha2-256'], rdns_lookup=True)
+
+    @asynctest
+    async def test_host_based_alg_not_in_server_sig_algs(self):
+        """Test host-based auth with an alg not in server-sig-algs"""
+
+        async with self.connect(username='user', client_host_keys='skey',
+                                client_username='user'):
+            pass
+
+    @asynctest
+    async def test_host_based_alg_order(self):
+        """Test host-based algorithms tried in the configured order"""
+
+        skey = asyncssh.read_private_key('skey')
+
+        # The server only accepts rsa-sha2-256 for host-based auth,
+        # but advertises only rsa-sha2-512 in server-sig-algs
+        for client_algs, expected_algs in (
+                (['rsa-sha2-512', 'rsa-sha2-256'],
+                 [b'rsa-sha2-512', b'rsa-sha2-256']),
+                (['rsa-sha2-256', 'rsa-sha2-512'],
+                 [b'rsa-sha2-256'])):
+            with self.subTest(client_algs=client_algs):
+                _RecordAlgClientConnection.algs = []
+
+                with patch('asyncssh.connection.SSHClientConnection',
+                           _RecordAlgClientConnection):
+                    async with self.connect(
+                            username='user', client_host_keys=[skey],
+                            client_username='user',
+                            hostbased_signature_algs=client_algs):
+                        pass
+
+                self.assertEqual(_RecordAlgClientConnection.algs,
+                                 expected_algs)
+
+    @asynctest
+    async def test_host_based_pubkey_alg_not_allowed(self):
+        """Test host-based auth with only the public key alg allowed"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            await self.connect(username='user', client_host_keys='skey',
+                               client_username='user',
+                               hostbased_signature_algs=['rsa-sha2-512'])
+
+    @asynctest
+    async def test_host_based_signature_algs_override(self):
+        """Test host-based algs taking precedence over signature_algs"""
+
+        async with self.connect(username='user', client_host_keys='skey',
+                                client_username='user',
+                                signature_algs=['rsa-sha2-512'],
+                                hostbased_signature_algs=['rsa-sha2-256']):
+            pass
+
+
+class _TestSplitPublicKeySignatureAlgs(ServerTestCase):
+    """Unit tests for separate public key signature algorithms"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which supports public key authentication"""
+
+        return await cls.create_server(
+            _PublicKeyServer, authorized_client_keys='authorized_keys',
+            pubkey_signature_algs=['rsa-sha2-512'],
+            hostbased_signature_algs=['rsa-sha2-256'])
+
+    @asynctest
+    async def test_public_key_split_algs(self):
+        """Test public key auth with separate host-based algs"""
+
+        async with self.connect(username='ckey', client_keys='ckey',
+                                agent_path=None,
+                                hostbased_signature_algs=['rsa-sha2-256']):
+            pass
+
+    @asynctest
+    async def test_public_key_hostbased_alg_not_allowed(self):
+        """Test public key auth with only the host-based alg allowed"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            await self.connect(username='ckey', client_keys='ckey',
+                               agent_path=None,
+                               pubkey_signature_algs=['rsa-sha2-256'])
 
 
 class _TestPublicKeyAuth(ServerTestCase):
@@ -1708,6 +1842,28 @@ class _TestPublicKeyAuth(ServerTestCase):
 
         async with self.connect(username='ckey', client_keys='ckey'):
             pass
+
+    @asynctest
+    async def test_public_key_alg_order(self):
+        """Test public key algorithm chosen in the configured order"""
+
+        ckey = asyncssh.read_private_key('ckey')
+
+        for client_algs in (['rsa-sha2-512', 'rsa-sha2-256'],
+                            ['rsa-sha2-256', 'rsa-sha2-512']):
+            with self.subTest(client_algs=client_algs):
+                _RecordAlgClientConnection.algs = []
+
+                with patch('asyncssh.connection.SSHClientConnection',
+                           _RecordAlgClientConnection):
+                    async with self.connect(
+                            username='ckey', client_keys=[ckey],
+                            agent_path=None,
+                            pubkey_signature_algs=client_algs):
+                        pass
+
+                self.assertEqual(_RecordAlgClientConnection.algs,
+                                 [client_algs[0].encode('ascii')])
 
     @unittest.skipUnless(hasattr(asyncio, 'eager_task_factory'),
                          'Eager task factory not available')

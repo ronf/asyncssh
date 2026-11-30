@@ -541,29 +541,37 @@ class _TestConnection(ServerTestCase):
                             asyncssh.SSHServerConnectionOptions):
             with self.subTest(options=options_cls.__name__):
                 options = options_cls(x509_trusted_certs=None)
-                self.assertEqual(options.signature_algs, default_algs)
+                self.assertEqual(options.pubkey_signature_algs, default_algs)
+                self.assertEqual(options.hostbased_signature_algs,
+                                 default_algs)
                 self.assertEqual(options.ca_signature_algs,
                                  get_default_ca_signature_algs())
 
                 options = options_cls()
-                self.assertEqual(options.signature_algs, x509_default_algs)
+                self.assertEqual(options.pubkey_signature_algs,
+                                 x509_default_algs)
+                self.assertEqual(options.hostbased_signature_algs,
+                                 x509_default_algs)
 
     def test_signature_algs_cert_prefix(self):
         """Test adding and removing certificate signature algorithms"""
 
         cert_alg = b'rsa-sha2-256-cert-v01@openssh.com'
 
-        options = asyncssh.SSHClientConnectionOptions(
-            signature_algs='-' + cert_alg.decode('ascii'))
-        self.assertNotIn(cert_alg, options.signature_algs)
-        self.assertIn(b'rsa-sha2-256', options.signature_algs)
-        self.assertIn(b'rsa-sha2-512-cert-v01@openssh.com',
-                      options.signature_algs)
+        for arg in ('pubkey_signature_algs', 'hostbased_signature_algs'):
+            with self.subTest(arg=arg):
+                options = asyncssh.SSHClientConnectionOptions(
+                    **{arg: '-' + cert_alg.decode('ascii')})
+                algs = getattr(options, arg)
+                self.assertNotIn(cert_alg, algs)
+                self.assertIn(b'rsa-sha2-256', algs)
+                self.assertIn(b'rsa-sha2-512-cert-v01@openssh.com', algs)
 
-        options = asyncssh.SSHClientConnectionOptions(
-            signature_algs='+ssh-rsa-cert-v01@openssh.com')
-        self.assertIn(b'ssh-rsa-cert-v01@openssh.com', options.signature_algs)
-        self.assertIn(cert_alg, options.signature_algs)
+                options = asyncssh.SSHClientConnectionOptions(
+                    **{arg: '+ssh-rsa-cert-v01@openssh.com'})
+                algs = getattr(options, arg)
+                self.assertIn(b'ssh-rsa-cert-v01@openssh.com', algs)
+                self.assertIn(cert_alg, algs)
 
     def test_signature_algs_config(self):
         """Test signature algorithms set from config"""
@@ -571,17 +579,52 @@ class _TestConnection(ServerTestCase):
         with open('config', 'w') as f:
             f.write('PubkeyAcceptedAlgorithms rsa-sha2-256,'
                     'ecdsa-sha2-nistp256-cert-v01@openssh.com\n'
+                    'HostbasedAcceptedAlgorithms ssh-ed25519\n'
                     'CASignatureAlgorithms ecdsa-sha2-nistp256\n')
 
         for options_cls in (asyncssh.SSHClientConnectionOptions,
                             asyncssh.SSHServerConnectionOptions):
             with self.subTest(options=options_cls.__name__):
                 options = options_cls(config='config')
-                self.assertEqual(options.signature_algs,
+                self.assertEqual(options.pubkey_signature_algs,
                                  [b'rsa-sha2-256',
                                   b'ecdsa-sha2-nistp256-cert-v01@openssh.com'])
+                self.assertEqual(options.hostbased_signature_algs,
+                                 [b'ssh-ed25519'])
                 self.assertEqual(options.ca_signature_algs,
                                  [b'ecdsa-sha2-nistp256'])
+
+    def test_signature_algs_precedence(self):
+        """Test precedence of signature algorithm arguments and config"""
+
+        with open('config', 'w') as f:
+            f.write('PubkeyAcceptedAlgorithms rsa-sha2-256\n'
+                    'HostbasedAcceptedAlgorithms rsa-sha2-512\n')
+
+        for options_cls in (asyncssh.SSHClientConnectionOptions,
+                            asyncssh.SSHServerConnectionOptions):
+            with self.subTest(options=options_cls.__name__):
+                options = options_cls(signature_algs=['ssh-ed25519'])
+                self.assertEqual(options.pubkey_signature_algs,
+                                 [b'ssh-ed25519'])
+                self.assertEqual(options.hostbased_signature_algs,
+                                 [b'ssh-ed25519'])
+
+                options = options_cls(config='config',
+                                      signature_algs=['ssh-ed25519'])
+                self.assertEqual(options.pubkey_signature_algs,
+                                 [b'rsa-sha2-256'])
+                self.assertEqual(options.hostbased_signature_algs,
+                                 [b'rsa-sha2-512'])
+
+                options = options_cls(
+                    config='config', signature_algs=['ssh-ed25519'],
+                    pubkey_signature_algs=['ecdsa-sha2-nistp256'],
+                    hostbased_signature_algs=['ecdsa-sha2-nistp384'])
+                self.assertEqual(options.pubkey_signature_algs,
+                                 [b'ecdsa-sha2-nistp256'])
+                self.assertEqual(options.hostbased_signature_algs,
+                                 [b'ecdsa-sha2-nistp384'])
 
     def test_invalid_ca_signature_alg(self):
         """Test invalid CA signature algorithm"""
@@ -597,9 +640,9 @@ class _TestConnection(ServerTestCase):
 
         self.assertEqual(asyncssh.connection._expand_sig_algs(
             [b'rsa-sha2-256', b'ecdsa-sha2-nistp256']),
-            [b'rsa-sha2-256', b'ecdsa-sha2-nistp256',
+            [b'rsa-sha2-256-cert-v01@openssh.com', b'rsa-sha2-256',
              b'ecdsa-sha2-nistp256-cert-v01@openssh.com',
-             b'rsa-sha2-256-cert-v01@openssh.com'])
+             b'ecdsa-sha2-nistp256'])
 
         cert_only_algs = [b'rsa-sha2-256',
                           b'ecdsa-sha2-nistp256-cert-v01@openssh.com']

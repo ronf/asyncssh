@@ -724,8 +724,9 @@ def _expand_sig_algs(sig_algs: Sequence[bytes]) -> Sequence[bytes]:
 
        If no certificate algorithms are listed, the certificate
        algorithms which use any of the listed signature algorithms
-       are also allowed. Otherwise, only the listed algorithms are
-       allowed.
+       are also allowed, each placed just before its signature
+       algorithm so the configured order is kept. Otherwise, only
+       the listed algorithms are allowed.
 
     """
 
@@ -733,9 +734,15 @@ def _expand_sig_algs(sig_algs: Sequence[bytes]) -> Sequence[bytes]:
 
     if any(alg in cert_algs for alg in sig_algs):
         return sig_algs
-    else:
-        return list(sig_algs) + [cert_alg for cert_alg in cert_algs
-                                 if get_signature_alg(cert_alg) in sig_algs]
+
+    result: List[bytes] = []
+
+    for alg in sig_algs:
+        result.extend(cert_alg for cert_alg in cert_algs
+                      if get_signature_alg(cert_alg) == alg)
+        result.append(alg)
+
+    return result
 
 
 def _get_server_sig_algs(sig_algs: Sequence[bytes]) -> Sequence[bytes]:
@@ -833,12 +840,34 @@ def _select_host_key_algs(algs: _AlgsArg, config_algs: _AlgsArg,
                         possible_algs, default_algs)
 
 
+def _select_auth_sig_algs(alg_type: str, algs: _AlgsArg,
+                          sig_algs: _AlgsArg, config_algs: _AlgsArg,
+                          possible_algs: List[bytes],
+                          default_algs: List[bytes]) -> Sequence[bytes]:
+    """Select allowed signature algorithms for an auth method
+
+       The older signature_algs argument applies to both public key
+       and host-based auth, but only when neither the auth-specific
+       argument nor the corresponding config option is set.
+
+    """
+
+    if algs == () and config_algs == ():
+        algs = sig_algs
+
+    return _select_algs(alg_type, algs, config_algs,
+                        possible_algs, default_algs)
+
+
 def _validate_algs(config: SSHConfig, kex_algs_arg: _AlgsArg,
                    enc_algs_arg: _AlgsArg, mac_algs_arg: _AlgsArg,
                    cmp_algs_arg: _AlgsArg, sig_algs_arg: _AlgsArg,
+                   pubkey_sig_algs_arg: _AlgsArg,
+                   hostbased_sig_algs_arg: _AlgsArg,
                    ca_sig_algs_arg: _AlgsArg, allow_x509: bool) -> \
         Tuple[Sequence[bytes], Sequence[bytes], Sequence[bytes],
-              Sequence[bytes], Sequence[bytes], Sequence[bytes]]:
+              Sequence[bytes], Sequence[bytes], Sequence[bytes],
+              Sequence[bytes]]:
     """Validate requested algorithms"""
 
     kex_algs = _select_algs('key exchange', kex_algs_arg,
@@ -867,10 +896,15 @@ def _validate_algs(config: SSHConfig, kex_algs_arg: _AlgsArg,
     default_sig_algs = list(_expand_sig_algs(default_sig_algs +
                                              get_default_public_key_algs()))
 
-    sig_algs = _select_algs('signature', sig_algs_arg,
-                            cast(_AlgsArg,
-                                 config.get('PubkeyAcceptedAlgorithms', ())),
-                            allowed_sig_algs, default_sig_algs)
+    pubkey_sig_algs = _select_auth_sig_algs(
+        'public key signature', pubkey_sig_algs_arg, sig_algs_arg,
+        cast(_AlgsArg, config.get('PubkeyAcceptedAlgorithms', ())),
+        allowed_sig_algs, default_sig_algs)
+
+    hostbased_sig_algs = _select_auth_sig_algs(
+        'host-based signature', hostbased_sig_algs_arg, sig_algs_arg,
+        cast(_AlgsArg, config.get('HostbasedAcceptedAlgorithms', ())),
+        allowed_sig_algs, default_sig_algs)
 
     ca_sig_algs = _select_algs('CA signature', ca_sig_algs_arg,
                                cast(_AlgsArg,
@@ -878,7 +912,8 @@ def _validate_algs(config: SSHConfig, kex_algs_arg: _AlgsArg,
                                get_ca_signature_algs(),
                                get_default_ca_signature_algs())
 
-    return kex_algs, enc_algs, mac_algs, cmp_algs, sig_algs, ca_sig_algs
+    return kex_algs, enc_algs, mac_algs, cmp_algs, pubkey_sig_algs, \
+        hostbased_sig_algs, ca_sig_algs
 
 
 class SSHAcceptor:
@@ -1081,7 +1116,10 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         self._enc_algs = options.encryption_algs
         self._mac_algs = options.mac_algs
         self._cmp_algs = options.compression_algs
-        self._sig_algs = _expand_sig_algs(options.signature_algs)
+        self._pubkey_sig_algs = \
+            _expand_sig_algs(options.pubkey_signature_algs)
+        self._hostbased_sig_algs = \
+            _expand_sig_algs(options.hostbased_signature_algs)
         self._ca_sig_algs = options.ca_signature_algs
 
         self._host_based_auth = options.host_based_auth
@@ -2242,7 +2280,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
                     return
         else:
             self._extensions_to_send[b'server-sig-algs'] = \
-                b','.join(_get_server_sig_algs(self._sig_algs))
+                b','.join(_get_server_sig_algs(self._pubkey_sig_algs))
             self._extensions_to_send[b'publickey-hostbound@openssh.com'] = b'0'
 
             self._send_encryption = next_enc_sc
@@ -3733,6 +3771,7 @@ class SSHClientConnection(SSHConnection):
         self._client_keys: List[SSHKeyPair] = \
             list(options.client_keys) if options.client_keys else []
         self._saved_rsa_key: Optional[_ClientHostKey] = None
+        self._host_based_attempts: Optional[List[_ClientHostKey]] = None
 
         if options.preferred_auth != ():
             self._preferred_auth = [method.encode('ascii') for method in
@@ -3903,20 +3942,68 @@ class SSHClientConnection(SSHConnection):
 
 
     def _choose_signature_alg(self, keypair: _ClientHostKey) -> bool:
-        """Choose signature algorithm to use for key-based authentication"""
+        """Choose signature algorithm to use for public key authentication
+
+           Like OpenSSH, the first algorithm in the allowed public key
+           algorithms which the key supports and the server lists in
+           server-sig-algs is chosen. Keys with only one signature
+           algorithm fall back to using it if it is allowed, so in
+           practice server-sig-algs only filters RSA algorithms.
+
+        """
 
         if self._server_sig_algs:
-            for alg in keypair.sig_algorithms:
-                if keypair.use_webauthn and not alg.startswith(b'webauthn-'):
-                    continue
+            sig_algs = [alg for alg in keypair.sig_algorithms
+                        if alg in self._server_sig_algs and
+                        (not keypair.use_webauthn or
+                         alg.startswith(b'webauthn-'))]
 
-                if (_get_auth_alg(keypair, alg) in self._sig_algs and
-                        alg in self._server_sig_algs):
-                    keypair.set_sig_algorithm(alg)
-                    return True
+            for auth_alg in self._pubkey_sig_algs:
+                for sig_alg in sig_algs:
+                    if _get_auth_alg(keypair, sig_alg) == auth_alg:
+                        keypair.set_sig_algorithm(sig_alg)
+                        return True
 
         return _get_auth_alg(keypair, keypair.sig_algorithms[-1]) in \
-            self._sig_algs
+            self._pubkey_sig_algs
+
+    def _get_host_based_attempts(self) -> List[_ClientHostKey]:
+        """Return the host-based auth attempts to make
+
+           Like OpenSSH, attempts are ordered by the allowed host-based
+           algorithms, trying each client host key which supports an
+           algorithm before moving on to the next one. The server-sig-algs
+           extension only lists the algorithms the server accepts for
+           public key auth, so it isn't used to filter these. If the
+           server didn't send it, only each key's last signature
+           algorithm is tried, matching what is done for public key auth.
+
+        """
+
+        attempts: List[_ClientHostKey] = []
+
+        for auth_alg in self._hostbased_sig_algs:
+            for keypair in self._client_host_keys:
+                sig_algs: Sequence[bytes]
+
+                if self._server_sig_algs:
+                    sig_algs = [alg for alg in keypair.sig_algorithms
+                                if not keypair.use_webauthn or
+                                alg.startswith(b'webauthn-')]
+                else:
+                    sig_algs = keypair.sig_algorithms[-1:]
+
+                for sig_alg in sig_algs:
+                    if _get_auth_alg(keypair, sig_alg) == auth_alg:
+                        key = copy.copy(keypair)
+
+                        if self._server_sig_algs:
+                            key.set_sig_algorithm(sig_alg)
+
+                        attempts.append(key)
+                        break
+
+        return attempts
 
     def _check_legacy_rsa_cert(self, key: _ClientHostKey) -> None:
         """Set the RSA SHA-2 certificate algorithm to send
@@ -4108,21 +4195,17 @@ class SSHClientConnection(SSHConnection):
 
         key: Optional[_ClientHostKey]
 
-        while True:
-            if self._saved_rsa_key:
-                key = self._saved_rsa_key
-                self._saved_rsa_key = None
-                break
+        if self._host_based_attempts is None:
+            self._host_based_attempts = self._get_host_based_attempts()
 
-            try:
-                key = copy.copy(self._client_host_keys.pop(0))
-            except IndexError:
-                key = None
-                break
-
-            if self._choose_signature_alg(key):
-                self._check_legacy_rsa_cert(key)
-                break
+        if self._saved_rsa_key:
+            key = self._saved_rsa_key
+            self._saved_rsa_key = None
+        elif self._host_based_attempts:
+            key = self._host_based_attempts.pop(0)
+            self._check_legacy_rsa_cert(key)
+        else:
+            key = None
 
         client_host = self._options.client_host
 
@@ -6480,7 +6563,7 @@ class SSHServerConnection(SSHConnection):
                                        signature: bytes) -> bool:
         """Validate host based authentication for the specified host and user"""
 
-        if not _auth_alg_allowed(alg, self._sig_algs):
+        if not _auth_alg_allowed(alg, self._hostbased_sig_algs):
             self.logger.debug1('Host key algorithm not allowed')
             return False
 
@@ -6514,7 +6597,7 @@ class SSHServerConnection(SSHConnection):
             self.logger.debug1('Invalid host key: %s', exc)
             return False
 
-        if not _verify_auth_sig(key, alg, self._sig_algs,
+        if not _verify_auth_sig(key, alg, self._hostbased_sig_algs,
                                 String(self._session_id) + msg, signature):
             self.logger.debug1('Invalid host-based auth signature')
             return False
@@ -6710,7 +6793,7 @@ class SSHServerConnection(SSHConnection):
 
         """
 
-        if not _auth_alg_allowed(alg, self._sig_algs):
+        if not _auth_alg_allowed(alg, self._pubkey_sig_algs):
             return False
 
         key = ((await self._validate_client_certificate(username, alg,
@@ -6721,7 +6804,7 @@ class SSHServerConnection(SSHConnection):
         if key is None:
             return False
         elif msg:
-            return _verify_auth_sig(key, alg, self._sig_algs,
+            return _verify_auth_sig(key, alg, self._pubkey_sig_algs,
                                     String(self._session_id) + msg, signature)
         else:
             return True
@@ -7839,7 +7922,8 @@ class SSHConnectionOptions(Options, Generic[_Options]):
     encryption_algs: Sequence[bytes]
     mac_algs: Sequence[bytes]
     compression_algs: Sequence[bytes]
-    signature_algs: Sequence[bytes]
+    pubkey_signature_algs: Sequence[bytes]
+    hostbased_signature_algs: Sequence[bytes]
     ca_signature_algs: Sequence[bytes]
     host_based_auth: bool
     public_key_auth: bool
@@ -7884,8 +7968,9 @@ class SSHConnectionOptions(Options, Generic[_Options]):
                 canonicalize_permitted_cnames: _CNAMEArg,
                 kex_algs: _AlgsArg, encryption_algs: _AlgsArg,
                 mac_algs: _AlgsArg, compression_algs: _AlgsArg,
-                signature_algs: _AlgsArg, ca_signature_algs: _AlgsArg,
-                host_based_auth: _AuthArg, public_key_auth: _AuthArg,
+                signature_algs: _AlgsArg, pubkey_signature_algs: _AlgsArg,
+                hostbased_signature_algs: _AlgsArg,
+                ca_signature_algs: _AlgsArg, host_based_auth: _AuthArg, public_key_auth: _AuthArg,
                 kbdint_auth: _AuthArg, password_auth: _AuthArg,
                 x509_trusted_certs: CertListArg,
                 x509_trusted_cert_paths: Sequence[FilePath],
@@ -7973,10 +8058,11 @@ class SSHConnectionOptions(Options, Generic[_Options]):
             [_split_cname_patterns(patterns) for patterns in permitted_cnames]
 
         self.kex_algs, self.encryption_algs, self.mac_algs, \
-        self.compression_algs, self.signature_algs, \
-        self.ca_signature_algs = \
+        self.compression_algs, self.pubkey_signature_algs, \
+        self.hostbased_signature_algs, self.ca_signature_algs = \
             _validate_algs(config, kex_algs, encryption_algs, mac_algs,
                            compression_algs, signature_algs,
+                           pubkey_signature_algs, hostbased_signature_algs,
                            ca_signature_algs, x509_trusted_certs is not None)
 
         self.host_based_auth = \
@@ -8343,12 +8429,24 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
            taken from :ref:`compression algorithms <CompressionAlgs>`, or
            `None` to disable compression. The client prefers to disable
            compression, but will enable it if the server requires it.
-       :param signature_algs: (optional)
-           A list of public key algorithms allowed for public key and
-           host-based authentication, taken from :ref:`signature algorithms
+       :param pubkey_signature_algs: (optional)
+           A list of public key algorithms allowed for public key
+           authentication, taken from :ref:`signature algorithms
            <SignatureAlgs>` and :ref:`certificate algorithms <PublicKeyAlgs>`.
            If no certificate algorithms are listed, certificates which use
            any of the listed signature algorithms are also allowed.
+       :param hostbased_signature_algs: (optional)
+           A list of public key algorithms allowed for host-based
+           authentication, taken from :ref:`signature algorithms
+           <SignatureAlgs>` and :ref:`certificate algorithms <PublicKeyAlgs>`.
+           If no certificate algorithms are listed, certificates which use
+           any of the listed signature algorithms are also allowed.
+       :param signature_algs: (optional)
+           Kept solely for backward compatibility with earlier releases,
+           with no corresponding config option. New code should use
+           ``pubkey_signature_algs`` and ``hostbased_signature_algs``
+           instead. When set, this is used for either of those which
+           isn't set by its own argument or config option.
        :param ca_signature_algs: (optional)
            A list of signature algorithms a certificate authority is
            allowed to use when signing OpenSSH certificates, taken from
@@ -8561,6 +8659,8 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
        :type encryption_algs: `str` or `list` of `str`
        :type mac_algs: `str` or `list` of `str`
        :type compression_algs: `str` or `list` of `str`
+       :type pubkey_signature_algs: `str` or `list` of `str`
+       :type hostbased_signature_algs: `str` or `list` of `str`
        :type signature_algs: `str` or `list` of `str`
        :type ca_signature_algs: `str` or `list` of `str`
        :type rekey_bytes: *see* :ref:`SpecifyingByteCounts`
@@ -8666,6 +8766,8 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
                 kex_algs: _AlgsArg = (), encryption_algs: _AlgsArg = (),
                 mac_algs: _AlgsArg = (), compression_algs: _AlgsArg = (),
                 signature_algs: _AlgsArg = (),
+                pubkey_signature_algs: _AlgsArg = (),
+                hostbased_signature_algs: _AlgsArg = (),
                 ca_signature_algs: _AlgsArg = (),
                 host_based_auth: _AuthArg = (),
                 public_key_auth: DefTuple[Union[bool, str]] = (),
@@ -8791,8 +8893,10 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
                         canonicalize_fallback_local, canonicalize_max_dots,
                         canonicalize_permitted_cnames, kex_algs,
                         encryption_algs, mac_algs, compression_algs,
-                        signature_algs, ca_signature_algs, host_based_auth,
-                        public_key_auth, kbdint_auth, password_auth,
+                        signature_algs, pubkey_signature_algs,
+                        hostbased_signature_algs, ca_signature_algs,
+                        host_based_auth, public_key_auth, kbdint_auth,
+                        password_auth,
                         x509_trusted_certs, x509_trusted_cert_paths,
                         x509_purposes, rekey_bytes, rekey_seconds,
                         connect_timeout, login_timeout, keepalive_interval,
@@ -9250,12 +9354,24 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
            `None` to disable compression. The server defaults to allowing
            either no compression or compression after auth, depending on
            what the client requests.
-       :param signature_algs: (optional)
-           A list of public key algorithms allowed for public key and
-           host-based authentication, taken from :ref:`signature algorithms
+       :param pubkey_signature_algs: (optional)
+           A list of public key algorithms allowed for public key
+           authentication, taken from :ref:`signature algorithms
            <SignatureAlgs>` and :ref:`certificate algorithms <PublicKeyAlgs>`.
            If no certificate algorithms are listed, certificates which use
            any of the listed signature algorithms are also allowed.
+       :param hostbased_signature_algs: (optional)
+           A list of public key algorithms allowed for host-based
+           authentication, taken from :ref:`signature algorithms
+           <SignatureAlgs>` and :ref:`certificate algorithms <PublicKeyAlgs>`.
+           If no certificate algorithms are listed, certificates which use
+           any of the listed signature algorithms are also allowed.
+       :param signature_algs: (optional)
+           Kept solely for backward compatibility with earlier releases,
+           with no corresponding config option. New code should use
+           ``pubkey_signature_algs`` and ``hostbased_signature_algs``
+           instead. When set, this is used for either of those which
+           isn't set by its own argument or config option.
        :param ca_signature_algs: (optional)
            A list of signature algorithms a certificate authority is
            allowed to use when signing OpenSSH certificates, taken from
@@ -9392,6 +9508,8 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
        :type encryption_algs: `str` or `list` of `str`
        :type mac_algs: `str` or `list` of `str`
        :type compression_algs: `str` or `list` of `str`
+       :type pubkey_signature_algs: `str` or `list` of `str`
+       :type hostbased_signature_algs: `str` or `list` of `str`
        :type signature_algs: `str` or `list` of `str`
        :type ca_signature_algs: `str` or `list` of `str`
        :type rekey_bytes: *see* :ref:`SpecifyingByteCounts`
@@ -9471,6 +9589,8 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
                 kex_algs: _AlgsArg = (), encryption_algs: _AlgsArg = (),
                 mac_algs: _AlgsArg = (), compression_algs: _AlgsArg = (),
                 signature_algs: _AlgsArg = (),
+                pubkey_signature_algs: _AlgsArg = (),
+                hostbased_signature_algs: _AlgsArg = (),
                 ca_signature_algs: _AlgsArg = (),
                 host_based_auth: _AuthArg = (),
                 public_key_auth: _AuthArg = (), kbdint_auth: _AuthArg = (),
@@ -9548,8 +9668,10 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
                         canonicalize_fallback_local, canonicalize_max_dots,
                         canonicalize_permitted_cnames, kex_algs,
                         encryption_algs, mac_algs, compression_algs,
-                        signature_algs, ca_signature_algs, host_based_auth,
-                        public_key_auth, kbdint_auth, password_auth,
+                        signature_algs, pubkey_signature_algs,
+                        hostbased_signature_algs, ca_signature_algs,
+                        host_based_auth, public_key_auth, kbdint_auth,
+                        password_auth,
                         x509_trusted_certs, x509_trusted_cert_paths,
                         x509_purposes, rekey_bytes, rekey_seconds,
                         connect_timeout, login_timeout, keepalive_interval,
