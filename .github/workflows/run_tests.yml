@@ -94,7 +94,7 @@ jobs:
           sudo apt install -y --no-install-recommends m4
           tarball=nettle-${{ env.nettle4_version }}.tar.gz
           for site in https://ftp.gnu.org/gnu https://ftpmirror.gnu.org; do
-            curl -fL --retry 3 -o "$tarball" "$site/nettle/$tarball" && break
+            curl -fL --retry 3 --retry-all-errors -o "$tarball" "$site/nettle/$tarball" && break
           done
           echo "${{ env.nettle4_sha256 }}  $tarball" | sha256sum -c
           tar xzf "$tarball"
@@ -120,7 +120,7 @@ jobs:
         if: ${{ runner.os == 'Windows' && matrix.python-version != '3.15' }}
         shell: pwsh
         run: |
-          curl -fLO https://github.com/ShiftMediaProject/nettle/releases/download/${{ env.nettle_version }}/libnettle_${{ env.nettle_version }}_msvc17.zip
+          curl -fLO --retry 3 --retry-all-errors https://github.com/ShiftMediaProject/nettle/releases/download/${{ env.nettle_version }}/libnettle_${{ env.nettle_version }}_msvc17.zip
           Expand-Archive libnettle_${{ env.nettle_version }}_msvc17.zip nettle
           cp nettle\bin\x64\nettle.dll "$env:Python_ROOT_DIR"
 
