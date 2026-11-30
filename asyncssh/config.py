@@ -167,7 +167,7 @@ class SSHConfig:
         self._line_no = 0
         self._matching = True
         self._options = self._last_options.copy()
-        self._tokens: Dict[str, str] = {}
+        self._tokens = {'%': '%'}
 
         self.loaded = False
 
@@ -541,7 +541,6 @@ class SSHConfig:
         self._path = path
         self._line_no = 0
         self._matching = True
-        self._tokens = {'%': '%'}
 
         logger.debug1('Reading config from "%s"', path)
 
@@ -607,22 +606,27 @@ class SSHConfig:
                 if args:
                     self._error(f'Extra data at end: {" ".join(args)}')
 
+    def _expand_options(self, options: Set[str]) -> None:
+        """Perform percent token and environment expansion on options
+
+           This is done once after all config files are parsed, so
+           values which have already been expanded are never expanded
+           again.
+
+        """
+
         self._set_tokens()
 
-        for option in self._percent_expand:
-            try:
-                value = self._options[option]
-            except KeyError:
-                pass
-            else:
-                shell = option in self._shell_expand
+        for option in options & self._percent_expand:
+            value = self._options[option]
+            shell = option in self._shell_expand
 
-                if isinstance(value, list):
-                    value = [self._expand_val(item, shell) for item in value]
-                elif isinstance(value, str):
-                    value = self._expand_val(value, shell)
+            if isinstance(value, list):
+                value = [self._expand_val(item, shell) for item in value]
+            elif isinstance(value, str):
+                value = self._expand_val(value, shell)
 
-                self._options[option] = value
+            self._options[option] = value
 
     def get_options(self, reload: bool) -> Dict[str, object]:
         """Return options to base a new config object on"""
@@ -643,9 +647,13 @@ class SSHConfig:
             else:
                 paths = config_paths
 
+            # Options inherited from a previous config were already expanded
+            inherited = set(config._options)
+
             for path in paths:
                 config.parse(Path(path))
 
+            config._expand_options(set(config._options) - inherited)
             config.loaded = True
 
         return config

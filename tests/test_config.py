@@ -724,6 +724,49 @@ class _TestClientConfig(_TestConfig):
 
         self.assertEqual(config.get('IdentityAgent'), '${HOME}%p%h')
 
+    def test_multiple_files_not_reexpanded(self):
+        """Test values aren't expanded again when loading multiple files"""
+
+        with open('config1', 'w') as f:
+            f.write('ProxyCommand prog %h %r\n'
+                    'IdentityFile id_%%h\n')
+
+        with open('config2', 'w') as f:
+            f.write('User newuser\n')
+
+        with open('.ssh/include', 'w') as f:
+            f.write('User newuser\n')
+
+        with open('config3', 'w') as f:
+            f.write('ProxyCommand prog %h %r\n'
+                    'IdentityFile id_%%h\n'
+                    'Include include\n')
+
+        for desc, config_paths in (('List of files', ['config1', 'config2']),
+                                   ('Include', 'config3')):
+            for host in ('x${HOME}y', 'x%ky', 'fe80::1%en0'):
+                with self.subTest(desc, host=host):
+                    config = self._load_config(config_paths, host=host)
+
+                    self.assertEqual(config.get('ProxyCommand'),
+                                     ['prog', host, 'newuser'])
+                    self.assertEqual(config.get('IdentityFile'), ['id_%h'])
+
+    def test_last_config_not_reexpanded(self):
+        """Test values from a previous config aren't expanded again"""
+
+        last_config = self._parse_config('ProxyCommand prog %h',
+                                         host='x${HOME}y')
+
+        with open('config2', 'w') as f:
+            f.write('Port 2222\n')
+
+        config = self._load_config('config2', last_config=last_config,
+                                   host='x${HOME}y')
+
+        self.assertEqual(config.get('ProxyCommand'), ['prog', 'x${HOME}y'])
+        self.assertEqual(config.get('Port'), 2222)
+
     def test_remote_command_unsafe_tokens(self):
         """Test unsafe host and user names in remote command expansion"""
 
