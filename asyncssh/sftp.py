@@ -7031,6 +7031,31 @@ class SFTPServerHandler(SFTPHandler):
         return SFTPLimits(MAX_SFTP_PACKET_LEN, MAX_SFTP_READ_LEN,
                           MAX_SFTP_WRITE_LEN, nfiles)
 
+    async def _same_file(self, src: object, dst: object) -> bool:
+        """Return whether two open files refer to the same file"""
+
+        if src is dst:
+            return True
+
+        try:
+            src_attrs = self._server.fstat(src)
+
+            if inspect.isawaitable(src_attrs):
+                src_attrs = await src_attrs
+
+            dst_attrs = self._server.fstat(dst)
+
+            if inspect.isawaitable(dst_attrs):
+                dst_attrs = await dst_attrs
+        except (OSError, SFTPError, NotImplementedError):
+            return False
+
+        return (isinstance(src_attrs, os.stat_result) and
+                isinstance(dst_attrs, os.stat_result) and
+                src_attrs.st_ino != 0 and
+                src_attrs.st_ino == dst_attrs.st_ino and
+                src_attrs.st_dev == dst_attrs.st_dev)
+
     async def _process_copy_data(self, packet: SSHPacket) -> None:
         """Process an incoming copy data request"""
 
@@ -7053,7 +7078,19 @@ class SFTPServerHandler(SFTPHandler):
         if src and dst:
             read_to_end = read_from_length == 0
 
+            if (write_to_offset > read_from_offset and
+                    (read_to_end or write_to_offset <
+                     read_from_offset + read_from_length) and
+                    await self._same_file(src, dst)):
+                raise SFTPInvalidParameter('Overlapping source and '
+                                           'destination ranges')
+
+            assert self._writer is not None
+
             while read_to_end or read_from_length:
+                if self._writer.channel.is_closing():
+                    raise SFTPConnectionLost('Connection closed')
+
                 if read_to_end:
                     size = _COPY_DATA_BLOCK_SIZE
                 else:
@@ -7070,6 +7107,9 @@ class SFTPServerHandler(SFTPHandler):
 
                 if inspect.isawaitable(result):
                     await result
+
+                # Let other sessions run between blocks
+                await asyncio.sleep(0)
 
                 if len(data) < size:
                     break
