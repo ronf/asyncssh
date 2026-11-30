@@ -6664,8 +6664,10 @@ class _TestSCP(_CheckSCP):
 
         async with self.connect() as conn:
             result = await conn.run('scp xxx')
-            self.assertEqual(result.stderr, 'scp: one of the arguments -f -t '
-                             'is required\n')
+            # argparse reworded this message in Python 3.16 (gh-157127)
+            self.assertIn(result.stderr, (
+                'scp: one of the arguments -f -t is required\n',
+                'scp: one of the following arguments is required: -f, -t\n'))
 
     @asynctest
     async def test_invalid_argument(self):
