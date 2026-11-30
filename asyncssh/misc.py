@@ -686,7 +686,7 @@ class _RecordMeta(type):
             env = {f'_default_{i}': v for i, v in enumerate(slots.values())}
 
             exec(f'def __init__(self{params}):\n' # pylint: disable=exec-used
-                 f'{body}', env)
+                 f'{body}', env) # nosec B102
 
             ns.setdefault('__init__', env['__init__'])
 

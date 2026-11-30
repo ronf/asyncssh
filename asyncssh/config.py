@@ -123,8 +123,9 @@ def _split_config_line(line: str) -> List[str]:
 def _exec(cmd: str) -> bool:
     """Execute a command and return if exit status is 0"""
 
-    return subprocess.run(cmd, check=False, shell=True, stdin=DEVNULL,
-                          stdout=DEVNULL, stderr=DEVNULL).returncode == 0
+    return subprocess.run(cmd, check=False, shell=True, # nosec B602
+                          stdin=DEVNULL, stdout=DEVNULL,
+                          stderr=DEVNULL).returncode == 0
 
 
 def _get_local_ips() -> Iterator[str]:
@@ -808,7 +809,8 @@ class SSHClientConfig(SSHConfig):
         home = os.path.expanduser('~')
 
         conn_info = ''.join((local_host, host, port, user))
-        conn_hash = sha1(conn_info.encode('utf-8')).hexdigest()
+        conn_hash = sha1(conn_info.encode('utf-8'),
+                         usedforsecurity=False).hexdigest()
 
         self._tokens.update({'C': conn_hash,
                              'h': host,
