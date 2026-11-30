@@ -860,8 +860,12 @@ def _validate_algs(config: SSHConfig, kex_algs_arg: _AlgsArg,
     allowed_sig_algs = allowed_sig_algs + get_certificate_algs() + \
         get_public_key_algs()
 
+    # Include certificate algorithms in the defaults, so that +, -, and
+    # ^ prefixes which list certificate algorithms are applied to them
+
     default_sig_algs = get_default_x509_certificate_algs() if allow_x509 else []
-    default_sig_algs = default_sig_algs + get_default_public_key_algs()
+    default_sig_algs = list(_expand_sig_algs(default_sig_algs +
+                                             get_default_public_key_algs()))
 
     sig_algs = _select_algs('signature', sig_algs_arg,
                             cast(_AlgsArg,

@@ -2338,9 +2338,12 @@ algorithms from the :ref:`list below <PublicKeyAlgs>`. If no certificate
 algorithms are included, certificates which use any of the listed
 signature algorithms are also allowed. Otherwise, only the listed
 algorithms are allowed, making it possible to accept certificates
-without accepting plain keys of the same type, or the reverse. This
-setting can be configured using the OpenSSH PubkeyAcceptedAlgorithms
-config option.
+without accepting plain keys of the same type, or the reverse. When
+the setting begins with a ``+``, ``-``, or ``^``, it is applied to a
+default list which includes the certificate algorithms for each of
+the default signature algorithms, so certificate algorithms can be
+added to or removed from it individually. This setting can be
+configured using the OpenSSH PubkeyAcceptedAlgorithms config option.
 
 .. index:: CA signature algorithms
 .. _CASignatureAlgs:

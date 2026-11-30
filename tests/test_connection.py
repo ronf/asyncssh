@@ -528,8 +528,14 @@ class _TestConnection(ServerTestCase):
     async def test_default_signature_algs(self):
         """Test default signature algorithms"""
 
-        default_algs = get_default_public_key_algs()
-        x509_default_algs = get_default_x509_certificate_algs() + default_algs
+        # pylint: disable=protected-access
+
+        expand_sig_algs = asyncssh.connection._expand_sig_algs
+
+        default_algs = list(expand_sig_algs(get_default_public_key_algs()))
+        x509_default_algs = list(expand_sig_algs(
+            get_default_x509_certificate_algs() +
+            get_default_public_key_algs()))
 
         for options_cls in (asyncssh.SSHClientConnectionOptions,
                             asyncssh.SSHServerConnectionOptions):
@@ -541,6 +547,23 @@ class _TestConnection(ServerTestCase):
 
                 options = options_cls()
                 self.assertEqual(options.signature_algs, x509_default_algs)
+
+    def test_signature_algs_cert_prefix(self):
+        """Test adding and removing certificate signature algorithms"""
+
+        cert_alg = b'rsa-sha2-256-cert-v01@openssh.com'
+
+        options = asyncssh.SSHClientConnectionOptions(
+            signature_algs='-' + cert_alg.decode('ascii'))
+        self.assertNotIn(cert_alg, options.signature_algs)
+        self.assertIn(b'rsa-sha2-256', options.signature_algs)
+        self.assertIn(b'rsa-sha2-512-cert-v01@openssh.com',
+                      options.signature_algs)
+
+        options = asyncssh.SSHClientConnectionOptions(
+            signature_algs='+ssh-rsa-cert-v01@openssh.com')
+        self.assertIn(b'ssh-rsa-cert-v01@openssh.com', options.signature_algs)
+        self.assertIn(cert_alg, options.signature_algs)
 
     def test_signature_algs_config(self):
         """Test signature algorithms set from config"""
