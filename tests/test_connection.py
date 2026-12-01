@@ -2058,6 +2058,95 @@ class _TestConnection(ServerTestCase):
                     lambda: conn._recv_encryption is not recv_encryption)
 
     @asynctest
+    async def test_rekey_packets(self):
+        """Test SSH re-keying triggered by packets sent and received"""
+
+        server_conns = []
+
+        class _RecordingServer(Server):
+            """Server which records its connections"""
+
+            def connection_made(self, conn):
+                """Record the server connection"""
+
+                super().connection_made(conn)
+                server_conns.append(conn)
+
+        async with self.listen(server_factory=_RecordingServer) as server:
+            async with self.connect(port=server.get_port()) as conn:
+                # pylint: disable=protected-access
+                with patch('asyncssh.connection._MAX_REKEY_PACKETS', 16):
+                    for sender, receiver in ((conn, server_conns[0]),
+                                             (server_conns[0], conn)):
+                        encryptions = (sender._recv_encryption,
+                                       receiver._recv_encryption)
+
+                        for _ in range(16):
+                            sender.send_debug('x')
+
+                        await _wait_for(
+                            lambda: sender._recv_encryption is not
+                                encryptions[0] and
+                            receiver._recv_encryption is not encryptions[1])
+
+    @asynctest
+    async def test_rekey_small_block_cipher(self):
+        """Test SSH re-keying limit for small block ciphers"""
+
+        async with self.connect(encryption_algs=['3des-cbc'],
+                                rekey_bytes='4G') as conn:
+            # pylint: disable=protected-access
+            self.assertEqual(conn._max_rekey_bytes_sent, 1 << 30)
+            self.assertEqual(conn._max_rekey_bytes_recv, 1 << 30)
+
+            with patch('asyncssh.connection._MAX_SMALL_BLOCK_REKEY_BYTES',
+                       4096):
+                conn._max_rekey_bytes_sent = 4096
+                recv_encryption = conn._recv_encryption
+
+                for _ in range(8):
+                    conn.send_debug(1024*'x')
+
+                await _wait_for(
+                    lambda: conn._recv_encryption is not recv_encryption)
+
+                self.assertEqual(conn._max_rekey_bytes_sent, 4096)
+
+    @asynctest
+    async def test_rekey_cipher_change(self):
+        """Test SSH re-keying limit changing with negotiated cipher"""
+
+        async def rekey(conn, enc_alg):
+            """Re-key using a new encryption algorithm"""
+
+            recv_encryption = conn._recv_encryption
+
+            conn._enc_algs = [enc_alg]
+            conn._send_kexinit()
+            conn._kexinit_sent = True
+
+            await _wait_for(
+                lambda: conn._recv_encryption is not recv_encryption and
+                conn._kex_complete)
+
+        # pylint: disable=protected-access
+        async with self.connect(encryption_algs=['aes128-ctr', '3des-cbc',
+                                                 'chacha20-poly1305@openssh.com'],
+                                rekey_bytes='4G') as conn:
+            self.assertEqual(conn._max_rekey_bytes_sent, 1 << 36)
+            self.assertEqual(conn._max_rekey_bytes_recv, 1 << 36)
+
+            await rekey(conn, b'3des-cbc')
+
+            self.assertEqual(conn._max_rekey_bytes_sent, 1 << 30)
+            self.assertEqual(conn._max_rekey_bytes_recv, 1 << 30)
+
+            await rekey(conn, b'chacha20-poly1305@openssh.com')
+
+            self.assertIsNone(conn._max_rekey_bytes_sent)
+            self.assertIsNone(conn._max_rekey_bytes_recv)
+
+    @asynctest
     async def test_rekey_crossing(self):
         """Test both sides starting a key re-exchange at the same time"""
 

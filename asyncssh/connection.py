@@ -281,6 +281,12 @@ _DEFAULT_RECV_PKTLEN = 256*1024     # 256 KiB
 _DEFAULT_REKEY_BYTES = 1 << 30      # 1 GiB
 _DEFAULT_REKEY_SECONDS = 3600       # 1 hour
 
+# Maximum packets sent or received before rekeying (RFC 4344, section 3.1)
+_MAX_REKEY_PACKETS = 1 << 31
+
+# Maximum bytes encrypted with one key for small block ciphers
+_MAX_SMALL_BLOCK_REKEY_BYTES = 1 << 30      # 1 GiB
+
 # Default login timeout
 _DEFAULT_LOGIN_TIMEOUT = 120        # 2 minutes
 
@@ -296,6 +302,24 @@ _MIN_ACCEPTED_MAX_PKTSIZE = 1024    # 1 kiB
 # Default line editor parameters
 _DEFAULT_LINE_HISTORY = 1000        # 1000 lines
 _DEFAULT_MAX_LINE_LENGTH = 1024     # 1024 characters
+
+
+def _get_max_rekey_bytes(blocksize: int) -> Optional[int]:
+    """Return the most bytes to encrypt with one key for a block size
+
+       Ciphers with a block size of 16 or more are limited to 2^32
+       blocks, per RFC 4344, section 3.2. Smaller block ciphers are
+       limited to 1 GiB, since that RFC's limit of 2^16 blocks would
+       require rekeying too often. Stream ciphers have no limit.
+
+    """
+
+    if blocksize >= 16:
+        return blocksize << 32
+    elif blocksize > 1:
+        return _MAX_SMALL_BLOCK_REKEY_BYTES
+    else:
+        return None
 
 
 async def _canonicalize_host(loop: asyncio.AbstractEventLoop,
@@ -1177,6 +1201,11 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         self._rekey_seconds = options.rekey_seconds
         self._rekey_bytes_sent = 0
         self._rekey_bytes_recv = 0
+        self._rekey_packets_sent = 0
+        self._rekey_packets_recv = 0
+        self._max_rekey_bytes_sent: Optional[int] = None
+        self._max_rekey_bytes_recv: Optional[int] = None
+        self._next_max_rekey_bytes_recv: Optional[int] = None
         self._rekey_time = 0.
 
         self._keepalive_count = 0
@@ -1958,6 +1987,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         if self._kex_complete:
             self._rekey_bytes_recv += self._pktlen
+            self._rekey_packets_recv += 1
 
         orig_payload = packet_data[1:-packet_data[0]]
 
@@ -2080,11 +2110,24 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
     def _check_rekey(self) -> None:
         """Start a key re-exchange if a byte or time limit was reached"""
 
-        if (self._auth_complete and self._kex_complete and
-                (self._rekey_bytes_sent >= self._rekey_bytes or
-                 self._rekey_bytes_recv >= self._rekey_bytes or
-                 (self._rekey_seconds and
-                  time.monotonic() >= self._rekey_time))):
+        if not (self._auth_complete and self._kex_complete):
+            return
+
+        max_bytes_sent = self._rekey_bytes
+        max_bytes_recv = self._rekey_bytes
+
+        if self._max_rekey_bytes_sent is not None:
+            max_bytes_sent = min(max_bytes_sent, self._max_rekey_bytes_sent)
+
+        if self._max_rekey_bytes_recv is not None:
+            max_bytes_recv = min(max_bytes_recv, self._max_rekey_bytes_recv)
+
+        if (self._rekey_bytes_sent >= max_bytes_sent or
+                self._rekey_bytes_recv >= max_bytes_recv or
+                self._rekey_packets_sent >= _MAX_REKEY_PACKETS or
+                self._rekey_packets_recv >= _MAX_REKEY_PACKETS or
+                (self._rekey_seconds and
+                 time.monotonic() >= self._rekey_time)):
             self._send_kexinit()
             self._kexinit_sent = True
 
@@ -2146,6 +2189,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         if self._kex_complete:
             self._rekey_bytes_sent += pktlen
+            self._rekey_packets_sent += 1
 
         if not handler:
             handler = self
@@ -2175,6 +2219,8 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         self._kex_complete = False
         self._rekey_bytes_sent = 0
         self._rekey_bytes_recv = 0
+        self._rekey_packets_sent = 0
+        self._rekey_packets_recv = 0
 
         if self._rekey_seconds:
             self._rekey_time = time.monotonic() + self._rekey_seconds
@@ -2302,11 +2348,14 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
             self._send_encryption = next_enc_cs
             self._send_enchdrlen = 1 if etm_cs else 5
             self._send_blocksize = max(8, enc_blocksize_cs)
+            self._max_rekey_bytes_sent = _get_max_rekey_bytes(enc_blocksize_cs)
             self._compressor = get_compressor(self._cmp_alg_cs)
             self._compress_after_auth = cmp_after_auth_cs
 
             self._next_recv_encryption = next_enc_sc
             self._next_recv_blocksize = max(8, enc_blocksize_sc)
+            self._next_max_rekey_bytes_recv = \
+                _get_max_rekey_bytes(enc_blocksize_sc)
             self._next_recv_macsize = mac_hashsize_sc
             self._next_decompressor = get_decompressor(self._cmp_alg_sc)
             self._next_decompress_after_auth = cmp_after_auth_sc
@@ -2333,11 +2382,14 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
             self._send_encryption = next_enc_sc
             self._send_enchdrlen = 1 if etm_sc else 5
             self._send_blocksize = max(8, enc_blocksize_sc)
+            self._max_rekey_bytes_sent = _get_max_rekey_bytes(enc_blocksize_sc)
             self._compressor = get_compressor(self._cmp_alg_sc)
             self._compress_after_auth = cmp_after_auth_sc
 
             self._next_recv_encryption = next_enc_cs
             self._next_recv_blocksize = max(8, enc_blocksize_cs)
+            self._next_max_rekey_bytes_recv = \
+                _get_max_rekey_bytes(enc_blocksize_cs)
             self._next_recv_macsize = mac_hashsize_cs
             self._next_decompressor = get_decompressor(self._cmp_alg_cs)
             self._next_decompress_after_auth = cmp_after_auth_cs
@@ -2821,6 +2873,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
             self._recv_encryption = self._next_recv_encryption
             self._recv_blocksize = self._next_recv_blocksize
             self._recv_macsize = self._next_recv_macsize
+            self._max_rekey_bytes_recv = self._next_max_rekey_bytes_recv
             self._decompressor = self._next_decompressor
             self._decompress_after_auth = self._next_decompress_after_auth
 
@@ -8487,7 +8540,10 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
        :param rekey_bytes: (optional)
            The number of bytes which can be sent or received before the
            SSH session key is renegotiated, defaulting to 1 GB. Sent and
-           received bytes are counted separately.
+           received bytes are counted separately. Regardless of this
+           setting, keys are also renegotiated after 2^31 packets, after
+           1 GB with ciphers with an 8-byte block size, and after 2^32
+           blocks with ciphers with a 16-byte block size.
        :param rekey_seconds: (optional)
            The maximum time in seconds before the SSH session key is
            renegotiated, defaulting to 1 hour.
@@ -9413,7 +9469,10 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
        :param rekey_bytes: (optional)
            The number of bytes which can be sent or received before the
            SSH session key is renegotiated, defaulting to 1 GB. Sent and
-           received bytes are counted separately.
+           received bytes are counted separately. Regardless of this
+           setting, keys are also renegotiated after 2^31 packets, after
+           1 GB with ciphers with an 8-byte block size, and after 2^32
+           blocks with ciphers with a 16-byte block size.
        :param rekey_seconds: (optional)
            The maximum time in seconds before the SSH session key is
            renegotiated, defaulting to 1 hour.
