@@ -1821,7 +1821,7 @@ class _TestPublicKey(TempDirTestCase):
         """Check SSH certificate options"""
 
         cert = self.privca.generate_user_certificate(
-            self.pubkey, 'name', force_command='command',
+            self.pubkey, 'name', principals='name', force_command='command',
             source_address=['1.2.3.4'], permit_x11_forwarding=False,
             permit_agent_forwarding=False,
             permit_port_forwarding=False, permit_pty=False,
@@ -1834,6 +1834,15 @@ class _TestPublicKey(TempDirTestCase):
         cert2 = asyncssh.read_certificate('cert')
         self.assertTrue(cert2.options.get('verify-required'))
 
+        cert = self.privca.generate_host_certificate(
+            self.pubkey, 'name', principals='*.example.com,h?st,name')
+
+        for host in ('a.b.example.com', 'host', 'name'):
+            self.validate_openssh(cert, CERT_TYPE_HOST, host)
+
+        cert = self.privca.generate_user_certificate(self.pubkey, 'name')
+        self.assertEqual(cert.principals, [])
+
         for valid_after, valid_before in ((0, 1.),
                                           (datetime.now(), '+1m'),
                                           ('20160101', '20160102'),
@@ -1845,8 +1854,8 @@ class _TestPublicKey(TempDirTestCase):
                                           ('-52w', '+52w')):
 
             cert = self.privca.generate_host_certificate(
-                self.pubkey, 'name', valid_after=valid_after,
-                valid_before=valid_before)
+                self.pubkey, 'name', principals='name',
+                valid_after=valid_after, valid_before=valid_before)
 
             cert.write_certificate('cert')
             cert2 = asyncssh.read_certificate('cert')
@@ -1976,6 +1985,30 @@ class _TestPublicKey(TempDirTestCase):
                 cert = asyncssh.import_certificate(cert)
                 self.validate_openssh(cert, cert_type, 'name2')
 
+        for name in ('name', None):
+            with self.subTest('Certificate with no principals', name=name):
+                with self.assertRaises(ValueError):
+                    cert = self.make_certificate(cert_type, self.pubkey,
+                                                 self.privca, ())
+                    cert = asyncssh.import_certificate(cert)
+                    self.validate_openssh(cert, cert_type, name)
+
+        if cert_type == CERT_TYPE_USER:
+            with self.subTest('User certificate wildcard principal'):
+                with self.assertRaises(ValueError):
+                    cert = self.make_certificate(cert_type, self.pubkey,
+                                                 self.privca, ('n*',))
+                    cert = asyncssh.import_certificate(cert)
+                    self.validate_openssh(cert, cert_type, 'name')
+        else:
+            with self.subTest('Host certificate wildcard mismatch'):
+                with self.assertRaises(ValueError):
+                    cert = self.make_certificate(
+                        cert_type, self.pubkey, self.privca,
+                        ('*.example.com',))
+                    cert = asyncssh.import_certificate(cert)
+                    self.validate_openssh(cert, cert_type, 'example.com')
+
         for fmt in ('der', 'pem', 'xxx'):
             with self.subTest('Invalid certificate export format', fmt=fmt):
                 with self.assertRaises(asyncssh.KeyExportError):
@@ -2097,13 +2130,14 @@ class _TestPublicKey(TempDirTestCase):
                 self.pubca.write_public_key('pubca', self.base_format)
 
                 self.usercert = self.privca.generate_user_certificate(
-                    self.pubkey, 'name', comment='user_comment')
+                    self.pubkey, 'name', principals='name',
+                    comment='user_comment')
                 self.usercert.write_certificate('usercert')
 
                 hostcert_sig_alg = self.privca.sig_algorithms[0].decode()
                 self.hostcert = self.privca.generate_host_certificate(
-                    self.pubkey, 'name', sig_alg=hostcert_sig_alg,
-                    comment='host_comment')
+                    self.pubkey, 'name', principals='name',
+                    sig_alg=hostcert_sig_alg, comment='host_comment')
                 self.hostcert.write_certificate('hostcert')
 
                 for f in ('priv', 'privca'):

@@ -2448,6 +2448,72 @@ class _TestSetAuthorizedKeys(ServerTestCase):
             pass
 
 
+class _CheckCertPrincipals:
+    """Common code for testing user certificate principals"""
+
+    # pylint: disable=no-member
+
+    async def _connect_cert(self, principals):
+        """Connect using a user certificate with the given principals"""
+
+        ckey = asyncssh.read_private_key('ckey')
+        key = asyncssh.generate_private_key('ecdsa-sha2-nistp256')
+        cert = ckey.generate_user_certificate(key, 'name',
+                                              principals=principals)
+
+        return await self.connect(username='ckey', client_keys=[(key, cert)],
+                                  agent_path=None)
+
+    @asynctest
+    async def test_cert_principal(self):
+        """Test user certificate with a matching principal"""
+
+        async with await self._connect_cert(['ckey']):
+            pass
+
+    @asynctest
+    async def test_cert_no_principals(self):
+        """Test user certificate with no principals being rejected"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with await self._connect_cert(()):
+                pass # pragma: no cover
+
+
+class _TestCertAuthorityPrincipals(_CheckCertPrincipals, ServerTestCase):
+    """Unit tests for cert-authority without a principals option"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server with a cert-authority entry"""
+
+        def server_factory():
+            """Return an SSH server with a cert-authority entry"""
+
+            with open('ckey.pub') as f:
+                authorized_keys = asyncssh.import_authorized_keys(
+                    'cert-authority ' + f.read())
+
+            return _PublicKeyServer(authorized_keys=authorized_keys)
+
+        return await cls.create_server(server_factory)
+
+
+class _TestValidateCAKeyPrincipals(_CheckCertPrincipals, ServerTestCase):
+    """Unit tests for user certificate principals with validate_ca_key"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which validates CA keys"""
+
+        def server_factory():
+            """Return an SSH server which validates CA keys"""
+
+            return _PublicKeyServer(client_keys=['ckey.pub'])
+
+        return await cls.create_server(server_factory)
+
+
 class _TestPreloadedAuthorizedKeys(ServerTestCase):
     """Unit tests for authentication with pre-loaded authorized keys"""
 

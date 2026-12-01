@@ -142,9 +142,9 @@ class ServerTestCase(AsyncTestCase):
         skey_ecdsa.write_private_key('skey_cross')
         skey_cross_cert.write_certificate('skey_cross-cert.pub')
 
-        exp_cert = skey.generate_host_certificate(skey, 'name',
-                                                  valid_after='-2d',
-                                                  valid_before='-1d')
+        exp_cert = skey.generate_host_certificate(
+            skey, 'name', principals=['127.0.0.1', 'localhost'],
+            valid_after='-2d', valid_before='-1d')
         skey.write_private_key('exp_skey')
         exp_cert.write_certificate('exp_skey-cert.pub')
 

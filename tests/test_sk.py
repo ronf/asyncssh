@@ -342,8 +342,8 @@ class _TestSKCertAuthTouchNotRequired(_CheckSKAuth):
     async def test_cert_auth_cert_touch_not_required(self):
         """Test authenticating with a security key cert not requiring touch"""
 
-        cert = self._privkey.generate_user_certificate(self._privkey, 'name',
-                                                       touch_required=False)
+        cert = self._privkey.generate_user_certificate(
+            self._privkey, 'name', principals='ckey', touch_required=False)
 
         async with self.connect(username='ckey',
                                 client_keys=[(self._privkey, cert)]):
@@ -353,8 +353,8 @@ class _TestSKCertAuthTouchNotRequired(_CheckSKAuth):
     async def test_cert_auth_cert_touch_required(self):
         """Test cert auth failing with a security key cert requiring touch"""
 
-        cert = self._privkey.generate_user_certificate(self._privkey, 'name',
-                                                       touch_required=True)
+        cert = self._privkey.generate_user_certificate(
+            self._privkey, 'name', principals='ckey', touch_required=True)
 
         with self.assertRaises(asyncssh.PermissionDenied):
             await self.connect(username='ckey',
@@ -373,8 +373,8 @@ class _TestSKCertAuthTouchRequired(_CheckSKAuth):
     async def test_cert_auth_touch_required(self):
         """Test cert auth failing with a security key requiring touch"""
 
-        cert = self._privkey.generate_user_certificate(self._privkey, 'name',
-                                                       touch_required=False)
+        cert = self._privkey.generate_user_certificate(
+            self._privkey, 'name', principals='ckey', touch_required=False)
 
         with self.assertRaises(asyncssh.PermissionDenied):
             await self.connect(username='ckey',
@@ -384,8 +384,8 @@ class _TestSKCertAuthTouchRequired(_CheckSKAuth):
     async def test_cert_auth_cert_touch_required(self):
         """Test cert auth failing with a security key cert requiring touch"""
 
-        cert = self._privkey.generate_user_certificate(self._privkey, 'name',
-                                                       touch_required=True)
+        cert = self._privkey.generate_user_certificate(
+            self._privkey, 'name', principals='ckey', touch_required=True)
 
         with self.assertRaises(asyncssh.PermissionDenied):
             await self.connect(username='ckey',
@@ -426,7 +426,8 @@ class _TestSKCertAuthVerifyNotRequired(_CheckSKAuth):
     async def test_cert_auth_cert_verify_not_required(self):
         """Test cert auth with a cert not requiring user verification"""
 
-        cert = self._privkey.generate_user_certificate(self._privkey, 'name')
+        cert = self._privkey.generate_user_certificate(
+            self._privkey, 'name', principals='ckey')
 
         async with self.connect(username='ckey',
                                 client_keys=[(self._privkey, cert)]):
@@ -436,8 +437,8 @@ class _TestSKCertAuthVerifyNotRequired(_CheckSKAuth):
     async def test_cert_auth_cert_user_verified(self):
         """Test cert auth with a cert requiring user verification"""
 
-        cert = self._privkey.generate_user_certificate(self._privkey, 'name',
-                                                       verify_required=True)
+        cert = self._privkey.generate_user_certificate(
+            self._privkey, 'name', principals='ckey', verify_required=True)
 
         with sk_user_verified():
             async with self.connect(username='ckey',
@@ -448,8 +449,8 @@ class _TestSKCertAuthVerifyNotRequired(_CheckSKAuth):
     async def test_cert_auth_cert_verify_required(self):
         """Test cert auth failing with a cert requiring user verification"""
 
-        cert = self._privkey.generate_user_certificate(self._privkey, 'name',
-                                                       verify_required=True)
+        cert = self._privkey.generate_user_certificate(
+            self._privkey, 'name', principals='ckey', verify_required=True)
 
         with self.assertRaises(asyncssh.PermissionDenied):
             await self.connect(username='ckey',
@@ -467,7 +468,8 @@ class _TestSKCertAuthVerifyRequired(_CheckSKAuth):
     async def test_cert_auth_user_verified(self):
         """Test cert auth with authorized_keys requiring verification"""
 
-        cert = self._privkey.generate_user_certificate(self._privkey, 'name')
+        cert = self._privkey.generate_user_certificate(
+            self._privkey, 'name', principals='ckey')
 
         with sk_user_verified():
             async with self.connect(username='ckey',
@@ -478,7 +480,8 @@ class _TestSKCertAuthVerifyRequired(_CheckSKAuth):
     async def test_cert_auth_verify_required(self):
         """Test cert auth failing without required user verification"""
 
-        cert = self._privkey.generate_user_certificate(self._privkey, 'name')
+        cert = self._privkey.generate_user_certificate(
+            self._privkey, 'name', principals='ckey')
 
         with self.assertRaises(asyncssh.PermissionDenied):
             await self.connect(username='ckey',

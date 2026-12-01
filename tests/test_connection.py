@@ -3751,6 +3751,48 @@ class _TestSHA1ServerHostCertificate(ServerTestCase):
             pass
 
 
+class _TestNoPrincipalsServerHostCertificate(ServerTestCase):
+    """Unit tests for server host certificate with no principals"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server with a host certificate with no principals"""
+
+        skey = asyncssh.read_private_key('skey')
+        cert = skey.generate_host_certificate(skey, 'name')
+
+        return await cls.create_server(server_host_keys=[(skey, cert)])
+
+    @asynctest
+    async def test_no_principals_host_cert(self):
+        """Test host certificate with no principals being rejected"""
+
+        with self.assertRaises(asyncssh.HostKeyNotVerifiable):
+            async with self.connect(known_hosts=([], ['skey.pub'], [])):
+                pass # pragma: no cover
+
+
+class _TestWildcardServerHostCertificate(ServerTestCase):
+    """Unit tests for server host certificate with wildcard principals"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server with a wildcard host certificate"""
+
+        skey = asyncssh.read_private_key('skey')
+        cert = skey.generate_host_certificate(
+            skey, 'name', principals=['nomatch', '127.0.*'])
+
+        return await cls.create_server(server_host_keys=[(skey, cert)])
+
+    @asynctest
+    async def test_wildcard_host_cert(self):
+        """Test host certificate with a wildcard principal"""
+
+        async with self.connect(known_hosts=([], ['skey.pub'], [])):
+            pass
+
+
 class _TestServerHostKeyAlgs(ServerTestCase):
     """Unit tests for server host key algorithm filtering"""
 

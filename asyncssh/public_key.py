@@ -58,6 +58,7 @@ from .misc import ip_network, parse_time, read_file, write_file
 from .misc import match_base64, wrap_base64
 from .packet import NameList, String, UInt32, UInt64
 from .packet import PacketDecodeError, SSHPacket
+from .pattern import WildcardPattern
 from .pbe import KeyEncryptionError, pkcs1_encrypt, pkcs8_encrypt
 from .pbe import pkcs1_decrypt, pkcs8_decrypt
 from .sk import SSH_SK_USER_PRESENCE_REQD, sk_get_resident
@@ -679,8 +680,8 @@ class SSHKey:
            :param serial: (optional)
                The serial number of the certificate, defaulting to 0.
            :param principals: (optional)
-               The user names this certificate is valid for. By default,
-               it can be used with any user name.
+               The user names this certificate is valid for. At least
+               one must be specified for the certificate to be accepted.
            :param valid_after: (optional)
                The earliest time the certificate is valid for, defaulting to
                no restriction on when the certificate starts being valid.
@@ -806,8 +807,9 @@ class SSHKey:
            :param serial: (optional)
                The serial number of the certificate, defaulting to 0.
            :param principals: (optional)
-               The host names this certificate is valid for. By default,
-               it can be used with any host name.
+               The host names this certificate is valid for, which may
+               contain '*' and '?' wildcards. At least one must be
+               specified for the certificate to be accepted.
            :param valid_after: (optional)
                The earliest time the certificate is valid for, defaulting to
                no restriction on when the certificate starts being valid.
@@ -1805,9 +1807,18 @@ class SSHOpenSSHCertificate(SSHCertificate):
         if now >= self._valid_before:
             raise ValueError('Certificate expired')
 
-        if principal is not None and self.principals and \
-                principal not in self.principals:
-            raise ValueError('Certificate principal mismatch')
+        if not self.principals:
+            raise ValueError('Certificate has no principals')
+
+        if principal is not None:
+            if cert_type == CERT_TYPE_HOST:
+                match = any(WildcardPattern(pattern).matches(principal)
+                            for pattern in self.principals)
+            else:
+                match = principal in self.principals
+
+            if not match:
+                raise ValueError('Certificate principal mismatch')
 
 
 class SSHOpenSSHCertificateV01(SSHOpenSSHCertificate):

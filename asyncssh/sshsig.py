@@ -448,7 +448,7 @@ def validate_sshsig(data: BytesOrFilePath, sig: BytesOrFilePath,
 
     result = allowed_signers.validate(key, principal, namespace)
 
-    if cert and cert.principals and not result:
+    if cert and not result:
         result = allowed_signers.validate(cert.signing_key, principal,
                                           namespace, ca=True)
 
