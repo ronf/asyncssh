@@ -638,9 +638,15 @@ def _validate_version(version: DefTuple[BytesOrStr]) -> bytes:
 
 def _expand_algs(alg_type: str, algs: str,
                  possible_algs: List[bytes],
-                 default_algs: List[bytes],
-                 strict_match: bool) -> Sequence[bytes]:
-    """Expand the set of allowed algorithms"""
+                 default_algs: List[bytes], strict_match: bool,
+                 imply_certs: bool) -> Sequence[bytes]:
+    """Expand the set of allowed algorithms
+
+       If imply_certs is set and a prefix is used, matched signature
+       algorithms also match their certificate algorithms, unless any
+       certificate algorithms were matched directly.
+
+    """
 
     if algs[:1] in '^+-':
         prefix = algs[:1]
@@ -661,6 +667,9 @@ def _expand_algs(alg_type: str, algs: str,
 
         matched.extend(matches)
 
+    if prefix and imply_certs:
+        matched = list(_expand_sig_algs(matched))
+
     if prefix == '^':
         return matched + default_algs
     elif prefix == '+':
@@ -674,7 +683,8 @@ def _expand_algs(alg_type: str, algs: str,
 def _select_algs(alg_type: str, algs: _AlgsArg, config_algs: _AlgsArg,
                  possible_algs: List[bytes], default_algs: List[bytes],
                  none_value: Optional[bytes] = None,
-                 allow_empty: bool = False) -> Sequence[bytes]:
+                 allow_empty: bool = False,
+                 imply_certs: bool = False) -> Sequence[bytes]:
     """Select a set of allowed algorithms"""
 
     if algs == ():
@@ -688,7 +698,8 @@ def _select_algs(alg_type: str, algs: _AlgsArg, config_algs: _AlgsArg,
     elif algs:
         if isinstance(algs, str):
             expanded_algs = _expand_algs(alg_type, algs, possible_algs,
-                                         default_algs, strict_match)
+                                         default_algs, strict_match,
+                                         imply_certs)
         else:
             expanded_algs = [alg.encode('ascii') for alg in algs]
 
@@ -856,7 +867,7 @@ def _select_auth_sig_algs(alg_type: str, algs: _AlgsArg,
         algs = sig_algs
 
     return _select_algs(alg_type, algs, config_algs,
-                        possible_algs, default_algs)
+                        possible_algs, default_algs, imply_certs=True)
 
 
 def _validate_algs(config: SSHConfig, kex_algs_arg: _AlgsArg,

@@ -586,6 +586,44 @@ class _TestConnection(ServerTestCase):
                 self.assertIn(b'ssh-rsa-cert-v01@openssh.com', algs)
                 self.assertIn(cert_alg, algs)
 
+    def test_signature_algs_plain_prefix(self):
+        """Test prefixes on plain signature algorithms affecting certs"""
+
+        ed25519_cert = b'ssh-ed25519-cert-v01@openssh.com'
+        rsa_cert = b'ssh-rsa-cert-v01@openssh.com'
+
+        for arg in ('pubkey_signature_algs', 'hostbased_signature_algs'):
+            with self.subTest(arg=arg):
+                options = asyncssh.SSHClientConnectionOptions(
+                    **{arg: '-ssh-ed25519'})
+                algs = getattr(options, arg)
+                self.assertNotIn(b'ssh-ed25519', algs)
+                self.assertNotIn(ed25519_cert, algs)
+                self.assertIn(b'rsa-sha2-256-cert-v01@openssh.com', algs)
+
+                options = asyncssh.SSHClientConnectionOptions(
+                    **{arg: '+ssh-rsa'})
+                algs = getattr(options, arg)
+                self.assertEqual(algs[-2:], [rsa_cert, b'ssh-rsa'])
+                self.assertIn(ed25519_cert, algs)
+
+                options = asyncssh.SSHClientConnectionOptions(
+                    **{arg: '^ssh-rsa'})
+                algs = getattr(options, arg)
+                self.assertEqual(algs[:2], [rsa_cert, b'ssh-rsa'])
+
+                options = asyncssh.SSHClientConnectionOptions(
+                    **{arg: '-ssh-ed25519,' + ed25519_cert.decode()})
+                algs = getattr(options, arg)
+                self.assertNotIn(b'ssh-ed25519', algs)
+                self.assertNotIn(ed25519_cert, algs)
+
+                options = asyncssh.SSHClientConnectionOptions(
+                    **{arg: '-ssh-ed25519,' + rsa_cert.decode()})
+                algs = getattr(options, arg)
+                self.assertNotIn(b'ssh-ed25519', algs)
+                self.assertIn(ed25519_cert, algs)
+
     def test_signature_algs_config(self):
         """Test signature algorithms set from config"""
 

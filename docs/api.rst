@@ -2359,8 +2359,12 @@ are allowed, making it possible to accept certificates without
 accepting plain keys of the same type, or the reverse. When a
 setting begins with a ``+``, ``-``, or ``^``, it is applied to a
 default list which includes the certificate algorithms for each of
-the default signature algorithms, so certificate algorithms can be
-added to or removed from it individually.
+the default signature algorithms. The same rule applies to the
+algorithms after the prefix: if none of them are certificate
+algorithms, each listed signature algorithm also adds, removes, or
+moves its certificate algorithms, so ``-ssh-ed25519`` disables both
+ssh-ed25519 keys and certificates. Listing certificate algorithms
+makes it possible to add or remove them individually.
 
 .. index:: CA signature algorithms
 .. _CASignatureAlgs:
