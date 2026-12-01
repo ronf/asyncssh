@@ -2085,8 +2085,9 @@ class _TestConnection(ServerTestCase):
                             sender.send_debug('x')
 
                         await _wait_for(
-                            lambda: sender._recv_encryption is not
-                                encryptions[0] and
+                            lambda sender=sender, receiver=receiver,
+                                   encryptions=encryptions:
+                            sender._recv_encryption is not encryptions[0] and
                             receiver._recv_encryption is not encryptions[1])
 
     @asynctest
@@ -2116,6 +2117,8 @@ class _TestConnection(ServerTestCase):
     async def test_rekey_cipher_change(self):
         """Test SSH re-keying limit changing with negotiated cipher"""
 
+        # pylint: disable=protected-access
+
         async def rekey(conn, enc_alg):
             """Re-key using a new encryption algorithm"""
 
@@ -2129,7 +2132,6 @@ class _TestConnection(ServerTestCase):
                 lambda: conn._recv_encryption is not recv_encryption and
                 conn._kex_complete)
 
-        # pylint: disable=protected-access
         async with self.connect(encryption_algs=['aes128-ctr', '3des-cbc',
                                                  'chacha20-poly1305@openssh.com'],
                                 rekey_bytes='4G') as conn:
