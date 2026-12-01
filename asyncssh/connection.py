@@ -28,10 +28,12 @@ import inspect
 import io
 import ipaddress
 import os
+import secrets
 import shlex
 import socket
 import sys
 import tempfile
+import threading
 import time
 
 from collections import OrderedDict
@@ -287,6 +289,14 @@ _MAX_REKEY_PACKETS = 1 << 31
 # Maximum bytes encrypted with one key for small block ciphers
 _MAX_SMALL_BLOCK_REKEY_BYTES = 1 << 30      # 1 GiB
 
+# Default limits on unauthenticated connections and auth attempts
+_DEFAULT_MAX_STARTUPS = '10:30:100'
+_DEFAULT_PER_SOURCE_NET_BLOCK_SIZE = '32:128'
+_DEFAULT_MAX_AUTH_TRIES = 6
+
+# Message sent when refusing a connection due to startup limits
+_STARTUP_REFUSED_MSG = b'Not allowed at this time\r\n'
+
 # Default login timeout
 _DEFAULT_LOGIN_TIMEOUT = 120        # 2 minutes
 
@@ -302,6 +312,201 @@ _MIN_ACCEPTED_MAX_PKTSIZE = 1024    # 1 kiB
 # Default line editor parameters
 _DEFAULT_LINE_HISTORY = 1000        # 1000 lines
 _DEFAULT_MAX_LINE_LENGTH = 1024     # 1024 characters
+
+
+def _parse_max_startups(max_startups: Union[None, int, str]) -> \
+        Optional[Tuple[int, int, int]]:
+    """Parse a limit on unauthenticated connections
+
+       The value can be a single connection count, or a string of the
+       form "start:rate:full" to randomly drop new connections with
+       rate percent probability once start connections are waiting to
+       authenticate, increasing linearly to dropping all new connections
+       once full connections are waiting. A value of `None` disables
+       the limit.
+
+    """
+
+    if max_startups is None:
+        return None
+
+    try:
+        if isinstance(max_startups, int):
+            start = full = max_startups
+            rate = 100
+        else:
+            values = [int(value) for value in max_startups.split(':')]
+
+            if len(values) == 1:
+                start = full = values[0]
+                rate = 100
+            elif len(values) == 3:
+                start, rate, full = values
+            else:
+                raise ValueError
+    except ValueError:
+        raise ValueError(f'Invalid max startups: {max_startups}') from None
+
+    if start <= 0 or start > full or not 1 <= rate <= 100:
+        raise ValueError(f'Invalid max startups: {max_startups}')
+
+    return start, rate, full
+
+
+def _parse_per_source_max_startups(
+        per_source_max_startups: Union[None, int, str]) -> Optional[int]:
+    """Parse a limit on unauthenticated connections from a single source"""
+
+    if isinstance(per_source_max_startups, str):
+        try:
+            per_source_max_startups = int(per_source_max_startups)
+        except ValueError:
+            raise ValueError('Invalid per-source max startups: '
+                             f'{per_source_max_startups}') from None
+
+    if per_source_max_startups is not None and per_source_max_startups <= 0:
+        raise ValueError('Invalid per-source max startups: '
+                         f'{per_source_max_startups}')
+
+    return per_source_max_startups
+
+
+def _parse_net_block_size(
+        net_block_size: Union[int, str, Tuple[int, int]]) -> Tuple[int, int]:
+    """Parse the IPv4 and IPv6 prefix lengths used to group sources"""
+
+    try:
+        if isinstance(net_block_size, int):
+            ipv4_bits, ipv6_bits = net_block_size, 128
+        elif isinstance(net_block_size, str):
+            values = [int(value) for value in net_block_size.split(':')]
+
+            if len(values) == 1:
+                ipv4_bits, ipv6_bits = values[0], 128
+            elif len(values) == 2:
+                ipv4_bits, ipv6_bits = values
+            else:
+                raise ValueError
+        else:
+            ipv4_bits, ipv6_bits = net_block_size
+    except (TypeError, ValueError):
+        raise ValueError('Invalid per-source net block size: '
+                         f'{net_block_size}') from None
+
+    if not (0 <= ipv4_bits <= 32 and 0 <= ipv6_bits <= 128):
+        raise ValueError('Invalid per-source net block size: '
+                         f'{net_block_size}')
+
+    return ipv4_bits, ipv6_bits
+
+
+_StartupLimits = Tuple[Optional[Tuple[int, int, int]], Optional[int],
+                       Tuple[int, int]]
+
+
+class _SSHStartupSlot:
+    """A slot held by an unauthenticated connection in a startup limiter"""
+
+    def __init__(self, limiter: '_SSHStartupLimiter', source: Optional[str]):
+        self._limiter: Optional[_SSHStartupLimiter] = limiter
+        self._source = source
+
+    def release(self) -> None:
+        """Release this slot, if it hasn't already been released"""
+
+        if self._limiter:
+            self._limiter.release(self._source)
+            self._limiter = None
+
+
+class _SSHStartupLimiter:
+    """Limit the number of unauthenticated connections being accepted
+
+       This limiter can be shared by multiple listeners, possibly on
+       different event loops, so all access to its state is done while
+       holding a lock.
+
+    """
+
+    def __init__(self, limits: _StartupLimits):
+        self.limits = limits
+        self._max_startups, self._per_source_max_startups, \
+            (self._ipv4_bits, self._ipv6_bits) = limits
+
+        self._lock = threading.Lock()
+        self._count = 0
+        self._sources: Dict[str, int] = {}
+
+    def _should_drop(self) -> bool:
+        """Return whether to drop a new connection based on max startups"""
+
+        if not self._max_startups:
+            return False
+
+        start, rate, full = self._max_startups
+
+        if self._count < start:
+            return False
+
+        if self._count >= full or rate == 100:
+            return True
+
+        rate += (100 - rate) * (self._count - start) // (full - start)
+
+        return secrets.randbelow(100) < rate
+
+    def _get_source(self, addr: str) -> Optional[str]:
+        """Return the network block a peer address belongs to"""
+
+        try:
+            ip = ipaddress.ip_address(addr.split('%')[0])
+        except ValueError:
+            return None
+
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+
+        bits = self._ipv4_bits if ip.version == 4 else self._ipv6_bits
+
+        return str(ipaddress.ip_network(f'{ip}/{bits}', strict=False))
+
+    def claim(self, addr: str) -> Optional[_SSHStartupSlot]:
+        """Claim a slot for a new connection, or return `None` to drop it"""
+
+        with self._lock:
+            if self._should_drop():
+                return None
+
+            if self._per_source_max_startups:
+                source = self._get_source(addr)
+
+                if source:
+                    count = self._sources.get(source, 0)
+
+                    if count >= self._per_source_max_startups:
+                        return None
+
+                    self._sources[source] = count + 1
+            else:
+                source = None
+
+            self._count += 1
+
+        return _SSHStartupSlot(self, source)
+
+    def release(self, source: Optional[str]) -> None:
+        """Release a slot claimed by a connection"""
+
+        with self._lock:
+            self._count -= 1
+
+            if source:
+                count = self._sources[source] - 1
+
+                if count:
+                    self._sources[source] = count
+                else:
+                    del self._sources[source]
 
 
 def _get_max_rekey_bytes(blocksize: int) -> Optional[int]:
@@ -1116,6 +1321,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         self._utf8_decode_errors = options.utf8_decode_errors
         self._owner: Optional[Union[SSHClient, SSHServer]] = None
         self._extra: Dict[str, object] = {}
+        self._startup_slot: Optional[_SSHStartupSlot] = None
 
         self._inpbuf = b''
         self._packet = b''
@@ -1361,9 +1567,23 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
             self._tunnel = None
 
         self._cancel_login_timer()
+        self._release_startup_slot()
         self._close_event.set()
 
         self._inpbuf = b''
+
+    def _claim_startup_slot(self) -> bool:
+        """Claim a slot for a new unauthenticated connection"""
+
+        # By default, connections aren't limited
+        return True
+
+    def _release_startup_slot(self) -> None:
+        """Release this connection's unauthenticated connection slot"""
+
+        if self._startup_slot:
+            self._startup_slot.release()
+            self._startup_slot = None
 
     def _cancel_login_timer(self) -> None:
         """Cancel the login timer"""
@@ -1678,6 +1898,9 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         if peername: # pragma: no branch
             self._peer_addr, self._peer_port = peername[:2]
 
+        if not self._claim_startup_slot():
+            return
+
         self._owner = self._protocol_factory()
 
         # pylint: disable=broad-exception-caught
@@ -1989,6 +2212,9 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
             self._rekey_bytes_recv += self._pktlen
             self._rekey_packets_recv += 1
 
+            if not self._auth_complete:
+                self._check_preauth_limits()
+
         orig_payload = packet_data[1:-packet_data[0]]
 
         if self._decompressor and (self._auth_complete or
@@ -2107,6 +2333,23 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         if is_async and self._inpbuf:
             self._recv_data()
 
+    def _check_preauth_limits(self) -> None:
+        """Close the connection if rekey limits are reached before auth
+
+           Re-keying isn't done before authentication completes, so
+           connections which reach the per-cipher byte limit or the
+           packet limit before that are closed instead.
+
+        """
+
+        if ((self._max_rekey_bytes_sent is not None and
+             self._rekey_bytes_sent >= self._max_rekey_bytes_sent) or
+                (self._max_rekey_bytes_recv is not None and
+                 self._rekey_bytes_recv >= self._max_rekey_bytes_recv) or
+                self._rekey_packets_sent >= _MAX_REKEY_PACKETS or
+                self._rekey_packets_recv >= _MAX_REKEY_PACKETS):
+            raise ProtocolError('Rekey limit reached before auth completed')
+
     def _check_rekey(self) -> None:
         """Start a key re-exchange if a byte or time limit was reached"""
 
@@ -2136,6 +2379,10 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         """Send an SSH packet"""
 
         self._check_rekey()
+
+        if (self._kex_complete and not self._auth_complete and
+                pkttype != MSG_DISCONNECT):
+            self._check_preauth_limits()
 
         if (((pkttype in {MSG_DEBUG, MSG_SERVICE_REQUEST, MSG_SERVICE_ACCEPT} or
               pkttype > MSG_KEX_LAST) and not self._kex_complete) or
@@ -2496,6 +2743,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         self._send_deferred_packets()
 
         self._cancel_login_timer()
+        self._release_startup_slot()
         self._set_keepalive_timer()
 
         if self._owner: # pragma: no branch
@@ -2889,7 +3137,8 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
                                   packet: SSHPacket) -> MaybeAwait[None]:
         """Process a user authentication request"""
 
-        # pylint: disable=attribute-defined-outside-init,protected-access
+        # pylint: disable=attribute-defined-outside-init,no-member
+        # pylint: disable=protected-access
 
         username_bytes = packet.get_string()
         service = packet.get_string()
@@ -2930,6 +3179,8 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
             conn = cast(SSHServerConnection, self)
             conn._key_options = {}
             conn._cert_options = None
+            conn._auth_attempts += 1
+            conn._auth_method = method
 
             return self._finish_userauth(begin_auth, method, packet)
 
@@ -6388,9 +6639,17 @@ class SSHServerConnection(SSHConnection):
                  options: 'SSHServerConnectionOptions',
                  acceptor: _AcceptHandler = None,
                  error_handler: _ErrorHandler = None,
-                 wait: Optional[str] = None):
+                 wait: Optional[str] = None,
+                 limit_startups: bool = False):
         super().__init__(loop, options, acceptor, error_handler,
                          wait, server=True)
+
+        self._startup_limiter = \
+            options.startup_limiter if limit_startups else None
+        self._max_auth_tries = options.max_auth_tries
+        self._auth_attempts = 0
+        self._auth_failures = 0
+        self._auth_method = b''
 
         self._options = options
 
@@ -6446,6 +6705,49 @@ class SSHServerConnection(SSHConnection):
             self._agent_listener = None
 
         super()._cleanup(exc)
+
+    def _claim_startup_slot(self) -> bool:
+        """Claim a slot for a new unauthenticated connection"""
+
+        if not self._startup_limiter:
+            return True
+
+        self._startup_slot = self._startup_limiter.claim(self._peer_addr)
+
+        if self._startup_slot:
+            return True
+
+        self.logger.info('Refused SSH client connection from %s: too many '
+                         'unauthenticated connections',
+                         (self._peer_addr, self._peer_port))
+
+        assert self._transport is not None
+        self._transport.write(_STARTUP_REFUSED_MSG)
+        self._transport.close()
+        self._transport = None
+
+        self._loop.call_soon(self._cleanup, ConnectionLost(
+            'Too many unauthenticated connections'))
+
+        return False
+
+    def send_userauth_failure(self, partial_success: bool) -> None:
+        """Send a user authentication failure response"""
+
+        # Like OpenSSH, an initial "none" request or a partial success
+        # isn't counted as a failure
+        if not partial_success and (self._auth_attempts > 1 or
+                                    self._auth_method != b'none'):
+            self._auth_failures += 1
+
+            if self._max_auth_tries and \
+                    self._auth_failures >= self._max_auth_tries:
+                self.logger.info('Too many auth failures for user %s',
+                                 self._username)
+
+                raise PermissionDenied('Too many authentication failures')
+
+        super().send_userauth_failure(partial_success)
 
     def _connection_made(self) -> None:
         """Handle the opening of a new connection"""
@@ -6554,6 +6856,7 @@ class SSHServerConnection(SSHConnection):
 
         self._rekey_bytes = options.rekey_bytes
         self._rekey_seconds = options.rekey_seconds
+        self._max_auth_tries = options.max_auth_tries
 
         self._keepalive_count_max = options.keepalive_count_max
         self._keepalive_interval = options.keepalive_interval
@@ -9501,6 +9804,37 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
            without getting a response before disconnecting a client.
            This defaults to 3, but only applies when keepalive_interval is
            non-zero.
+       :param max_startups: (optional)
+           The maximum number of connections accepted by :func:`listen`
+           which can be waiting to authenticate at once. Additional
+           connections are refused until one of these connections
+           authenticates or closes. This can be a single number, or a
+           string of the form "start:rate:full", which randomly refuses
+           new connections with a probability of rate percent once
+           start connections are waiting, increasing linearly until all
+           new connections are refused once full connections are waiting.
+           This defaults to "10:30:100". Setting this to `None` disables
+           the limit. Listeners started with the same options object
+           share these limits.
+
+               .. note:: Servers with a high rate of incoming connections
+                         may need to raise this limit.
+       :param per_source_max_startups: (optional)
+           The maximum number of connections accepted by :func:`listen`
+           from a single source address which can be waiting to
+           authenticate at once, in addition to ``max_startups``. This
+           defaults to `None`, which disables the limit.
+       :param per_source_net_block_size: (optional)
+           The number of bits of IPv4 and IPv6 source addresses to group
+           together when applying ``per_source_max_startups``. This can be
+           a single number for IPv4, a string of the form "ipv4:ipv6", or
+           a tuple of the two values, defaulting to "32:128", which treats
+           each address separately.
+       :param max_auth_tries: (optional)
+           The maximum number of failed authentication attempts allowed
+           on a connection before it is closed, defaulting to 6. An
+           initial "none" authentication request isn't counted. Setting
+           this to `None` disables the limit.
        :param tcp_keepalive: (optional)
            Whether or not to enable keepalive probes at the TCP level to
            detect broken connections, defaulting to `True`.
@@ -9612,6 +9946,11 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
        :type login_timeout: *see* :ref:`SpecifyingTimeIntervals`
        :type keepalive_interval: *see* :ref:`SpecifyingTimeIntervals`
        :type keepalive_count_max: `int`
+       :type max_startups: `int`, `str`, or `None`
+       :type per_source_max_startups: `int` or `None`
+       :type per_source_net_block_size: `int`, `str`, or `tuple` of
+                                        two `int` values
+       :type max_auth_tries: `int` or `None`
        :type tcp_keepalive: `bool`
        :type utf8_decode_errors: `str`
        :type canonicalize_hostname: `bool` or ``'always'``
@@ -9657,6 +9996,15 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
     allow_scp: bool
     window: int
     max_pktsize: int
+    startup_limiter: Optional[_SSHStartupLimiter]
+    max_auth_tries: Optional[int]
+
+    def __init__(self, options: Optional[_Options] = None, **kwargs: object):
+        # Share the startup limiter of the options this is based on, so
+        # listeners started with the same options share their limits
+        self.startup_limiter = getattr(options, 'startup_limiter', None)
+
+        super().__init__(options, **kwargs)
 
     # pylint: disable=arguments-renamed
     def prepare(self, # type: ignore
@@ -9698,6 +10046,11 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
                 login_timeout: DefTuple[Union[float, str]] = (),
                 keepalive_interval: DefTuple[Union[float, str]] = (),
                 keepalive_count_max: DefTuple[int] = (),
+                max_startups: DefTuple[Union[None, int, str]] = (),
+                per_source_max_startups: DefTuple[Optional[int]] = (),
+                per_source_net_block_size:
+                    DefTuple[Union[int, str, Tuple[int, int]]] = (),
+                max_auth_tries: DefTuple[Optional[int]] = (),
                 server_host_keys: KeyPairListArg = (),
                 server_host_certs: CertListArg = (),
                 server_host_key_algs: _AlgsArg = (),
@@ -9898,6 +10251,48 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
         self.allow_scp = allow_scp
         self.window = window
         self.max_pktsize = max_pktsize
+
+        # Startup limits are only read when a listener is created, and
+        # aren't changed when the config is reloaded for a connection
+        if not reload:
+            if max_startups == ():
+                max_startups = cast(Optional[str], config.get(
+                    'MaxStartups', _DEFAULT_MAX_STARTUPS))
+
+            if per_source_max_startups == ():
+                per_source_max_startups = cast(Optional[int], config.get(
+                    'PerSourceMaxStartups', None))
+
+            if per_source_net_block_size == ():
+                per_source_net_block_size = cast(str, config.get(
+                    'PerSourceNetBlockSize',
+                    _DEFAULT_PER_SOURCE_NET_BLOCK_SIZE))
+
+            limits = (
+                _parse_max_startups(
+                    cast(Union[None, int, str], max_startups)),
+                _parse_per_source_max_startups(
+                    cast(Optional[int], per_source_max_startups)),
+                _parse_net_block_size(
+                    cast(Union[int, str, Tuple[int, int]],
+                         per_source_net_block_size)))
+
+            if not limits[0] and not limits[1]:
+                self.startup_limiter = None
+            elif not self.startup_limiter or \
+                    self.startup_limiter.limits != limits:
+                self.startup_limiter = _SSHStartupLimiter(limits)
+
+        if max_auth_tries == ():
+            max_auth_tries = cast(int, config.get('MaxAuthTries',
+                                                  _DEFAULT_MAX_AUTH_TRIES))
+
+        max_auth_tries: Optional[int]
+
+        if max_auth_tries is not None and max_auth_tries <= 0:
+            raise ValueError(f'Invalid max auth tries: {max_auth_tries}')
+
+        self.max_auth_tries = max_auth_tries
 
 
 @async_context_manager
@@ -10331,7 +10726,8 @@ async def listen(host = '', port: DefTuple[int] = (), *,
     def conn_factory() -> SSHServerConnection:
         """Return an SSH server connection factory"""
 
-        return SSHServerConnection(loop, new_options, acceptor, error_handler)
+        return SSHServerConnection(loop, new_options, acceptor, error_handler,
+                                   limit_startups=True)
 
     loop = asyncio.get_event_loop()
 

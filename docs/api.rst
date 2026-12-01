@@ -1763,8 +1763,12 @@ The following OpenSSH server config options are currently supported:
   | KexAlgorithms
   | LoginGraceTime
   | MACs
+  | MaxAuthTries
+  | MaxStartups
   | PasswordAuthentication
   | PermitTTY
+  | PerSourceMaxStartups
+  | PerSourceNetBlockSize
   | Port
   | ProxyCommand
   | PubkeyAcceptedAlgorithms

@@ -41,6 +41,9 @@ from asyncssh.constants import MSG_GLOBAL_REQUEST
 from asyncssh.constants import MSG_CHANNEL_OPEN, MSG_CHANNEL_OPEN_CONFIRMATION
 from asyncssh.constants import MSG_CHANNEL_OPEN_FAILURE, MSG_CHANNEL_DATA
 from asyncssh.compression import get_compression_algs
+from asyncssh.connection import _SSHStartupLimiter, _parse_max_startups
+from asyncssh.connection import _parse_net_block_size
+from asyncssh.connection import _parse_per_source_max_startups
 from asyncssh.crypto.cipher import GCMCipher
 from asyncssh.encryption import get_encryption_algs
 from asyncssh.kex import get_kex_algs
@@ -262,6 +265,15 @@ async def _wait_for(condition):
             await asyncio.sleep(0.01)
 
     await asyncio.wait_for(_poll(), 5)
+
+
+async def _open_raw(port):
+    """Open a TCP connection and return the first line received"""
+
+    reader, writer = await asyncio.open_connection('127.0.0.1', port)
+    line = await reader.readline()
+
+    return reader, writer, line
 
 
 class _FailingGCMCipher(GCMCipher):
@@ -2147,6 +2159,235 @@ class _TestConnection(ServerTestCase):
 
             self.assertIsNone(conn._max_rekey_bytes_sent)
             self.assertIsNone(conn._max_rekey_bytes_recv)
+
+    @asynctest
+    async def test_preauth_packet_limit(self):
+        """Test reaching the packet limit before auth completes"""
+
+        with patch('asyncssh.connection._MAX_REKEY_PACKETS', 2):
+            with self.assertRaises(asyncssh.ProtocolError):
+                await self.connect()
+
+    @asynctest
+    async def test_preauth_byte_limit(self):
+        """Test reaching the cipher byte limit before auth completes"""
+
+        with patch('asyncssh.connection._MAX_SMALL_BLOCK_REKEY_BYTES', 64):
+            with self.assertRaises(asyncssh.ProtocolError):
+                await self.connect(encryption_algs=['3des-cbc'])
+
+    @asynctest
+    async def test_max_startups(self):
+        """Test refusing connections over the max startups limit"""
+
+        async with self.listen(max_startups=1) as server:
+            port = server.get_port()
+
+            _, writer1, line = await _open_raw(port)
+            self.assertTrue(line.startswith(b'SSH-'))
+
+            reader2, writer2, line = await _open_raw(port)
+            self.assertEqual(line, b'Not allowed at this time\r\n')
+            self.assertEqual(await reader2.read(), b'')
+            writer2.close()
+
+            writer1.close()
+            await asyncio.sleep(0.1)
+
+            _, writer3, line = await _open_raw(port)
+            self.assertTrue(line.startswith(b'SSH-'))
+            writer3.close()
+
+    @asynctest
+    async def test_max_startups_after_auth(self):
+        """Test max startups slots being released after auth"""
+
+        async with self.listen(max_startups=1) as server:
+            port = server.get_port()
+
+            async with self.connect(port=port):
+                async with self.connect(port=port):
+                    pass
+
+    @asynctest
+    async def test_per_source_max_startups(self):
+        """Test refusing connections over the per-source limit"""
+
+        async with self.listen(max_startups=None,
+                               per_source_max_startups=1,
+                               per_source_net_block_size=32) as server:
+            port = server.get_port()
+
+            _, writer1, line = await _open_raw(port)
+            self.assertTrue(line.startswith(b'SSH-'))
+
+            _, writer2, line = await _open_raw(port)
+            self.assertEqual(line, b'Not allowed at this time\r\n')
+
+            writer2.close()
+            writer1.close()
+
+    @asynctest
+    async def test_max_startups_shared(self):
+        """Test listeners sharing max startups through their options"""
+
+        options = asyncssh.SSHServerConnectionOptions(
+            server_host_keys=['skey'], gss_host=None, max_startups=1)
+
+        async with self.listen(options=options) as server1:
+            async with self.listen(options=options) as server2:
+                _, writer1, line = await _open_raw(server1.get_port())
+                self.assertTrue(line.startswith(b'SSH-'))
+
+                _, writer2, line = await _open_raw(server2.get_port())
+                self.assertEqual(line, b'Not allowed at this time\r\n')
+
+                writer2.close()
+                writer1.close()
+
+    @asynctest
+    async def test_max_startups_unlimited(self):
+        """Test disabling unauthenticated connection limits"""
+
+        async with self.listen(max_startups=None) as server:
+            port = server.get_port()
+
+            writers = []
+
+            for _ in range(3):
+                _, writer, line = await _open_raw(port)
+                self.assertTrue(line.startswith(b'SSH-'))
+                writers.append(writer)
+
+            for writer in writers:
+                writer.close()
+
+    def test_startup_limiter_options(self):
+        """Test which options share a startup limiter"""
+
+        options = asyncssh.SSHServerConnectionOptions(
+            server_host_keys=['skey'], gss_host=None, max_startups=5)
+        limiter = options.startup_limiter
+
+        self.assertIs(asyncssh.SSHServerConnectionOptions(
+            options).startup_limiter, limiter)
+
+        self.assertIs(asyncssh.SSHServerConnectionOptions(
+            options, reload=True, max_startups=3).startup_limiter, limiter)
+
+        self.assertIsNot(asyncssh.SSHServerConnectionOptions(
+            options, max_startups=6).startup_limiter, limiter)
+
+        options.update(max_startups=7)
+        self.assertIsNot(options.startup_limiter, limiter)
+
+        options.update(max_startups=None)
+        self.assertIsNone(options.startup_limiter)
+
+    def test_startup_limiter(self):
+        """Test random early drop of unauthenticated connections"""
+
+        limiter = _SSHStartupLimiter(((2, 50, 4), None, (32, 128)))
+
+        slots = [limiter.claim('') for _ in range(2)]
+        self.assertTrue(all(slots))
+
+        with patch('secrets.randbelow', return_value=50):
+            slots.append(limiter.claim(''))
+            self.assertIsNotNone(slots[-1])
+
+        with patch('secrets.randbelow', return_value=74):
+            self.assertIsNone(limiter.claim(''))
+
+        with patch('secrets.randbelow', return_value=75):
+            slots.append(limiter.claim(''))
+            self.assertIsNotNone(slots[-1])
+
+        self.assertIsNone(limiter.claim(''))
+
+        for slot in slots:
+            slot.release()
+            slot.release()
+
+        self.assertIsNotNone(limiter.claim(''))
+
+        limiter = _SSHStartupLimiter(((1, 100, 2), None, (32, 128)))
+        self.assertIsNotNone(limiter.claim(''))
+        self.assertIsNone(limiter.claim(''))
+
+    def test_per_source_startup_limiter(self):
+        """Test limiting unauthenticated connections per source"""
+
+        limiter = _SSHStartupLimiter((None, 1, (24, 64)))
+
+        slot = limiter.claim('10.0.0.1')
+        self.assertIsNotNone(slot)
+        self.assertIsNone(limiter.claim('10.0.0.2'))
+        self.assertIsNone(limiter.claim('::ffff:10.0.0.3'))
+        self.assertIsNotNone(limiter.claim('10.0.1.1'))
+        self.assertIsNotNone(limiter.claim('fe80::1%lo0'))
+        self.assertIsNone(limiter.claim('fe80::2'))
+        self.assertIsNotNone(limiter.claim(''))
+        self.assertIsNotNone(limiter.claim(''))
+
+        slot.release()
+        self.assertIsNotNone(limiter.claim('10.0.0.2'))
+
+        limiter = _SSHStartupLimiter((None, 2, (32, 128)))
+
+        slots = [limiter.claim('10.0.0.1') for _ in range(2)]
+        self.assertIsNone(limiter.claim('10.0.0.1'))
+
+        slots[0].release()
+        self.assertIsNotNone(limiter.claim('10.0.0.1'))
+
+    def test_startup_limit_parsing(self):
+        """Test parsing unauthenticated connection limits"""
+
+        for value, result in ((None, None), (5, (5, 100, 5)),
+                              ('5', (5, 100, 5)),
+                              ('10:30:100', (10, 30, 100))):
+            with self.subTest(max_startups=value):
+                self.assertEqual(_parse_max_startups(value), result)
+
+        for value in (0, '0', 'x', '1:2', '5:30:4', '1:0:5', '1:101:5'):
+            with self.subTest(max_startups=value):
+                with self.assertRaises(ValueError):
+                    _parse_max_startups(value)
+
+        for value, result in ((None, None), (3, 3), ('3', 3)):
+            with self.subTest(per_source_max_startups=value):
+                self.assertEqual(
+                    _parse_per_source_max_startups(value), result)
+
+        for value in (0, 'x'):
+            with self.subTest(per_source_max_startups=value):
+                with self.assertRaises(ValueError):
+                    _parse_per_source_max_startups(value)
+
+        for value, result in ((24, (24, 128)), ('24', (24, 128)),
+                              ('24:64', (24, 64)), ((16, 48), (16, 48))):
+            with self.subTest(net_block_size=value):
+                self.assertEqual(_parse_net_block_size(value), result)
+
+        for value in ('x', '1:2:3', 33, '24:129', (1,)):
+            with self.subTest(net_block_size=value):
+                with self.assertRaises(ValueError):
+                    _parse_net_block_size(value)
+
+    @asynctest
+    async def test_startup_limits_in_config(self):
+        """Test setting unauthenticated connection limits in config"""
+
+        with open('sshd_config', 'w') as f:
+            f.write('MaxStartups 1\nPerSourceMaxStartups 1\n'
+                    'PerSourceNetBlockSize 24:64\n')
+
+        options = asyncssh.SSHServerConnectionOptions(
+            server_host_keys=['skey'], gss_host=None, config='sshd_config')
+
+        self.assertEqual(options.startup_limiter.limits,
+                         ((1, 100, 1), 1, (24, 64)))
 
     @asynctest
     async def test_rekey_crossing(self):

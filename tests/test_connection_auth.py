@@ -2729,6 +2729,81 @@ class _TestX509Disabled(ServerTestCase):
             await self.connect(username='ckey', client_keys='skey_x509_self')
 
 
+class _BadPasswordClient(asyncssh.SSHClient):
+    """Test client which keeps sending a bad password"""
+
+    def __init__(self):
+        self.attempts = 0
+
+    def password_auth_requested(self):
+        """Return a bad password, stopping after 10 attempts"""
+
+        self.attempts += 1
+        return 'bad' if self.attempts <= 10 else None
+
+
+class _TestMaxAuthTries(ServerTestCase):
+    """Unit tests for limiting failed authentication attempts"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which allows one failed auth attempt"""
+
+        return await cls.create_server(_PasswordServer, max_auth_tries=1)
+
+    @asynctest
+    async def test_max_auth_tries(self):
+        """Test closing a connection after too many failed auth attempts"""
+
+        with self.assertRaises(asyncssh.PermissionDenied) as exc:
+            await self.create_connection(_BadPasswordClient, username='pw',
+                                         client_keys=None, kbdint_auth=False)
+
+        self.assertEqual(exc.exception.reason,
+                         'Too many authentication failures')
+
+    @asynctest
+    async def test_initial_none_not_counted(self):
+        """Test that the initial none auth request isn't counted"""
+
+        async with self.connect(username='pw', password='pw',
+                                client_keys=None, kbdint_auth=False):
+            pass
+
+    @asynctest
+    async def test_max_auth_tries_disabled(self):
+        """Test disabling the limit on failed auth attempts"""
+
+        async with self.listen(server_factory=_PasswordServer,
+                               max_auth_tries=None) as server:
+            with self.assertRaises(asyncssh.PermissionDenied) as exc:
+                await self.create_connection(
+                    _BadPasswordClient, port=server.get_port(),
+                    username='pw', client_keys=None, kbdint_auth=False)
+
+            self.assertNotEqual(exc.exception.reason,
+                                'Too many authentication failures')
+
+    @asynctest
+    async def test_max_auth_tries_in_config(self):
+        """Test setting the limit on failed auth attempts in config"""
+
+        with open('sshd_config', 'w') as f:
+            f.write('MaxAuthTries 3\n')
+
+        options = asyncssh.SSHServerConnectionOptions(
+            server_host_keys=['skey'], gss_host=None, config='sshd_config')
+
+        self.assertEqual(options.max_auth_tries, 3)
+
+    def test_invalid_max_auth_tries(self):
+        """Test an invalid limit on failed auth attempts"""
+
+        with self.assertRaises(ValueError):
+            asyncssh.SSHServerConnectionOptions(
+                server_host_keys=['skey'], gss_host=None, max_auth_tries=0)
+
+
 class _TestPasswordAuth(ServerTestCase):
     """Unit tests for password authentication"""
 
