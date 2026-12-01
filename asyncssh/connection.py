@@ -1176,6 +1176,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         self._rekey_bytes = options.rekey_bytes
         self._rekey_seconds = options.rekey_seconds
         self._rekey_bytes_sent = 0
+        self._rekey_bytes_recv = 0
         self._rekey_time = 0.
 
         self._keepalive_count = 0
@@ -1955,6 +1956,9 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         self._inpbuf = self._inpbuf[rem:]
         self._packet = b''
 
+        if self._kex_complete:
+            self._rekey_bytes_recv += self._pktlen
+
         orig_payload = packet_data[1:-packet_data[0]]
 
         if self._decompressor and (self._auth_complete or
@@ -2066,21 +2070,29 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
             else:
                 self._recv_seq = (seq + 1) & 0xffffffff
 
+            self._check_rekey()
+
         self._recv_handler = self._recv_pkthdr
 
         if is_async and self._inpbuf:
             self._recv_data()
 
-    def send_packet(self, pkttype: int, *args: bytes,
-                    handler: Optional[SSHPacketLogger] = None) -> None:
-        """Send an SSH packet"""
+    def _check_rekey(self) -> None:
+        """Start a key re-exchange if a byte or time limit was reached"""
 
         if (self._auth_complete and self._kex_complete and
                 (self._rekey_bytes_sent >= self._rekey_bytes or
+                 self._rekey_bytes_recv >= self._rekey_bytes or
                  (self._rekey_seconds and
                   time.monotonic() >= self._rekey_time))):
             self._send_kexinit()
             self._kexinit_sent = True
+
+    def send_packet(self, pkttype: int, *args: bytes,
+                    handler: Optional[SSHPacketLogger] = None) -> None:
+        """Send an SSH packet"""
+
+        self._check_rekey()
 
         if (((pkttype in {MSG_DEBUG, MSG_SERVICE_REQUEST, MSG_SERVICE_ACCEPT} or
               pkttype > MSG_KEX_LAST) and not self._kex_complete) or
@@ -2162,6 +2174,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         self._kex_complete = False
         self._rekey_bytes_sent = 0
+        self._rekey_bytes_recv = 0
 
         if self._rekey_seconds:
             self._rekey_time = time.monotonic() + self._rekey_seconds
@@ -8472,8 +8485,9 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
            allowed to use when signing OpenSSH certificates, taken from
            :ref:`CA signature algorithms <CASignatureAlgs>`.
        :param rekey_bytes: (optional)
-           The number of bytes which can be sent before the SSH session
-           key is renegotiated, defaulting to 1 GB.
+           The number of bytes which can be sent or received before the
+           SSH session key is renegotiated, defaulting to 1 GB. Sent and
+           received bytes are counted separately.
        :param rekey_seconds: (optional)
            The maximum time in seconds before the SSH session key is
            renegotiated, defaulting to 1 hour.
@@ -9397,8 +9411,9 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
            allowed to use when signing OpenSSH certificates, taken from
            :ref:`CA signature algorithms <CASignatureAlgs>`.
        :param rekey_bytes: (optional)
-           The number of bytes which can be sent before the SSH session
-           key is renegotiated, defaulting to 1 GB.
+           The number of bytes which can be sent or received before the
+           SSH session key is renegotiated, defaulting to 1 GB. Sent and
+           received bytes are counted separately.
        :param rekey_seconds: (optional)
            The maximum time in seconds before the SSH session key is
            renegotiated, defaulting to 1 hour.

@@ -254,6 +254,16 @@ async def _slow_connect(*_args, **_kwargs):
     await asyncio.sleep(5)
 
 
+async def _wait_for(condition):
+    """Wait for a condition to become true"""
+
+    async def _poll():
+        while not condition():
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(_poll(), 5)
+
+
 class _FailingGCMCipher(GCMCipher):
     """Test error in GCM tag verification"""
 
@@ -2019,6 +2029,67 @@ class _TestConnection(ServerTestCase):
             await asyncio.sleep(0.1)
             conn.send_debug('test')
             await asyncio.sleep(0.1)
+
+    @asynctest
+    async def test_rekey_bytes_received(self):
+        """Test SSH re-keying triggered by bytes received"""
+
+        server_conns = []
+
+        class _RecordingServer(Server):
+            """Server which records its connections"""
+
+            def connection_made(self, conn):
+                """Record the server connection"""
+
+                super().connection_made(conn)
+                server_conns.append(conn)
+
+        async with self.listen(server_factory=_RecordingServer) as server:
+            async with self.connect(port=server.get_port(),
+                                    rekey_bytes=65536) as conn:
+                # pylint: disable=protected-access
+                recv_encryption = conn._recv_encryption
+
+                for _ in range(32):
+                    server_conns[0].send_debug(4096*'x')
+
+                await _wait_for(
+                    lambda: conn._recv_encryption is not recv_encryption)
+
+    @asynctest
+    async def test_rekey_crossing(self):
+        """Test both sides starting a key re-exchange at the same time"""
+
+        server_conns = []
+
+        class _RecordingServer(Server):
+            """Server which records its connections"""
+
+            def connection_made(self, conn):
+                """Record the server connection"""
+
+                super().connection_made(conn)
+                server_conns.append(conn)
+
+        async with self.listen(server_factory=_RecordingServer) as server:
+            async with self.connect(port=server.get_port()) as conn:
+                # pylint: disable=protected-access
+                conns = (conn, server_conns[0])
+                recv_encryptions = [c._recv_encryption for c in conns]
+
+                # Both KEXINITs are sent before either side gets a
+                # chance to receive the other's
+                for c in conns:
+                    c._send_kexinit()
+                    c._kexinit_sent = True
+
+                await _wait_for(
+                    lambda: all(c._recv_encryption is not enc and
+                                c._kex_complete for c, enc in
+                                zip(conns, recv_encryptions)))
+
+                self.assertFalse(any(c.is_closed() for c in conns))
 
     @asynctest
     async def test_invalid_rekey_bytes(self):
