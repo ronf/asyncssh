@@ -259,6 +259,13 @@ SSHAcceptHandler = Callable[[str, int], MaybeAwait[bool]]
 _USERAUTH_SERVICE = b'ssh-userauth'
 _CONNECTION_SERVICE = b'ssh-connection'
 
+# Transport messages a peer may not send before the initial key exchange
+# completes or between its KEXINIT and NEWKEYS in a re-exchange, in
+# addition to all messages above the key exchange range (RFC 4253,
+# section 7.1, and RFC 8308, section 2.4)
+_NOT_ALLOWED_DURING_KEX = {MSG_SERVICE_REQUEST, MSG_SERVICE_ACCEPT,
+                           MSG_EXT_INFO}
+
 # Max banner and version line length and count
 _MAX_BANNER_LINES = 1024
 _MAX_BANNER_LINE_LEN = 8192
@@ -1151,6 +1158,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         self._kex: Optional[Kex] = None
         self._kexinit_sent = False
+        self._kexinit_received = False
         self._kex_complete = False
         self._ignore_first_kex = False
         self._preferred_kex_alg: List[bytes] = []
@@ -1975,6 +1983,13 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
             else:
                 skip_reason = 'kex not in progress'
                 exc_reason = 'Key exchange not in progress'
+        elif (self._kexinit_received or not self._recv_encryption) and \
+                (pkttype in _NOT_ALLOWED_DURING_KEX or
+                 pkttype > MSG_KEX_LAST or
+                 (pkttype == MSG_KEXINIT and self._kexinit_received)):
+            skip_reason = 'invalid request during kex'
+            exc_reason = f'Unexpected packet type {pkttype} received ' \
+                         'during key exchange'
         elif self._strict_kex and not self._recv_encryption and \
                 MSG_IGNORE <= pkttype <= MSG_DEBUG:
             skip_reason = 'strict kex violation'
@@ -1986,9 +2001,6 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
             else:
                 skip_reason = 'auth not in progress'
                 exc_reason = 'Authentication not in progress'
-        elif pkttype > MSG_KEX_LAST and not self._recv_encryption:
-            skip_reason = 'invalid request before kex complete'
-            exc_reason = 'Invalid request before key exchange was complete'
         elif pkttype > MSG_USERAUTH_LAST and not self._auth_complete:
             skip_reason = 'invalid request before auth complete'
             exc_reason = 'Invalid request before authentication was complete'
@@ -2586,9 +2598,6 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         if self.is_client():
             raise ProtocolError('Unexpected service request received')
 
-        if not self._recv_encryption:
-            raise ProtocolError('Service request received before kex complete')
-
         if service != self._next_service:
             raise ServiceNotAvailable('Unexpected service in service request')
 
@@ -2612,9 +2621,6 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         if self.is_server():
             raise ProtocolError('Unexpected service accept received')
-
-        if not self._recv_encryption:
-            raise ProtocolError('Service accept received before kex complete')
 
         if service != self._next_service:
             raise ServiceNotAvailable('Unexpected service in service accept')
@@ -2669,8 +2675,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
                                packet: SSHPacket) -> None:
         """Process a key exchange request"""
 
-        if self._kex:
-            raise ProtocolError('Key exchange already in progress')
+        self._kexinit_received = True
 
         _ = packet.get_bytes(16)                        # cookie
         peer_kex_algs = packet.get_namelist()
@@ -2807,6 +2812,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
             self._decompress_after_auth = self._next_decompress_after_auth
 
             self._next_recv_encryption = None
+            self._kexinit_received = False
             self._can_recv_ext_info = True
         else:
             raise ProtocolError('New keys not negotiated')

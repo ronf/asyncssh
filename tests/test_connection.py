@@ -2079,6 +2079,45 @@ class _TestConnection(ServerTestCase):
             await conn.wait_closed()
 
     @asynctest
+    async def test_request_during_rekey(self):
+        """Test receiving a non-kex request during a key re-exchange"""
+
+        def send_newkeys(self, k, h):
+            """Send a global request before new keys during a rekey"""
+
+            if self._session_id:
+                self._kex_complete = True
+                self.send_packet(MSG_GLOBAL_REQUEST, String('xxx'),
+                                 Boolean(False))
+                self._kex_complete = False
+
+            asyncssh.connection.SSHConnection.send_newkeys(self, k, h)
+
+        with patch('asyncssh.connection.SSHClientConnection.send_newkeys',
+                   send_newkeys):
+            conn = await self.connect(rekey_bytes=1)
+            conn.send_debug('test')
+            await conn.wait_closed()
+
+    @asynctest
+    async def test_kexinit_during_rekey(self):
+        """Test receiving a kexinit before new keys during a re-exchange"""
+
+        def send_newkeys(self, k, h):
+            """Send a kexinit before new keys during a rekey"""
+
+            if self._session_id:
+                self.send_packet(MSG_KEXINIT, self._client_kexinit[1:])
+
+            asyncssh.connection.SSHConnection.send_newkeys(self, k, h)
+
+        with patch('asyncssh.connection.SSHClientConnection.send_newkeys',
+                   send_newkeys):
+            conn = await self.connect(rekey_bytes=1)
+            conn.send_debug('test')
+            await conn.wait_closed()
+
+    @asynctest
     async def test_no_matching_kex_algs(self):
         """Test no matching key exchange algorithms"""
 
