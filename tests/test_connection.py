@@ -3793,6 +3793,118 @@ class _TestWildcardServerHostCertificate(ServerTestCase):
             pass
 
 
+async def _wait_for_eof(process):
+    """Keep a session open until the client sends EOF"""
+
+    await process.stdin.read()
+    process.exit(0)
+
+
+class _TestMaxSessions(ServerTestCase):
+    """Unit tests for limiting open sessions on a connection"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which allows two open sessions"""
+
+        return await cls.create_server(process_factory=_wait_for_eof,
+                                       max_sessions=2)
+
+    @staticmethod
+    async def _close_process(process):
+        """Close a session opened by a test"""
+
+        process.stdin.write_eof()
+        await process.wait_closed()
+
+    @asynctest
+    async def test_max_sessions(self):
+        """Test refusing a session when too many are open"""
+
+        async with self.connect() as conn:
+            process1 = await conn.create_process()
+            process2 = await conn.create_process()
+
+            with self.assertRaises(asyncssh.ChannelOpenError) as exc:
+                await conn.create_process()
+
+            self.assertEqual(exc.exception.code,
+                             asyncssh.OPEN_ADMINISTRATIVELY_PROHIBITED)
+
+            await self._close_process(process1)
+
+            process3 = await conn.create_process()
+
+            await self._close_process(process2)
+            await self._close_process(process3)
+
+    @asynctest
+    async def test_sequential_sessions(self):
+        """Test opening sessions one after another at the limit"""
+
+        async with self.listen(process_factory=_wait_for_eof,
+                               max_sessions=1) as server:
+            async with self.connect(port=server.get_port()) as conn:
+                for _ in range(20):
+                    await self._close_process(await conn.create_process())
+
+    @asynctest
+    async def test_close_and_reopen(self):
+        """Test reopening a session right after closing one at the limit"""
+
+        async with self.listen(process_factory=_wait_for_eof,
+                               max_sessions=1) as server:
+            async with self.connect(port=server.get_port()) as conn:
+                process1 = await conn.create_process()
+
+                # The close and the new open reach the server together
+                process1.close()
+                process2 = await conn.create_process()
+
+                await self._close_process(process2)
+
+    @asynctest
+    async def test_max_sessions_zero(self):
+        """Test refusing all sessions"""
+
+        async with self.listen(process_factory=_wait_for_eof,
+                               max_sessions=0) as server:
+            async with self.connect(port=server.get_port()) as conn:
+                with self.assertRaises(asyncssh.ChannelOpenError):
+                    await conn.create_process()
+
+    @asynctest
+    async def test_max_sessions_disabled(self):
+        """Test disabling the limit on open sessions"""
+
+        async with self.listen(process_factory=_wait_for_eof,
+                               max_sessions=None) as server:
+            async with self.connect(port=server.get_port()) as conn:
+                processes = [await conn.create_process() for _ in range(12)]
+
+                for process in processes:
+                    await self._close_process(process)
+
+    @asynctest
+    async def test_max_sessions_in_config(self):
+        """Test setting the limit on open sessions in config"""
+
+        with open('sshd_config', 'w') as f:
+            f.write('MaxSessions 3\n')
+
+        options = asyncssh.SSHServerConnectionOptions(
+            server_host_keys=['skey'], gss_host=None, config='sshd_config')
+
+        self.assertEqual(options.max_sessions, 3)
+
+    def test_invalid_max_sessions(self):
+        """Test an invalid limit on open sessions"""
+
+        with self.assertRaises(ValueError):
+            asyncssh.SSHServerConnectionOptions(
+                server_host_keys=['skey'], gss_host=None, max_sessions=-1)
+
+
 class _TestServerHostKeyAlgs(ServerTestCase):
     """Unit tests for server host key algorithm filtering"""
 

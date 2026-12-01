@@ -1764,6 +1764,7 @@ The following OpenSSH server config options are currently supported:
   | LoginGraceTime
   | MACs
   | MaxAuthTries
+  | MaxSessions
   | MaxStartups
   | PasswordAuthentication
   | PermitTTY

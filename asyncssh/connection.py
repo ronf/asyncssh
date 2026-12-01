@@ -294,6 +294,9 @@ _DEFAULT_MAX_STARTUPS = '10:30:100'
 _DEFAULT_PER_SOURCE_NET_BLOCK_SIZE = '32:128'
 _DEFAULT_MAX_AUTH_TRIES = 6
 
+# Default limit on open sessions per connection
+_DEFAULT_MAX_SESSIONS = 10
+
 # Message sent when refusing a connection due to startup limits
 _STARTUP_REFUSED_MSG = b'Not allowed at this time\r\n'
 
@@ -6647,6 +6650,8 @@ class SSHServerConnection(SSHConnection):
         self._startup_limiter = \
             options.startup_limiter if limit_startups else None
         self._max_auth_tries = options.max_auth_tries
+        self._max_sessions = options.max_sessions
+        self._open_sessions: Set[SSHChannel] = set()
         self._auth_attempts = 0
         self._auth_failures = 0
         self._auth_method = b''
@@ -6857,6 +6862,7 @@ class SSHServerConnection(SSHConnection):
         self._rekey_bytes = options.rekey_bytes
         self._rekey_seconds = options.rekey_seconds
         self._max_auth_tries = options.max_auth_tries
+        self._max_sessions = options.max_sessions
 
         self._keepalive_count_max = options.keepalive_count_max
         self._keepalive_interval = options.keepalive_interval
@@ -7304,6 +7310,13 @@ class SSHServerConnection(SSHConnection):
 
         packet.check_end()
 
+        if self._max_sessions is not None and \
+                len(self._open_sessions) >= self._max_sessions:
+            self.logger.info('Session refused: too many open sessions')
+
+            raise ChannelOpenError(OPEN_ADMINISTRATIVELY_PROHIBITED,
+                                   'Too many open sessions')
+
         chan: SSHServerChannel
         session: SSHServerSession
 
@@ -7342,7 +7355,19 @@ class SSHServerConnection(SSHConnection):
             else:
                 session = cast(SSHServerSession, result)
 
+        self._open_sessions.add(chan)
         return chan, session
+
+    def release_session(self, chan: SSHChannel) -> None:
+        """Stop counting a session channel against max_sessions"""
+
+        self._open_sessions.discard(chan)
+
+    def remove_channel(self, recv_chan: int) -> None:
+        """Remove the channel with the specified channel number"""
+
+        self.release_session(self._channels[recv_chan])
+        super().remove_channel(recv_chan)
 
     def _process_direct_tcpip_open(self, packet: SSHPacket) -> \
             Tuple[SSHTCPChannel[bytes], SSHTCPSession[bytes]]:
@@ -9844,6 +9869,13 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
            on a connection before it is closed, defaulting to 6. An
            initial "none" authentication request isn't counted. Setting
            this to `None` disables the limit.
+       :param max_sessions: (optional)
+           The maximum number of shell, exec, and subsystem sessions which
+           can be open at once on a connection, defaulting to 10. Requests
+           to open additional sessions are refused until one of the open
+           sessions closes. Setting this to 0 refuses all sessions while
+           still allowing forwarding, and setting it to `None` disables
+           the limit.
        :param tcp_keepalive: (optional)
            Whether or not to enable keepalive probes at the TCP level to
            detect broken connections, defaulting to `True`.
@@ -9960,6 +9992,7 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
        :type per_source_net_block_size: `int`, `str`, or `tuple` of
                                         two `int` values
        :type max_auth_tries: `int` or `None`
+       :type max_sessions: `int` or `None`
        :type tcp_keepalive: `bool`
        :type utf8_decode_errors: `str`
        :type canonicalize_hostname: `bool` or ``'always'``
@@ -10007,6 +10040,7 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
     max_pktsize: int
     startup_limiter: Optional[_SSHStartupLimiter]
     max_auth_tries: Optional[int]
+    max_sessions: Optional[int]
 
     def __init__(self, options: Optional[_Options] = None, **kwargs: object):
         # Share the startup limiter of the options this is based on, so
@@ -10060,6 +10094,7 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
                 per_source_net_block_size:
                     DefTuple[Union[int, str, Tuple[int, int]]] = (),
                 max_auth_tries: DefTuple[Optional[int]] = (),
+                max_sessions: DefTuple[Optional[int]] = (),
                 server_host_keys: KeyPairListArg = (),
                 server_host_certs: CertListArg = (),
                 server_host_key_algs: _AlgsArg = (),
@@ -10302,6 +10337,17 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
             raise ValueError(f'Invalid max auth tries: {max_auth_tries}')
 
         self.max_auth_tries = max_auth_tries
+
+        if max_sessions == ():
+            max_sessions = cast(int, config.get('MaxSessions',
+                                                _DEFAULT_MAX_SESSIONS))
+
+        max_sessions: Optional[int]
+
+        if max_sessions is not None and max_sessions < 0:
+            raise ValueError(f'Invalid max sessions: {max_sessions}')
+
+        self.max_sessions = max_sessions
 
 
 @async_context_manager

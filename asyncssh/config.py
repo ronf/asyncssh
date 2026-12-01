@@ -975,6 +975,7 @@ class SSHServerConfig(SSHConfig):
         ('LoginGraceTime',                  SSHConfig._set_int),
         ('MACs',                            SSHConfig._set_string),
         ('MaxAuthTries',                    SSHConfig._set_int),
+        ('MaxSessions',                     SSHConfig._set_int),
         ('MaxStartups',                     SSHConfig._set_string),
         ('PasswordAuthentication',          SSHConfig._set_bool),
         ('PermitTTY',                       SSHConfig._set_bool),

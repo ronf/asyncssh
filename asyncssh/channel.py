@@ -628,6 +628,11 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         self._recv_state = 'eof_pending'
         self._flush_recv_buf()
 
+    def _close_received(self) -> None:
+        """Handle a channel close received from the peer"""
+
+        # By default, do nothing
+
     def _process_close(self, _pkttype: int, _pktid: int,
                        packet: SSHPacket) -> None:
         """Process an incoming channel close"""
@@ -639,6 +644,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
 
         self.logger.info('Received channel close')
 
+        self._close_received()
         self._close_send()
 
         self._recv_state = 'close_pending'
@@ -1534,6 +1540,11 @@ class SSHServerChannel(SSHChannel, Generic[AnyStr]):
         self._term_size = (0, 0, 0, 0)
         self._term_modes: TermModes = {}
         self._x11_display: Optional[str] = None
+
+    def _close_received(self) -> None:
+        """Release this channel's session slot when the peer closes it"""
+
+        self._conn.release_session(self)
 
         self.logger.info('New SSH session requested')
 
