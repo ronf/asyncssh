@@ -377,6 +377,8 @@ def validate_sshsig(data: BytesOrFilePath, sig: BytesOrFilePath,
 
     """
 
+    # pylint: disable=too-many-return-statements
+
     if isinstance(sig, (PurePath, str)):
         sig = read_file(sig)
 
