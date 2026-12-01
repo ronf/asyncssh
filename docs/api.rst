@@ -1929,7 +1929,9 @@ AsyncSSH supports OpenSSH-style authorized_keys files, including the
 cert-authority option to validate user certificates, enforcement of
 from and principals options to restrict key matching, enforcement
 of no-X11-forwarding, no-agent-forwarding, no-pty, no-port-forwarding,
-and permitopen options, and support for command and environment options.
+and permitopen options, enforcement of no-touch-required and
+verify-required options for security keys, and support for command
+and environment options.
 
 .. index:: Specifying authorized keys
 .. _SpecifyingAuthorizedKeys:
@@ -1979,7 +1981,10 @@ key is valid for.
 
 When using SSH certificates in allowed signers, the principal is also
 matched against the principals listed in the certificate and the
-certificate's validity period is also enforced.
+certificate's validity period is also enforced. Certificates with
+critical options other than "verify-required" are rejected, and
+certificates with "verify-required" must be used with a security key
+signature which indicates that the user was verified.
 
 .. index:: Specifying allowed signers
 .. _SpecifyingAllowedSigners:

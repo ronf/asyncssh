@@ -336,7 +336,10 @@ def validate_sshsig(data: BytesOrFilePath, sig: BytesOrFilePath,
        In the case where an SSH certificate is used to sign the block, it
        must be a user certificate with a non-empty list of principals, the
        specified principal must match one of the certificate principals,
-       and the validity period of the certificate is also enforced.
+       and the validity period of the certificate is also enforced. The
+       only critical option allowed in the certificate is "verify-required",
+       which requires a security key signature to indicate that the user
+       was verified.
 
        The ``allowed_signers`` argument can be any of the following:
 
@@ -453,9 +456,19 @@ def validate_sshsig(data: BytesOrFilePath, sig: BytesOrFilePath,
             if cert.ca_sig_algorithm not in get_default_ca_signature_algs():
                 return False
 
+            if any(option != 'verify-required'
+                   for option in cert.get_critical_options()):
+                return False
+
             try:
                 cert.validate(CERT_TYPE_USER, principal)
             except ValueError:
                 return False
+
+            if cert.options.get('verify-required'):
+                key.set_verify_required(True)
+
+                if not key.verify(data_to_verify, sig):
+                    return False
 
     return result

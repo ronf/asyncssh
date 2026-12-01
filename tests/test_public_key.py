@@ -1825,10 +1825,14 @@ class _TestPublicKey(TempDirTestCase):
             source_address=['1.2.3.4'], permit_x11_forwarding=False,
             permit_agent_forwarding=False,
             permit_port_forwarding=False, permit_pty=False,
-            permit_user_rc=False, touch_required=False)
+            permit_user_rc=False, touch_required=False,
+            verify_required=True)
 
         cert.write_certificate('cert')
         self.check_certificate(CERT_TYPE_USER, 'openssh')
+
+        cert2 = asyncssh.read_certificate('cert')
+        self.assertTrue(cert2.options.get('verify-required'))
 
         for valid_after, valid_before in ((0, 1.),
                                           (datetime.now(), '+1m'),

@@ -26,6 +26,7 @@ import asyncssh
 
 from .server import ServerTestCase
 from .sk_stub import sk_available, stub_sk, unstub_sk, patch_sk, sk_error
+from .sk_stub import sk_user_verified
 from .util import asynctest, get_test_key
 
 
@@ -37,6 +38,7 @@ class _CheckSKAuth(ServerTestCase):
     _sk_resident = False
     _sk_touch_required = True
     _sk_auth_touch_required = True
+    _sk_auth_verify_required = False
     _sk_use_webauthn = False
     _sk_cert = False
     _sk_host = False
@@ -70,6 +72,9 @@ class _CheckSKAuth(ServerTestCase):
 
             if not cls._sk_auth_touch_required:
                 options.append('no-touch-required')
+
+            if cls._sk_auth_verify_required:
+                options.append('verify-required')
 
             auth_keys = asyncssh.import_authorized_keys(
                 ','.join(options) + (' ' if options else '') +
@@ -381,6 +386,99 @@ class _TestSKCertAuthTouchRequired(_CheckSKAuth):
 
         cert = self._privkey.generate_user_certificate(self._privkey, 'name',
                                                        touch_required=True)
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            await self.connect(username='ckey',
+                               client_keys=[(self._privkey, cert)])
+
+
+@unittest.skipUnless(sk_available, 'security key support not available')
+class _TestSKAuthVerifyRequired(_CheckSKAuth):
+    """Unit tests for security key authentication requiring verification"""
+
+    _sk_alg = 'sk-ecdsa-sha2-nistp256@openssh.com'
+    _sk_auth_verify_required = True
+
+    @asynctest
+    async def test_auth_user_verified(self):
+        """Test authenticating with a security key verifying the user"""
+
+        with sk_user_verified():
+            async with self.connect(username='ckey',
+                                    client_keys=[self._privkey]):
+                pass
+
+    @asynctest
+    async def test_auth_verify_required(self):
+        """Test auth failing with a security key not verifying the user"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            await self.connect(username='ckey', client_keys=[self._privkey])
+
+
+@unittest.skipUnless(sk_available, 'security key support not available')
+class _TestSKCertAuthVerifyNotRequired(_CheckSKAuth):
+    """Unit tests for security key cert authentication verifying the user"""
+
+    _sk_cert = True
+
+    @asynctest
+    async def test_cert_auth_cert_verify_not_required(self):
+        """Test cert auth with a cert not requiring user verification"""
+
+        cert = self._privkey.generate_user_certificate(self._privkey, 'name')
+
+        async with self.connect(username='ckey',
+                                client_keys=[(self._privkey, cert)]):
+            pass
+
+    @asynctest
+    async def test_cert_auth_cert_user_verified(self):
+        """Test cert auth with a cert requiring user verification"""
+
+        cert = self._privkey.generate_user_certificate(self._privkey, 'name',
+                                                       verify_required=True)
+
+        with sk_user_verified():
+            async with self.connect(username='ckey',
+                                    client_keys=[(self._privkey, cert)]):
+                pass
+
+    @asynctest
+    async def test_cert_auth_cert_verify_required(self):
+        """Test cert auth failing with a cert requiring user verification"""
+
+        cert = self._privkey.generate_user_certificate(self._privkey, 'name',
+                                                       verify_required=True)
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            await self.connect(username='ckey',
+                               client_keys=[(self._privkey, cert)])
+
+
+@unittest.skipUnless(sk_available, 'security key support not available')
+class _TestSKCertAuthVerifyRequired(_CheckSKAuth):
+    """Unit tests for security key cert auth requiring verification"""
+
+    _sk_cert = True
+    _sk_auth_verify_required = True
+
+    @asynctest
+    async def test_cert_auth_user_verified(self):
+        """Test cert auth with authorized_keys requiring verification"""
+
+        cert = self._privkey.generate_user_certificate(self._privkey, 'name')
+
+        with sk_user_verified():
+            async with self.connect(username='ckey',
+                                    client_keys=[(self._privkey, cert)]):
+                pass
+
+    @asynctest
+    async def test_cert_auth_verify_required(self):
+        """Test cert auth failing without required user verification"""
+
+        cert = self._privkey.generate_user_certificate(self._privkey, 'name')
 
         with self.assertRaises(asyncssh.PermissionDenied):
             await self.connect(username='ckey',

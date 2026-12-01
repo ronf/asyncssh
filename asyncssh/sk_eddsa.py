@@ -29,7 +29,8 @@ from .public_key import KeyExportError, KeyImportError
 from .public_key import SSHKey, SSHOpenSSHCertificateV01
 from .public_key import register_public_key_alg, register_certificate_alg
 from .public_key import register_sk_alg
-from .sk import SSH_SK_ED25519, SSH_SK_USER_PRESENCE_REQD, sk_enroll, sk_sign
+from .sk import SSH_SK_ED25519, SSH_SK_USER_PRESENCE_REQD
+from .sk import SSH_SK_USER_VERIFICATION_REQD, sk_enroll, sk_sign
 
 
 _PrivateKeyArgs = Tuple[bytes, str, int, bytes, bytes]
@@ -172,6 +173,10 @@ class _SKEd25519Key(SSHKey):
         packet.check_end()
 
         if self._touch_required and not flags & SSH_SK_USER_PRESENCE_REQD:
+            return False
+
+        if self._verify_required and \
+                not flags & SSH_SK_USER_VERIFICATION_REQD:
             return False
 
         return self._key.verify(self._app_hash + Byte(flags) +

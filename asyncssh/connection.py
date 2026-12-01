@@ -7046,6 +7046,10 @@ class SSHServerConnection(SSHConnection):
             not (self.get_key_option('no-touch-required', False) and
                  self.get_certificate_option('no-touch-required', False)))
 
+        cert.key.set_verify_required(
+            bool(self.get_key_option('verify-required', False) or
+                 self.get_certificate_option('verify-required', False)))
+
         return cert.key
 
     async def _validate_x509_certificate_chain(
@@ -7139,6 +7143,9 @@ class SSHServerConnection(SSHConnection):
 
         key.set_touch_required(
             not self.get_key_option('no-touch-required', False))
+
+        key.set_verify_required(
+            bool(self.get_key_option('verify-required', False)))
 
         return key
 
@@ -7823,6 +7830,7 @@ class SSHServerConnection(SSHConnection):
                | no-touch-required (boolean)
                | permitopen (list of host/port tuples)
                | principals (list of usernames)
+               | verify-required (boolean)
 
            Non-standard options are also supported and will return the
            value `True` if the option is present without a value or
@@ -7891,6 +7899,7 @@ class SSHServerConnection(SSHConnection):
                | force-command (string)
                | no-touch-required (boolean)
                | source-address (list of CIDR-style IP network addresses)
+               | verify-required (boolean)
 
            :param option:
                The name of the option to look up.

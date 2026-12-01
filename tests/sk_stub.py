@@ -28,10 +28,14 @@ from asyncssh.asn1 import der_encode, der_decode
 from asyncssh.crypto import ECDSAPrivateKey, EdDSAPrivateKey
 from asyncssh.packet import Byte, UInt32
 from asyncssh.sk import SSH_SK_ECDSA, SSH_SK_ED25519, SSH_SK_USER_PRESENCE_REQD
+from asyncssh.sk import SSH_SK_USER_VERIFICATION_REQD
 from asyncssh.sk import sk_available, sk_webauthn_prefix
 
 if sk_available: # pragma: no branch
     from asyncssh.sk import APDU, ApduError, CtapError
+
+
+_user_verified = False
 
 
 class _Registration:
@@ -167,6 +171,9 @@ class _CtapStub:
             hash_alg = None
 
         counter = 0x12345678
+
+        if _user_verified:
+            flags |= SSH_SK_USER_VERIFICATION_REQD
 
         sig = key.sign(app_hash + Byte(flags) + UInt32(counter) +
                        message_hash, hash_alg)
@@ -454,3 +461,19 @@ def sk_error(err):
     finally:
         for dev in asyncssh.sk.CtapHidDevice.list_devices():
             dev.error = None
+
+
+@contextmanager
+def sk_user_verified():
+    """Report user verification in security key signatures"""
+
+    # pylint: disable=global-statement
+
+    global _user_verified
+
+    _user_verified = True
+
+    try:
+        yield
+    finally:
+        _user_verified = False

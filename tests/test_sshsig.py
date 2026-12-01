@@ -22,11 +22,13 @@
 
 import hashlib
 import os
+import unittest
 
 import asyncssh
 
 from asyncssh.packet import String, UInt32
 
+from .sk_stub import sk_available, patch_sk, sk_user_verified
 from .util import TempDirTestCase, get_test_key
 
 
@@ -58,6 +60,16 @@ class _TestSSHSIG(TempDirTestCase):
         host_cert = ca_key.generate_host_certificate(
             ecdsa_key, 'id', principals=['principal'])
 
+        force_cmd_cert = ca_key.generate_user_certificate(
+            ecdsa_key, 'id', principals=['principal'], force_command='ls')
+
+        source_addr_cert = ca_key.generate_user_certificate(
+            ecdsa_key, 'id', principals=['principal'],
+            source_address=['127.0.0.1'])
+
+        verify_cert = ca_key.generate_user_certificate(
+            ecdsa_key, 'id', principals=['principal'], verify_required=True)
+
         cls._rsa_keypair = rsa_key
         cls._ecdsa_keypair = ecdsa_key
         cls._missing_keypair = missing_key
@@ -66,6 +78,10 @@ class _TestSSHSIG(TempDirTestCase):
         cls._empty_cert_keypair = (ecdsa_key, empty_cert)
         cls._user_cert_keypair = (ecdsa_key, user_cert)
         cls._host_cert_keypair = (ecdsa_key, host_cert)
+        cls._force_cmd_cert_keypair = (ecdsa_key, force_cmd_cert)
+        cls._source_addr_cert_keypair = (ecdsa_key, source_addr_cert)
+        cls._verify_cert_keypair = (ecdsa_key, verify_cert)
+        cls._ca_key = ca_key
 
     @staticmethod
     def _build_signers(signers):
@@ -245,7 +261,11 @@ class _TestSSHSIG(TempDirTestCase):
             ('Mismatched CA principal', 'xxx', self._good_cert_keypair),
             ('Expired certificate', 'principal', self._bad_cert_keypair),
             ('Empty certificate principals', 'principal',
-             self._empty_cert_keypair)
+             self._empty_cert_keypair),
+            ('Certificate force-command', 'principal',
+             self._force_cmd_cert_keypair),
+            ('Certificate source-address', 'principal',
+             self._source_addr_cert_keypair)
         )
 
         data = os.urandom(256)
@@ -326,6 +346,43 @@ class _TestSSHSIG(TempDirTestCase):
 
         self.assertFalse(asyncssh.validate_sshsig(
             data, sig, 'principal', allowed_signers.encode()))
+
+    def test_sshsig_verify_required_non_sk(self):
+        """Test SSHSIG cert requiring verification with a non-SK key"""
+
+        self._check_sshsig(self._verify_cert_keypair)
+
+    @unittest.skipUnless(sk_available, 'security key support not available')
+    @patch_sk([2])
+    def test_sshsig_verify_required(self):
+        """Test SSHSIG cert requiring user verification with an SK key"""
+
+        sk_key = get_test_key('sk-ssh-ed25519@openssh.com')
+
+        data = os.urandom(256)
+
+        for verify_required in (False, True):
+            cert = self._ca_key.generate_user_certificate(
+                sk_key, 'id', principals=['principal'],
+                verify_required=verify_required)
+
+            keypair = (sk_key, cert)
+
+            allowed_signers = self._build_signers(
+                (('principal', 'cert-authority', keypair),)).encode()
+
+            for user_verified in (False, True):
+                with self.subTest(verify_required=verify_required,
+                                  user_verified=user_verified):
+                    if user_verified:
+                        with sk_user_verified():
+                            sig = asyncssh.create_sshsig(keypair, data)
+                    else:
+                        sig = asyncssh.create_sshsig(keypair, data)
+
+                    self.assertEqual(asyncssh.validate_sshsig(
+                        data, sig, 'principal', allowed_signers),
+                        user_verified or not verify_required)
 
     def test_sshsig(self):
         """Test creating and verifying SSHSIG signatures"""

@@ -39,6 +39,7 @@ _dummy_hash = 32 * b'\0'
 
 # Flags
 SSH_SK_USER_PRESENCE_REQD = 0x01
+SSH_SK_USER_VERIFICATION_REQD = 0x04
 
 # Algorithms
 SSH_SK_ECDSA = -7

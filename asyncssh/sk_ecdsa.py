@@ -31,6 +31,7 @@ from .public_key import SSHKey, SSHOpenSSHCertificateV01
 from .public_key import register_public_key_alg, register_certificate_alg
 from .public_key import register_sk_alg
 from .sk import SSH_SK_ECDSA, SSH_SK_USER_PRESENCE_REQD
+from .sk import SSH_SK_USER_VERIFICATION_REQD
 from .sk import sk_enroll, sk_sign, sk_webauthn_prefix, sk_use_webauthn
 
 
@@ -214,6 +215,10 @@ class _SKECDSAKey(SSHKey):
         packet.check_end()
 
         if self._touch_required and not flags & SSH_SK_USER_PRESENCE_REQD:
+            return False
+
+        if self._verify_required and \
+                not flags & SSH_SK_USER_VERIFICATION_REQD:
             return False
 
         packet = SSHPacket(sig)

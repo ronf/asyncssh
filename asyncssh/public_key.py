@@ -268,6 +268,7 @@ class SSHKey:
         self._comment: Optional[bytes] = None
         self._filename: Optional[bytes] = None
         self._touch_required = False
+        self._verify_required = False
 
     @classmethod
     def generate(cls, algorithm: bytes, **kwargs) -> 'SSHKey':
@@ -552,6 +553,11 @@ class SSHKey:
 
         self._touch_required = touch_required
 
+    def set_verify_required(self, verify_required: bool) -> None:
+        """Set whether user verification is required with a security key"""
+
+        self._verify_required = verify_required
+
     def sign_raw(self, data: bytes, hash_name: str) -> bytes:
         """Return a raw signature of the specified data"""
 
@@ -657,7 +663,8 @@ class SSHKey:
             permit_port_forwarding: bool = True, permit_pty: bool = True,
             permit_user_rc: bool = True, touch_required: bool = True,
             sig_alg: DefTuple[str] = (),
-            comment: DefTuple[_Comment] = ()) -> 'SSHOpenSSHCertificate':
+            comment: DefTuple[_Comment] = (),
+            verify_required: bool = False) -> 'SSHOpenSSHCertificate':
         """Generate a new SSH user certificate
 
            This method returns an SSH user certificate with the requested
@@ -706,6 +713,10 @@ class SSHKey:
            :param touch_required: (optional)
                Whether or not to require the user to touch the security key
                when authenticating with it, defaulting to `True`.
+           :param verify_required: (optional)
+               Whether or not to require the security key to verify the
+               user (such as with a PIN or biometric) when authenticating
+               with it, defaulting to `False`.
            :param sig_alg: (optional)
                The algorithm to use when signing the new certificate.
            :param comment:
@@ -725,6 +736,7 @@ class SSHKey:
            :type permit_pty: `bool`
            :type permit_user_rc: `bool`
            :type touch_required: `bool`
+           :type verify_required: `bool`
            :type sig_alg: `str`
            :type comment: `str`, `bytes`, or `None`
 
@@ -762,6 +774,9 @@ class SSHKey:
 
         if not touch_required:
             cert_options['no-touch-required'] = True
+
+        if verify_required:
+            cert_options['verify-required'] = True
 
         return self._generate_certificate(user_key, version, serial,
                                           CERT_TYPE_USER, key_id,
@@ -1767,6 +1782,15 @@ class SSHOpenSSHCertificate(SSHCertificate):
 
         return result
 
+    def get_critical_options(self) -> Sequence[str]:
+        """Return the names of the critical options in this certificate"""
+
+        decoders = self._user_option_decoders \
+            if self.cert_type == CERT_TYPE_USER else self._host_option_decoders
+
+        return [name for name in self.options
+                if name.encode('ascii') in decoders]
+
     def validate(self, cert_type: int, principal: Optional[str]) -> None:
         """Validate an OpenSSH certificate"""
 
@@ -1791,7 +1815,8 @@ class SSHOpenSSHCertificateV01(SSHOpenSSHCertificate):
 
     _user_option_encoders = (
         ('force-command',           SSHOpenSSHCertificate._encode_force_cmd),
-        ('source-address',          SSHOpenSSHCertificate._encode_source_addr)
+        ('source-address',          SSHOpenSSHCertificate._encode_source_addr),
+        ('verify-required',         SSHOpenSSHCertificate._encode_bool)
     )
 
     _user_extension_encoders = (
@@ -1805,7 +1830,8 @@ class SSHOpenSSHCertificateV01(SSHOpenSSHCertificate):
 
     _user_option_decoders = {
         b'force-command':           SSHOpenSSHCertificate._decode_force_cmd,
-        b'source-address':          SSHOpenSSHCertificate._decode_source_addr
+        b'source-address':          SSHOpenSSHCertificate._decode_source_addr,
+        b'verify-required':         SSHOpenSSHCertificate._decode_bool
     }
 
     _user_extension_decoders = {
