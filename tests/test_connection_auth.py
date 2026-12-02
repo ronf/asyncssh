@@ -32,6 +32,7 @@ from unittest.mock import patch
 from cryptography.exceptions import UnsupportedAlgorithm
 
 import asyncssh
+from asyncssh.connection import _verify_auth_sig
 from asyncssh.misc import async_context_manager, write_file
 from asyncssh.packet import String
 from asyncssh.public_key import CERT_TYPE_USER, CERT_TYPE_HOST
@@ -1739,8 +1740,7 @@ class _TestPublicKeyAuth(ServerTestCase):
 
         key = asyncssh.read_public_key('ckey.pub')
 
-        # pylint: disable=protected-access
-        self.assertFalse(asyncssh.connection._verify_auth_sig(
+        self.assertFalse(_verify_auth_sig(
             key, b'rsa-sha2-256', [b'rsa-sha2-256'], b'', b''))
 
     @asynctest

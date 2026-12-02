@@ -20,9 +20,6 @@
 
 """Unit tests for AsyncSSH ssh-agent client on Windows"""
 
-# These tests exercise internals of agent_win32 directly
-# pylint: disable=protected-access
-
 import asyncio
 import errno
 import io
@@ -37,6 +34,12 @@ import asyncssh
 from asyncssh import agent_win32
 from asyncssh.agent import SSH_AGENTC_REQUEST_IDENTITIES
 from asyncssh.agent import SSH_AGENT_IDENTITIES_ANSWER
+from asyncssh.agent_win32 import _AGENT_COPYDATA_ID, _AGENT_MAX_MSGLEN
+from asyncssh.agent_win32 import _AGENT_NAME, _DEFAULT_OPENSSH_PATH
+from asyncssh.agent_win32 import _PIPE_OPEN_ATTEMPTS, _PIPE_WAIT_TIMEOUT
+from asyncssh.agent_win32 import _CopyDataStruct, _PageantTransport
+from asyncssh.agent_win32 import _W10OpenSSHTransport
+from asyncssh.agent_win32 import _find_agent_window, _wait_named_pipe
 from asyncssh.crypto import ed25519_available
 from asyncssh.packet import Byte, String, UInt32
 
@@ -114,7 +117,7 @@ class _PageantWindow:
 
         assert msg == _WM_COPYDATA
         assert wparam == 0
-        assert cds.dwData == agent_win32._AGENT_COPYDATA_ID
+        assert cds.dwData == _AGENT_COPYDATA_ID
 
         mapname = cds.lpData.decode()
         assert cds.cbData == len(mapname) + 1
@@ -145,7 +148,7 @@ class _StubPageant:
     def _find_window(self, class_name, window_name):
         """Return the stub Pageant window if it is present"""
 
-        assert class_name == window_name == agent_win32._AGENT_NAME
+        assert class_name == window_name == _AGENT_NAME
 
         if self.window_present:
             return self.window
@@ -208,7 +211,7 @@ class _TestAgentWin32Stub(AsyncTestCase):
 
         with patch.object(agent_win32, '_pywin32_available', False):
             with self.assertRaises(OSError) as exc:
-                agent_win32._find_agent_window()
+                _find_agent_window()
 
         self.assertEqual(exc.exception.errno, errno.ENOENT)
 
@@ -217,7 +220,7 @@ class _TestAgentWin32Stub(AsyncTestCase):
 
         with _StubPageant(window_present=False):
             with self.assertRaises(OSError) as exc:
-                agent_win32._find_agent_window()
+                _find_agent_window()
 
         self.assertEqual(exc.exception.errno, errno.ENOENT)
 
@@ -253,16 +256,16 @@ class _TestAgentWin32Stub(AsyncTestCase):
 
         with _StubPageant(mmap_fails=True):
             with self.assertRaises(OSError) as exc:
-                agent_win32._PageantTransport()
+                _PageantTransport()
 
             self.assertEqual(exc.exception.errno, errno.EIO)
 
             with _patch_open_file() as open_file:
                 _, writer = await agent_win32.open_agent('')
 
-            self.assertIsInstance(writer, agent_win32._W10OpenSSHTransport)
+            self.assertIsInstance(writer, _W10OpenSSHTransport)
             open_file.assert_called_once_with(
-                agent_win32._DEFAULT_OPENSSH_PATH, 'r+b')
+                _DEFAULT_OPENSSH_PATH, 'r+b')
 
     @asynctest
     async def test_pageant_multiple_writes(self):
@@ -271,7 +274,7 @@ class _TestAgentWin32Stub(AsyncTestCase):
         response = Byte(SSH_AGENT_IDENTITIES_ANSWER) + UInt32(0)
 
         with _StubPageant(response) as pageant:
-            transport = agent_win32._PageantTransport()
+            transport = _PageantTransport()
             transport.write(UInt32(1))
             transport.write(Byte(SSH_AGENTC_REQUEST_IDENTITIES))
 
@@ -310,10 +313,10 @@ class _TestAgentWin32Stub(AsyncTestCase):
         """Test sending a request larger than the Pageant mapping"""
 
         with _StubPageant():
-            transport = agent_win32._PageantTransport()
+            transport = _PageantTransport()
 
             with self.assertRaises(OSError) as exc:
-                transport.write(bytes(agent_win32._AGENT_MAX_MSGLEN + 1))
+                transport.write(bytes(_AGENT_MAX_MSGLEN + 1))
 
             self.assertEqual(exc.exception.errno, errno.EIO)
 
@@ -325,11 +328,11 @@ class _TestAgentWin32Stub(AsyncTestCase):
         """Test reading past the end of the Pageant mapping"""
 
         with _StubPageant():
-            transport = agent_win32._PageantTransport()
+            transport = _PageantTransport()
             transport.write(UInt32(1) + Byte(SSH_AGENTC_REQUEST_IDENTITIES))
 
             with self.assertRaises(asyncio.IncompleteReadError):
-                await transport.readexactly(agent_win32._AGENT_MAX_MSGLEN + 1)
+                await transport.readexactly(_AGENT_MAX_MSGLEN + 1)
 
             transport.close()
 
@@ -341,9 +344,9 @@ class _TestAgentWin32Stub(AsyncTestCase):
             with _patch_open_file() as open_file:
                 _, writer = await agent_win32.open_agent('')
 
-        self.assertIsInstance(writer, agent_win32._W10OpenSSHTransport)
+        self.assertIsInstance(writer, _W10OpenSSHTransport)
         open_file.assert_called_once_with(
-            agent_win32._DEFAULT_OPENSSH_PATH, 'r+b')
+            _DEFAULT_OPENSSH_PATH, 'r+b')
 
     @asynctest
     async def test_openssh_explicit_path(self):
@@ -353,7 +356,7 @@ class _TestAgentWin32Stub(AsyncTestCase):
             with _patch_open_file() as open_file:
                 _, writer = await agent_win32.open_agent('agent')
 
-        self.assertIsInstance(writer, agent_win32._W10OpenSSHTransport)
+        self.assertIsInstance(writer, _W10OpenSSHTransport)
         open_file.assert_called_once_with('agent', 'r+b')
 
     @asynctest
@@ -368,11 +371,11 @@ class _TestAgentWin32Stub(AsyncTestCase):
                       return_value=True) as wait_named_pipe:
             _, writer = await agent_win32.open_agent('agent')
 
-        self.assertIsInstance(writer, agent_win32._W10OpenSSHTransport)
+        self.assertIsInstance(writer, _W10OpenSSHTransport)
         self.assertEqual(open_file.call_count, 3)
         self.assertEqual(wait_named_pipe.call_count, 2)
         wait_named_pipe.assert_called_with('agent',
-                                           agent_win32._PIPE_WAIT_TIMEOUT)
+                                           _PIPE_WAIT_TIMEOUT)
 
     @asynctest
     async def test_openssh_pipe_wait_failed(self):
@@ -400,9 +403,9 @@ class _TestAgentWin32Stub(AsyncTestCase):
                 await agent_win32.open_agent('agent')
 
         self.assertEqual(open_file.call_count,
-                         agent_win32._PIPE_OPEN_ATTEMPTS)
+                         _PIPE_OPEN_ATTEMPTS)
         self.assertEqual(wait_named_pipe.call_count,
-                         agent_win32._PIPE_OPEN_ATTEMPTS - 1)
+                         _PIPE_OPEN_ATTEMPTS - 1)
 
     @asynctest
     async def test_openssh_open_error(self):
@@ -457,7 +460,7 @@ class _PageantRelay: # pragma: cover only win32
     """
 
     def __init__(self, agent_path):
-        self._agent = agent_win32._W10OpenSSHTransport(agent_path)
+        self._agent = _W10OpenSSHTransport(agent_path)
         # pylint: disable-next=used-before-assignment
         self._hinst = win32api.GetModuleHandle(None)
         self._atom = None
@@ -468,6 +471,7 @@ class _PageantRelay: # pragma: cover only win32
     def _relay(self, request):
         """Relay a request to the OpenSSH agent and return its response"""
 
+        # pylint: disable-next=protected-access
         agentfile = self._agent._agentfile
         agentfile.write(String(request))
         agentfile.flush()
@@ -481,15 +485,15 @@ class _PageantRelay: # pragma: cover only win32
         # pylint: disable=unused-argument,broad-exception-caught
 
         try:
-            cds = agent_win32._CopyDataStruct.from_address(lparam)
+            cds = _CopyDataStruct.from_address(lparam)
 
-            if cds.dwData != agent_win32._AGENT_COPYDATA_ID:
+            if cds.dwData != _AGENT_COPYDATA_ID:
                 raise ValueError('Unexpected copy data ID')
 
             mapname = cds.lpData.decode()
             # pylint: disable-next=used-before-assignment
             mapfile = mmapfile.mmapfile('', mapname,
-                                        agent_win32._AGENT_MAX_MSGLEN, 0, 0)
+                                        _AGENT_MAX_MSGLEN, 0, 0)
 
             try:
                 reqlen = int.from_bytes(mapfile.read(4), 'big')
@@ -511,13 +515,13 @@ class _PageantRelay: # pragma: cover only win32
         # pylint: disable=used-before-assignment
 
         wndclass = win32gui.WNDCLASS()
-        wndclass.lpszClassName = agent_win32._AGENT_NAME
+        wndclass.lpszClassName = _AGENT_NAME
         wndclass.hInstance = self._hinst
         wndclass.lpfnWndProc = {win32con.WM_COPYDATA: self._on_copydata}
 
         self._atom = win32gui.RegisterClass(wndclass)
         self._hwnd = win32gui.CreateWindow(
-            self._atom, agent_win32._AGENT_NAME, 0, 0, 0, 0, 0,
+            self._atom, _AGENT_NAME, 0, 0, 0, 0, 0,
             0, 0, self._hinst, None)
 
     def stop(self):
@@ -527,7 +531,7 @@ class _PageantRelay: # pragma: cover only win32
             win32gui.DestroyWindow(self._hwnd)
 
         if self._atom:
-            win32gui.UnregisterClass(agent_win32._AGENT_NAME, self._hinst)
+            win32gui.UnregisterClass(_AGENT_NAME, self._hinst)
 
         self._agent.close()
 
@@ -535,7 +539,7 @@ class _PageantRelay: # pragma: cover only win32
 class _WindowsAgentTestCase(AsyncTestCase): # pragma: cover only win32
     """Base class for tests against the Windows OpenSSH agent service"""
 
-    _agent_path = agent_win32._DEFAULT_OPENSSH_PATH
+    _agent_path = _DEFAULT_OPENSSH_PATH
 
     def setUp(self):
         """Serialize use of the shared Windows OpenSSH agent across
@@ -549,7 +553,7 @@ class _WindowsAgentTestCase(AsyncTestCase): # pragma: cover only win32
         self.addCleanup(win32event.ReleaseMutex, lock)
 
         try:
-            agent_win32._W10OpenSSHTransport(self._agent_path).close()
+            _W10OpenSSHTransport(self._agent_path).close()
         except OSError:
             self.skipTest('Windows OpenSSH agent not available')
 
@@ -622,9 +626,9 @@ class _TestAgentWin32OpenSSH(_WindowsAgentTestCase): # pragma: cover only win32
     def test_wait_named_pipe(self):
         """Test waiting for the agent pipe to become available"""
 
-        self.assertTrue(agent_win32._wait_named_pipe(self._agent_path, 0))
+        self.assertTrue(_wait_named_pipe(self._agent_path, 0))
 
-        self.assertFalse(agent_win32._wait_named_pipe(
+        self.assertFalse(_wait_named_pipe(
             r'\\.\pipe\asyncssh-no-such-agent', 0))
 
     @asynctest
@@ -657,7 +661,7 @@ class _TestAgentWin32Pageant(_WindowsAgentTestCase): # pragma: cover only win32
         super().setUp()
 
         try:
-            agent_win32._find_agent_window()
+            _find_agent_window()
         except OSError:
             pass
         else:
@@ -693,8 +697,9 @@ class _TestAgentWin32Pageant(_WindowsAgentTestCase): # pragma: cover only win32
         async with asyncssh.connect_agent() as agent:
             await self._check_sign(agent)
 
+            # pylint: disable-next=protected-access
             self.assertIsInstance(agent._writer,
-                                  agent_win32._PageantTransport)
+                                  _PageantTransport)
 
         self._check_requests()
 
@@ -717,4 +722,4 @@ class _TestAgentWin32Pageant(_WindowsAgentTestCase): # pragma: cover only win32
         async with asyncssh.connect_agent() as agent:
             with self.assertRaises(ValueError):
                 await agent.sign(b'',
-                                 bytes(agent_win32._AGENT_MAX_MSGLEN))
+                                 bytes(_AGENT_MAX_MSGLEN))

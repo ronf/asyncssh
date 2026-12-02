@@ -41,8 +41,9 @@ from asyncssh.constants import MSG_GLOBAL_REQUEST
 from asyncssh.constants import MSG_CHANNEL_OPEN, MSG_CHANNEL_OPEN_CONFIRMATION
 from asyncssh.constants import MSG_CHANNEL_OPEN_FAILURE, MSG_CHANNEL_DATA
 from asyncssh.compression import get_compression_algs
-from asyncssh.connection import _SSHStartupLimiter, _parse_max_startups
-from asyncssh.connection import _parse_net_block_size
+from asyncssh.connection import _SSHStartupLimiter, _expand_sig_algs
+from asyncssh.connection import _get_auth_alg, _get_server_sig_algs
+from asyncssh.connection import _parse_max_startups, _parse_net_block_size
 from asyncssh.connection import _parse_per_source_max_startups
 from asyncssh.crypto.cipher import GCMCipher
 from asyncssh.encryption import get_encryption_algs
@@ -550,12 +551,8 @@ class _TestConnection(ServerTestCase):
     async def test_default_signature_algs(self):
         """Test default signature algorithms"""
 
-        # pylint: disable=protected-access
-
-        expand_sig_algs = asyncssh.connection._expand_sig_algs
-
-        default_algs = list(expand_sig_algs(get_default_public_key_algs()))
-        x509_default_algs = list(expand_sig_algs(
+        default_algs = list(_expand_sig_algs(get_default_public_key_algs()))
+        x509_default_algs = list(_expand_sig_algs(
             get_default_x509_certificate_algs() +
             get_default_public_key_algs()))
 
@@ -709,9 +706,7 @@ class _TestConnection(ServerTestCase):
     def test_expand_signature_algs(self):
         """Test implicit certificate signature algorithms"""
 
-        # pylint: disable=protected-access
-
-        self.assertEqual(asyncssh.connection._expand_sig_algs(
+        self.assertEqual(_expand_sig_algs(
             [b'rsa-sha2-256', b'ecdsa-sha2-nistp256']),
             [b'rsa-sha2-256-cert-v01@openssh.com', b'rsa-sha2-256',
              b'ecdsa-sha2-nistp256-cert-v01@openssh.com',
@@ -720,7 +715,7 @@ class _TestConnection(ServerTestCase):
         cert_only_algs = [b'rsa-sha2-256',
                           b'ecdsa-sha2-nistp256-cert-v01@openssh.com']
 
-        self.assertEqual(asyncssh.connection._expand_sig_algs(cert_only_algs),
+        self.assertEqual(_expand_sig_algs(cert_only_algs),
                          cert_only_algs)
 
     def test_webauthn_cert_auth_alg(self):
@@ -737,18 +732,14 @@ class _TestConnection(ServerTestCase):
             has_cert = True
             has_x509_chain = False
 
-        # pylint: disable=protected-access
-
-        self.assertEqual(asyncssh.connection._get_auth_alg(
+        self.assertEqual(_get_auth_alg(
             _CertKeyPair(), b'webauthn-sk-ecdsa-sha2-nistp256@openssh.com'),
             cert_alg)
 
     def test_server_sig_algs(self):
         """Test signature algorithms advertised in server-sig-algs"""
 
-        # pylint: disable=protected-access
-
-        self.assertEqual(asyncssh.connection._get_server_sig_algs(
+        self.assertEqual(_get_server_sig_algs(
             [b'rsa-sha2-256-cert-v01@openssh.com', b'rsa-sha2-256',
              b'ssh-rsa-cert-v01@openssh.com', b'x509v3-ssh-rsa']),
             [b'rsa-sha2-256', b'ssh-rsa', b'x509v3-ssh-rsa'])
