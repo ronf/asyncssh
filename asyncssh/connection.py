@@ -3146,8 +3146,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
                                   packet: SSHPacket) -> MaybeAwait[None]:
         """Process a user authentication request"""
 
-        # pylint: disable=attribute-defined-outside-init,no-member
-        # pylint: disable=protected-access
+        # pylint: disable=no-member
 
         username_bytes = packet.get_string()
         service = packet.get_string()
@@ -3185,11 +3184,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
             else:
                 begin_auth = False
 
-            conn = cast(SSHServerConnection, self)
-            conn._key_options = {}
-            conn._cert_options = None
-            conn._auth_attempts += 1
-            conn._auth_method = method
+            cast(SSHServerConnection, self).start_userauth_request(method)
 
             return self._finish_userauth(begin_auth, method, packet)
 
@@ -6741,6 +6736,14 @@ class SSHServerConnection(SSHConnection):
             'Too many unauthenticated connections'))
 
         return False
+
+    def start_userauth_request(self, method: bytes) -> None:
+        """Reset per-request auth state for a new auth request"""
+
+        self._key_options = {}
+        self._cert_options = None
+        self._auth_attempts += 1
+        self._auth_method = method
 
     def send_userauth_failure(self, partial_success: bool) -> None:
         """Send a user authentication failure response"""
