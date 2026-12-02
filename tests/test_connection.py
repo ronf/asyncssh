@@ -2246,6 +2246,41 @@ class _TestConnection(ServerTestCase):
                 writer1.close()
 
     @asynctest
+    async def test_max_startups_update(self):
+        """Test changing max startups on a running listener"""
+
+        options = asyncssh.SSHServerConnectionOptions(
+            server_host_keys=['skey'], gss_host=None, max_startups=2)
+
+        async with self.listen(options=options) as server1:
+            async with self.listen(options=options) as server2:
+                port1 = server1.get_port()
+                port2 = server2.get_port()
+
+                _, writer1, line = await _open_raw(port1)
+                self.assertTrue(line.startswith(b'SSH-'))
+
+                server1.update(max_startups=1)
+
+                _, writer2, line = await _open_raw(port2)
+                self.assertEqual(line, b'Not allowed at this time\r\n')
+                writer2.close()
+
+                server2.update(max_startups=3)
+
+                _, writer3, line = await _open_raw(port1)
+                self.assertTrue(line.startswith(b'SSH-'))
+
+                _, writer4, line = await _open_raw(port2)
+                self.assertTrue(line.startswith(b'SSH-'))
+
+                _, writer5, line = await _open_raw(port1)
+                self.assertEqual(line, b'Not allowed at this time\r\n')
+
+                for writer in (writer1, writer3, writer4, writer5):
+                    writer.close()
+
+    @asynctest
     async def test_max_startups_unlimited(self):
         """Test disabling unauthenticated connection limits"""
 
@@ -2278,11 +2313,18 @@ class _TestConnection(ServerTestCase):
         self.assertIsNot(asyncssh.SSHServerConnectionOptions(
             options, max_startups=6).startup_limiter, limiter)
 
+        derived = asyncssh.SSHServerConnectionOptions(options)
+
         options.update(max_startups=7)
-        self.assertIsNot(options.startup_limiter, limiter)
+        self.assertIs(options.startup_limiter, limiter)
+        self.assertIs(derived.startup_limiter, limiter)
+        self.assertEqual(limiter.limits[0], (7, 100, 7))
 
         options.update(max_startups=None)
         self.assertIsNone(options.startup_limiter)
+
+        options.update(max_startups=8)
+        self.assertIsNot(options.startup_limiter, limiter)
 
     def test_startup_limiter(self):
         """Test random early drop of unauthenticated connections"""
@@ -2312,7 +2354,16 @@ class _TestConnection(ServerTestCase):
         self.assertIsNotNone(limiter.claim(''))
 
         limiter = _SSHStartupLimiter(((1, 100, 2), None, (32, 128)))
+        slot = limiter.claim('')
+        self.assertIsNotNone(slot)
+        self.assertIsNone(limiter.claim(''))
+
+        limiter.set_limits(((2, 100, 2), None, (32, 128)))
         self.assertIsNotNone(limiter.claim(''))
+        self.assertIsNone(limiter.claim(''))
+
+        limiter.set_limits(((1, 100, 1), None, (32, 128)))
+        slot.release()
         self.assertIsNone(limiter.claim(''))
 
     def test_per_source_startup_limiter(self):

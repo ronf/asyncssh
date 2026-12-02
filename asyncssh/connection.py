@@ -432,13 +432,19 @@ class _SSHStartupLimiter:
     """
 
     def __init__(self, limits: _StartupLimits):
-        self.limits = limits
-        self._max_startups, self._per_source_max_startups, \
-            (self._ipv4_bits, self._ipv6_bits) = limits
-
         self._lock = threading.Lock()
         self._count = 0
         self._sources: Dict[str, int] = {}
+
+        self.set_limits(limits)
+
+    def set_limits(self, limits: _StartupLimits) -> None:
+        """Change the limits, keeping track of connections already waiting"""
+
+        with self._lock:
+            self.limits = limits
+            self._max_startups, self._per_source_max_startups, \
+                (self._ipv4_bits, self._ipv6_bits) = limits
 
     def _should_drop(self) -> bool:
         """Return whether to drop a new connection based on max startups"""
@@ -9849,7 +9855,11 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
            new connections are refused once full connections are waiting.
            This defaults to "10:30:100". Setting this to `None` disables
            the limit. Listeners started with the same options object
-           share these limits.
+           share these limits. Changing these limits with the
+           :meth:`update() <SSHAcceptor.update>` method of a listener
+           also changes them for other listeners sharing them, and
+           connections already waiting to authenticate continue to
+           count against the new limits.
 
                .. note:: Servers with a high rate of incoming connections
                          may need to raise this limit.
@@ -10039,15 +10049,20 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
     window: int
     max_pktsize: int
     startup_limiter: Optional[_SSHStartupLimiter]
+    _derived_limiter: bool
     max_auth_tries: Optional[int]
     max_sessions: Optional[int]
 
     def __init__(self, options: Optional[_Options] = None, **kwargs: object):
         # Share the startup limiter of the options this is based on, so
-        # listeners started with the same options share their limits
+        # listeners started with the same options share their limits,
+        # unless these options set different limits
         self.startup_limiter = getattr(options, 'startup_limiter', None)
+        self._derived_limiter = True
 
         super().__init__(options, **kwargs)
+
+        self._derived_limiter = False
 
     # pylint: disable=arguments-renamed
     def prepare(self, # type: ignore
@@ -10324,8 +10339,13 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
             if not limits[0] and not limits[1]:
                 self.startup_limiter = None
             elif not self.startup_limiter or \
-                    self.startup_limiter.limits != limits:
+                    (self._derived_limiter and
+                     self.startup_limiter.limits != limits):
                 self.startup_limiter = _SSHStartupLimiter(limits)
+            elif self.startup_limiter.limits != limits:
+                # Update limits in place on an update() call, so the
+                # connections already waiting are still counted
+                self.startup_limiter.set_limits(limits)
 
         if max_auth_tries == ():
             max_auth_tries = cast(int, config.get('MaxAuthTries',
