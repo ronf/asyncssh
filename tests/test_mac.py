@@ -25,6 +25,11 @@ import unittest
 
 from asyncssh.mac import get_mac_algs, get_mac_params, get_mac
 
+try:
+    from asyncssh.crypto import umac32
+except ImportError: # pragma: no cover
+    umac32 = None
+
 
 class _TestMAC(unittest.TestCase):
     """Unit tests for mac module"""
@@ -57,10 +62,7 @@ class _TestMAC(unittest.TestCase):
     def test_umac_wrapper(self):
         """Unit test some unused parts of the UMAC wrapper code"""
 
-        try:
-            # pylint: disable=import-outside-toplevel
-            from asyncssh.crypto import umac32
-        except ImportError: # pragma: no cover
+        if not umac32: # pragma: no cover
             self.skipTest('umac not available')
 
         mac_key = os.urandom(16)

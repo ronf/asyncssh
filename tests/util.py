@@ -41,6 +41,8 @@ from asyncssh.misc import ConnectionLost, SignalReceived
 from asyncssh.packet import Byte, String, UInt32, UInt64
 from asyncssh.public_key import generate_private_key
 
+from .gssapi_stub import Name, Credentials, RequirementFlag, SecurityContext
+
 
 # pylint: disable=ungrouped-imports, unused-import
 
@@ -65,6 +67,11 @@ except ImportError: # pragma: no cover
     x509_available = False
 
 # pylint: enable=ungrouped-imports, unused-import
+
+if gss_available and sys.platform == 'win32': # pragma: cover only win32
+    from .sspi_stub import SSPIAuth
+else:
+    SSPIAuth = None
 
 # pylint: disable=no-member
 
@@ -207,17 +214,10 @@ def patch_gss(cls):
     if not gss_available: # pragma: no cover
         return cls
 
-    # pylint: disable=import-outside-toplevel
-
     if sys.platform == 'win32': # pragma: cover only win32
-        from .sspi_stub import SSPIAuth
-
         cls = patch('asyncssh.gss_win32.ClientAuth', SSPIAuth)(cls)
         cls = patch('asyncssh.gss_win32.ServerAuth', SSPIAuth)(cls)
     else:
-        from .gssapi_stub import Name, Credentials, RequirementFlag
-        from .gssapi_stub import SecurityContext
-
         cls = patch('asyncssh.gss_unix.Name', Name)(cls)
         cls = patch('asyncssh.gss_unix.Credentials', Credentials)(cls)
         cls = patch('asyncssh.gss_unix.RequirementFlag', RequirementFlag)(cls)

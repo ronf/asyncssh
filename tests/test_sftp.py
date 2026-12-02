@@ -34,6 +34,12 @@ import time
 import unittest
 from unittest.mock import patch
 
+try:
+    import grp
+    import pwd
+except ImportError: # pragma: no cover
+    grp = pwd = None
+
 import asyncssh
 
 from asyncssh import SFTPError, SFTPNoSuchFile, SFTPPermissionDenied
@@ -102,25 +108,13 @@ def tuple_to_nsec(sec, nsec):
 def lookup_user(uid):
     """Return the user name associated with a uid"""
 
-    try:
-        # pylint: disable=import-outside-toplevel
-        import pwd
-
-        return pwd.getpwuid(uid).pw_name
-    except ImportError: # pragma: no cover
-        return ''
+    return pwd.getpwuid(uid).pw_name if pwd else ''
 
 
 def lookup_group(gid):
     """Return the group name associated with a gid"""
 
-    try:
-        # pylint: disable=import-outside-toplevel
-        import grp
-
-        return grp.getgrgid(gid).gr_name
-    except ImportError: # pragma: no cover
-        return ''
+    return grp.getgrgid(gid).gr_name if grp else ''
 
 
 def remove(files):

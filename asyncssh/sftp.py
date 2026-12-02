@@ -117,6 +117,13 @@ from .packet import PacketDecodeError, SSHPacket, SSHPacketLogger
 
 from .version import __author__, __version__
 
+try:
+    import grp
+    import pwd
+    _pwd_available = True
+except ImportError: # pragma: no cover
+    _pwd_available = False
+
 _pywin32_available = False
 
 if sys.platform == 'win32': # pragma: cover only win32
@@ -480,10 +487,11 @@ def _lookup_uid(user: Optional[str]) -> Optional[int]:
 
     if user is not None:
         try:
-            # pylint: disable=import-outside-toplevel
-            import pwd
+            if not _pwd_available: # pragma: no cover
+                raise KeyError(user)
+
             uid = pwd.getpwnam(user).pw_uid
-        except (ImportError, KeyError):
+        except KeyError:
             try:
                 uid = int(user)
             except ValueError:
@@ -499,10 +507,11 @@ def _lookup_gid(group: Optional[str]) -> Optional[int]:
 
     if group is not None:
         try:
-            # pylint: disable=import-outside-toplevel
-            import grp
+            if not _pwd_available: # pragma: no cover
+                raise KeyError(group)
+
             gid = grp.getgrnam(group).gr_gid
-        except (ImportError, KeyError):
+        except KeyError:
             try:
                 gid = int(group)
             except ValueError:
@@ -518,10 +527,11 @@ def _lookup_user(uid: Optional[int]) -> str:
 
     if uid is not None:
         try:
-            # pylint: disable=import-outside-toplevel
-            import pwd
+            if not _pwd_available: # pragma: no cover
+                raise KeyError(uid)
+
             user = pwd.getpwuid(uid).pw_name
-        except (ImportError, KeyError):
+        except KeyError:
             user = str(uid)
     else:
         user = ''
@@ -534,10 +544,11 @@ def _lookup_group(gid: Optional[int]) -> str:
 
     if gid is not None:
         try:
-            # pylint: disable=import-outside-toplevel
-            import grp
+            if not _pwd_available: # pragma: no cover
+                raise KeyError(gid)
+
             group = grp.getgrgid(gid).gr_name
-        except (ImportError, KeyError):
+        except KeyError:
             group = str(gid)
     else:
         group = ''
