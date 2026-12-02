@@ -25,6 +25,7 @@ import gc
 import unittest
 
 import asyncssh
+from asyncssh import pkcs11
 
 from .pkcs11_stub import pkcs11_available
 from .pkcs11_stub import get_pkcs11_public_keys, get_pkcs11_certs
@@ -155,22 +156,19 @@ class _TestPKCS11Auth(_CheckPKCS11Auth):
     def test_copy_keys(self):
         """Test that copied keys hold their own session reference"""
 
-        # pylint: disable=import-outside-toplevel,protected-access
-        from asyncssh.pkcs11 import SSHPKCS11Session
-
         gc.collect()
-        self.assertEqual(SSHPKCS11Session._sessions, {})
+        self.assertEqual(pkcs11.SSHPKCS11Session.session_count(), 0)
 
         keys = asyncssh.load_pkcs11_keys('xxx')
 
         copies = [copy.copy(key) for key in keys]
         del copies
 
-        self.assertNotEqual(SSHPKCS11Session._sessions, {})
+        self.assertGreater(pkcs11.SSHPKCS11Session.session_count(), 0)
 
         del keys
         gc.collect()
-        self.assertEqual(SSHPKCS11Session._sessions, {})
+        self.assertEqual(pkcs11.SSHPKCS11Session.session_count(), 0)
 
     @asynctest
     async def test_pkcs11_auth(self):

@@ -2827,8 +2827,6 @@ class _TestConnection(ServerTestCase):
     async def test_disconnect_error_in_task(self):
         """Test disconnect error raised in a connection task"""
 
-        # pylint: disable=protected-access
-
         async def _fail_task():
             raise asyncssh.ProtocolError('Task error')
 
@@ -2836,7 +2834,7 @@ class _TestConnection(ServerTestCase):
             await conn.create_task(_fail_task())
 
             # Connection should be closed as soon as the task fails
-            self.assertIsNone(conn._transport)
+            self.assertTrue(conn.is_closed())
 
             # Data received after the connection is closed is ignored
             with patch.object(conn, '_recv_handler') as recv_handler:

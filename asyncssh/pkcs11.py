@@ -154,6 +154,13 @@ if pkcs11_available:
                 session._refcount += 1
                 return session
 
+        @classmethod
+        def session_count(cls) -> int:
+            """Return the number of tokens with an open session"""
+
+            with cls._lock:
+                return len(cls._sessions)
+
         def add_ref(self) -> None:
             """Add a reference to an open session"""
 
