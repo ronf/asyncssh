@@ -297,10 +297,10 @@ class _TestKex(AsyncTestCase):
     async def test_dh_gex_old(self):
         """Unit test old DH group exchange request"""
 
-        register_kex_alg(b'dh-gex-sha1-1024', _KexDHGex, sha1, (1024,), True)
         register_kex_alg(b'dh-gex-sha1-2048', _KexDHGex, sha1, (2048,), True)
+        register_kex_alg(b'dh-gex-sha1-3072', _KexDHGex, sha1, (3072,), True)
 
-        for size in (b'1024', b'2048'):
+        for size in (b'2048', b'3072'):
             with self.subTest('Old DH group exchange', size=size):
                 await self._check_kex(b'dh-gex-sha1-' + size)
 
@@ -308,8 +308,8 @@ class _TestKex(AsyncTestCase):
     async def test_dh_gex(self):
         """Unit test DH group exchange request"""
 
-        register_kex_alg(b'dh-gex-sha1-1024-1536', _KexDHGex, sha1,
-                         (1024, 1536), True)
+        register_kex_alg(b'dh-gex-sha1-2048-2048', _KexDHGex, sha1,
+                         (2048, 2048), True)
         register_kex_alg(b'dh-gex-sha1-1536-3072', _KexDHGex, sha1,
                          (1536, 3072), True)
         register_kex_alg(b'dh-gex-sha1-2560-2560', _KexDHGex, sha1,
@@ -321,7 +321,7 @@ class _TestKex(AsyncTestCase):
         register_kex_alg(b'dh-gex-sha1-3500-4500', _KexDHGex, sha1,
                          (3500, 4500, 3500), True)
 
-        for size in (b'1024-1536', b'1536-3072', b'2560-2560',
+        for size in (b'2048-2048', b'1536-3072', b'2560-2560',
                      b'2560-4096', b'9216-9216', b'3500-4500'):
             with self.subTest('DH group exchange', size=size):
                 await self._check_kex(b'dh-gex-sha1-' + size)
@@ -330,7 +330,8 @@ class _TestKex(AsyncTestCase):
     async def test_dh_gex_no_group(self):
         """Unit test DH group exchange with no group in requested range"""
 
-        for sizes in ((512, 512, 768), (3500, 3500, 4000),
+        for sizes in ((512, 512, 768), (1024, 1024, 1536),
+                      (3500, 3500, 4000),
                       (4096, 4096, 2048)):
             with self.subTest('No DH group in range', sizes=sizes):
                 client_conn, server_conn = _KexClientStub.make_pair(
@@ -397,7 +398,7 @@ class _TestKex(AsyncTestCase):
 
         with self.subTest('Group too small'):
             with self.assertRaises(asyncssh.KeyExchangeFailed):
-                await client_conn.simulate_dh_gex_group((1 << 511) + 1, 2)
+                await client_conn.simulate_dh_gex_group((1 << 2046) + 1, 2)
 
         with self.subTest('Group too large'):
             with self.assertRaises(asyncssh.KeyExchangeFailed):
