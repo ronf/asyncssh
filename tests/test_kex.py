@@ -42,6 +42,7 @@ from asyncssh.kex_rsa import MSG_KEXRSA_DONE
 from asyncssh.gss import GSSClient, GSSServer
 from asyncssh.kex import register_kex_alg, get_kex_algs, get_kex
 from asyncssh.packet import SSHPacket, Boolean, Byte, MPInt, String
+from asyncssh.packet import UInt32
 from asyncssh.public_key import decode_ssh_public_key
 
 from .util import asynctest, get_test_key, gss_available, patch_gss
@@ -317,11 +318,31 @@ class _TestKex(AsyncTestCase):
                          (2560, 4096), True)
         register_kex_alg(b'dh-gex-sha1-9216-9216', _KexDHGex, sha1,
                          (9216, 9216), True)
+        register_kex_alg(b'dh-gex-sha1-3500-4500', _KexDHGex, sha1,
+                         (3500, 4500, 3500), True)
 
         for size in (b'1024-1536', b'1536-3072', b'2560-2560',
-                     b'2560-4096', b'9216-9216'):
-            with self.subTest('Old DH group exchange', size=size):
+                     b'2560-4096', b'9216-9216', b'3500-4500'):
+            with self.subTest('DH group exchange', size=size):
                 await self._check_kex(b'dh-gex-sha1-' + size)
+
+    @asynctest
+    async def test_dh_gex_no_group(self):
+        """Unit test DH group exchange with no group in requested range"""
+
+        for sizes in ((512, 512, 768), (3500, 3500, 4000),
+                      (4096, 4096, 2048)):
+            with self.subTest('No DH group in range', sizes=sizes):
+                client_conn, server_conn = _KexClientStub.make_pair(
+                    b'diffie-hellman-group-exchange-sha1')
+
+                with self.assertRaises(asyncssh.KeyExchangeFailed):
+                    await server_conn.process_packet(
+                        Byte(MSG_KEX_DH_GEX_REQUEST) +
+                        b''.join(UInt32(size) for size in sizes))
+
+                client_conn.close()
+                server_conn.close()
 
     @asynctest
     async def test_dh_errors(self):
@@ -373,6 +394,14 @@ class _TestKex(AsyncTestCase):
         with self.subTest('Group sent to server'):
             with self.assertRaises(asyncssh.ProtocolError):
                 await server_conn.simulate_dh_gex_group(1, 2)
+
+        with self.subTest('Group too small'):
+            with self.assertRaises(asyncssh.KeyExchangeFailed):
+                await client_conn.simulate_dh_gex_group((1 << 511) + 1, 2)
+
+        with self.subTest('Group too large'):
+            with self.assertRaises(asyncssh.KeyExchangeFailed):
+                await client_conn.simulate_dh_gex_group((1 << 8192) + 1, 2)
 
         with self.subTest('Init sent to client'):
             with self.assertRaises(asyncssh.ProtocolError):

@@ -318,11 +318,13 @@ class _KexDHGex(_KexDHBase):
 
     def __init__(self, alg: bytes, conn: 'SSHConnection', hash_alg: HashType,
                  preferred_size: Optional[int] = None,
-                 max_size: Optional[int] = None):
+                 max_size: Optional[int] = None,
+                 min_size: Optional[int] = None):
         super().__init__(alg, conn, hash_alg)
 
         self._pref_size = preferred_size
         self._max_size = max_size
+        self._min_size = min_size
 
     def _send_request(self) -> None:
         """Send a DH gex request message"""
@@ -333,7 +335,7 @@ class _KexDHGex(_KexDHBase):
             args = UInt32(self._pref_size)
         else:
             pkttype = self._request_type
-            args = (UInt32(KEX_DH_GEX_MIN_SIZE) +
+            args = (UInt32(self._min_size or KEX_DH_GEX_MIN_SIZE) +
                     UInt32(self._pref_size or KEX_DH_GEX_PREFERRED_SIZE) +
                     UInt32(self._max_size or KEX_DH_GEX_MAX_SIZE))
 
@@ -353,25 +355,24 @@ class _KexDHGex(_KexDHBase):
         self._gex_data = packet.get_remaining_payload()
 
         if pkttype == MSG_KEX_DH_GEX_REQUEST_OLD:
+            min_size = KEX_DH_GEX_MIN_SIZE
             preferred_size = packet.get_uint32()
             max_size = KEX_DH_GEX_MAX_SIZE
         else:
-            _ = packet.get_uint32()
+            min_size = packet.get_uint32()
             preferred_size = packet.get_uint32()
             max_size = packet.get_uint32()
 
         packet.check_end()
 
-        g, p = _group1_g, _group1_p
+        groups = [group for group in _dh_gex_groups
+                  if min_size <= group[0] <= max_size]
 
-        for gex_size, gex_g, gex_p in _dh_gex_groups:
-            if gex_size > max_size:
-                break
-            else:
-                g, p = gex_g, gex_p
+        if not groups:
+            raise KeyExchangeFailed('No DH group in requested size range')
 
-                if gex_size >= preferred_size:
-                    break
+        _, g, p = next((group for group in groups
+                        if group[0] >= preferred_size), groups[-1])
 
         self._init_group(g, p)
         self._gex_data += MPInt(p) + MPInt(g)
@@ -390,6 +391,12 @@ class _KexDHGex(_KexDHBase):
         p = packet.get_mpint()
         g = packet.get_mpint()
         packet.check_end()
+
+        min_size = self._min_size or KEX_DH_GEX_MIN_SIZE
+        max_size = self._max_size or KEX_DH_GEX_MAX_SIZE
+
+        if not min_size <= p.bit_length() <= max_size:
+            raise KeyExchangeFailed('DH group size out of requested range')
 
         self._init_group(g, p)
         self._gex_data += MPInt(p) + MPInt(g)
