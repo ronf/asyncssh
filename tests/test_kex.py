@@ -648,6 +648,54 @@ class _TestKex(AsyncTestCase):
         client_conn.close()
         server_conn.close()
 
+    @unittest.skipUnless(mlkem_available, 'ML-KEM not available')
+    @asynctest
+    async def test_mlkem_errors(self):
+        """Unit test error conditions in pure ML-KEM key exchange"""
+
+        for alg, pq_alg_name in ((b'mlkem768-sha256', b'mlkem768'),
+                                 (b'mlkem1024-sha384', b'mlkem1024')):
+            mlkem = MLKEM(pq_alg_name)
+            pub = mlkem.get_public()
+
+            # Set the first coefficient of the public key to a value
+            # which is out of range, which FIPS 203 requires rejecting
+            bad_pub = b'\xff' + bytes((pub[1] | 0x0f,)) + pub[2:]
+
+            client_conn, server_conn = _KexClientStub.make_pair(alg)
+            host_key = server_conn.get_server_host_key()
+
+            with self.subTest('Init sent to client', alg=alg):
+                with self.assertRaises(asyncssh.ProtocolError):
+                    await client_conn.simulate_ecdh_init(pub)
+
+            with self.subTest('Invalid client public key length', alg=alg):
+                with self.assertRaises(asyncssh.KeyExchangeFailed):
+                    await server_conn.simulate_ecdh_init(pub[:-1])
+
+            with self.subTest('Invalid client public key value', alg=alg):
+                with self.assertRaises(asyncssh.KeyExchangeFailed):
+                    await server_conn.simulate_ecdh_init(bad_pub)
+
+            with self.subTest('Reply sent to server', alg=alg):
+                with self.assertRaises(asyncssh.ProtocolError):
+                    await server_conn.simulate_ecdh_reply(b'', b'', b'')
+
+            with self.subTest('Invalid server ciphertext length', alg=alg):
+                with self.assertRaises(asyncssh.KeyExchangeFailed):
+                    ciphertext = (mlkem.ciphertext_bytes - 1) * b'\0'
+                    await client_conn.simulate_ecdh_reply(
+                        host_key.public_data, ciphertext, b'')
+
+            with self.subTest('Invalid signature', alg=alg):
+                with self.assertRaises(asyncssh.KeyExchangeFailed):
+                    _, ciphertext = mlkem.encaps(pub)
+                    await client_conn.simulate_ecdh_reply(
+                        host_key.public_data, ciphertext, b'')
+
+            client_conn.close()
+            server_conn.close()
+
     @unittest.skipUnless(sntrup_available, 'SNTRUP761 not available')
     @asynctest
     async def test_sntrup761dh_errors(self):

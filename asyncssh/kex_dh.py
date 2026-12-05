@@ -78,6 +78,10 @@ MSG_KEX_DH_GEX_REQUEST     = 34
 MSG_KEX_ECDH_INIT          = 30
 MSG_KEX_ECDH_REPLY         = 31
 
+# SSH KEX KEM message values
+MSG_KEX_KEM_INIT           = 30
+MSG_KEX_KEM_REPLY          = 31
+
 # SSH KEXGSS message values
 MSG_KEXGSS_INIT            = 30
 MSG_KEXGSS_CONTINUE        = 31
@@ -536,6 +540,78 @@ class _KexHybridECDH(_KexECDH):
         return String(self._hash_alg(pq_secret + ec_shared).digest())
 
 
+class _KexKEM(_KexDHBase):
+    """Handler for pure post-quantum KEM key exchange"""
+
+    _handler_names = get_symbol_names(globals(), 'MSG_KEX_KEM_')
+
+    _init_type = MSG_KEX_KEM_INIT
+    _reply_type = MSG_KEX_KEM_REPLY
+
+    def __init__(self, alg: bytes, conn: 'SSHConnection', hash_alg: HashType,
+                 pq_class: PQClass, pq_alg_name: bytes):
+        super().__init__(alg, conn, hash_alg)
+
+        self._pq = pq_class(pq_alg_name)
+        self._client_pub = self._pq.get_public() if conn.is_client() else b''
+        self._server_ciphertext = b''
+
+    def _parse_client_key(self, packet: SSHPacket) -> None:
+        """Parse a KEM client public key"""
+
+        self._client_pub = packet.get_string()
+
+    def _parse_server_key(self, packet: SSHPacket) -> None:
+        """Parse a KEM server ciphertext"""
+
+        self._server_ciphertext = packet.get_string()
+
+    def _format_client_key(self) -> bytes:
+        """Format a KEM client public key"""
+
+        return String(self._client_pub)
+
+    def _format_server_key(self) -> bytes:
+        """Format a KEM server ciphertext"""
+
+        return String(self._server_ciphertext)
+
+    def _compute_client_shared(self) -> bytes:
+        """Compute client shared key"""
+
+        # The ciphertext length is checked before decapsulation, and
+        # failures are reported as key exchange failures, as the spec
+        # requires
+
+        try:
+            secret = self._pq.decaps(self._server_ciphertext)
+        except ValueError:
+            raise KeyExchangeFailed('Invalid KEM server ciphertext') from None
+
+        return String(secret)
+
+    def _compute_server_shared(self) -> bytes:
+        """Compute server shared key"""
+
+        try:
+            secret, self._server_ciphertext = self._pq.encaps(self._client_pub)
+        except ValueError:
+            raise KeyExchangeFailed('Invalid KEM client public key') from None
+
+        return String(secret)
+
+    async def start(self) -> None:
+        """Start KEM key exchange"""
+
+        if self._conn.is_client():
+            self._send_init()
+
+    _packet_handlers: Mapping[int, PacketHandler] = {
+        MSG_KEX_KEM_INIT:  _KexDHBase._process_init,
+        MSG_KEX_KEM_REPLY: _KexDHBase._process_reply
+    }
+
+
 class _KexGSSBase(_KexDHBase):
     """Handler for GSS key exchange"""
 
@@ -793,6 +869,13 @@ def register_algorithms() -> None:
                          (MLKEM, b'mlkem1024', ECDH, b'nistp384'), True)
         register_kex_alg(b'mlkem768nistp256-sha256', _KexHybridECDH, sha256,
                          (MLKEM, b'mlkem768', ECDH, b'nistp256'), True)
+
+        # Pure ML-KEM key exchange isn't combined with a traditional
+        # algorithm, so it is supported but not enabled by default
+        register_kex_alg(b'mlkem768-sha256', _KexKEM, sha256,
+                         (MLKEM, b'mlkem768'), False)
+        register_kex_alg(b'mlkem1024-sha384', _KexKEM, sha384,
+                         (MLKEM, b'mlkem1024'), False)
 
     if curve25519_available: # pragma: no branch
         if sntrup_available: # pragma: no branch
