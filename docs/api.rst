@@ -2411,6 +2411,8 @@ the post-quantum ones, since GSS may be the only way to verify the server.
 The following key exchange algorithms are supported by AsyncSSH, but
 disabled by default:
 
+  | mlkem768-sha256
+  | mlkem1024-sha384
   | gss-gex-sha1
   | gss-group1-sha1
   | diffie-hellman-group-exchange-sha224\@ssh.com
