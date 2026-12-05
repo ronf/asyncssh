@@ -51,7 +51,7 @@ except ImportError: # pragma: no cover
 
 from .asn1 import ASN1DecodeError, BitString, ObjectIdentifier
 from .asn1 import der_encode, der_decode, der_decode_partial
-from .crypto import CryptoKey, PyCAKey
+from .crypto import CryptoKey, ModernCryptoKey, PyCAKey
 from .encryption import get_encryption_params, get_encryption
 from .misc import AbsTime, BytesOrStr, DefTuple, FilePath, IPNetwork
 from .misc import ip_network, parse_time, read_file, write_file
@@ -125,6 +125,7 @@ _default_public_key_algs: List[bytes] = []
 
 _ca_sig_algs: List[bytes] = []
 _default_ca_sig_algs: List[bytes] = []
+_x509_sig_alg_map: Dict[bytes, bytes] = {}
 
 _certificate_algs: List[bytes] = []
 _default_certificate_algs: List[bytes] = []
@@ -272,6 +273,7 @@ class SSHKey:
     default_cert_sig_algorithms: Sequence[bytes] = ()
     cert_algorithms: Sequence[bytes] = ()
     x509_algorithms: Sequence[bytes] = ()
+    x509_cert_algorithm: bytes = b''
     all_sig_algorithms: Set[bytes] = set()
     default_x509_hash: str = ''
     pem_name: bytes = b''
@@ -595,7 +597,7 @@ class SSHKey:
         """Return an SSH-encoded signature of the specified data"""
 
         if sig_algorithm.startswith(b'x509v3-'):
-            sig_algorithm = sig_algorithm[7:]
+            sig_algorithm = get_signature_alg(sig_algorithm)
 
         if sig_algorithm not in self.all_sig_algorithms:
             raise ValueError('Unrecognized signature algorithm')
@@ -1384,6 +1386,107 @@ class SSHKey:
         write_file(filename, self.export_public_key(*args, **kwargs), 'ab')
 
 
+class ModernSSHKey(SSHKey):
+    """Parent class for modern keys with private/public value fields"""
+
+    _key: ModernCryptoKey
+
+    def __eq__(self, other: object) -> bool:
+        return (isinstance(other, type(self)) and
+                self.public_value == other.public_value and
+                self.private_value == other.private_value)
+
+    def __hash__(self) -> int:
+        return hash((self.public_value, self.private_value))
+
+    @property
+    def private_value(self) -> Optional[bytes]:
+        """Return private value as bytes"""
+
+        return self._key.private_value
+
+    @property
+    def public_value(self) -> bytes:
+        """Return public value as bytes"""
+
+        return self._key.public_value
+
+    @classmethod
+    def generate(cls, algorithm: bytes, **kwargs) -> SSHKey:
+        """Generate a new SSH private key"""
+
+        raise NotImplementedError
+
+    @classmethod
+    def make_private(cls, key_params: object) -> SSHKey:
+        """Construct a private key"""
+
+        raise NotImplementedError
+
+    @classmethod
+    def make_public(cls, key_params: object) -> SSHKey:
+        """Construct a public key"""
+
+        raise NotImplementedError
+
+    @classmethod
+    def decode_ssh_private(cls, packet: SSHPacket) -> object:
+        """Decode an SSH format private key"""
+
+        public_value = packet.get_string()
+        private_value = packet.get_string()
+
+        return (private_value[:-len(public_value)],)
+
+    @classmethod
+    def decode_ssh_public(cls, packet: SSHPacket) -> object:
+        """Decode an SSH format public key"""
+
+        public_value = packet.get_string()
+
+        return (public_value,)
+
+    def encode_ssh_private(self) -> bytes:
+        """Export parameters associated with an OpenSSH private key"""
+
+        if self.private_value is None:
+            raise KeyExportError('Key is not private')
+
+        return b''.join((String(self.public_value),
+                         String(self.private_value + self.public_value)))
+
+    def encode_ssh_public(self) -> bytes:
+        """Export parameters associated with an OpenSSH public key"""
+
+        return String(self.public_value)
+
+    def encode_agent_cert_private(self) -> bytes:
+        """Encode certificate private key data for agent"""
+
+        return self.encode_ssh_private()
+
+    def sign_ssh(self, data: bytes, sig_algorithm: bytes) -> bytes:
+        """Compute an SSH-encoded signature of the specified data"""
+
+        # pylint: disable=unused-argument
+
+        if not self.private_value:
+            raise ValueError('Private key needed for signing')
+
+        return String(self._key.sign(data))
+
+    def verify_ssh(self, data: bytes, sig_algorithm: bytes,
+                   packet: SSHPacket) -> bool:
+        """Verify an SSH-encoded signature of the specified data"""
+
+        # pylint: disable=unused-argument
+
+        sig = packet.get_string()
+        packet.check_end()
+
+        return self._key.verify(data, sig)
+
+
 class SSHCertificate:
     """Parent class which holds an SSH certificate"""
 
@@ -1915,7 +2018,9 @@ class SSHX509Certificate(SSHCertificate):
 
     def __init__(self, key: SSHKey, x509_cert: 'X509Certificate',
                  comment: _Comment = None):
-        super().__init__(b'x509v3-' + key.algorithm, key.x509_algorithms,
+        algorithm = key.x509_cert_algorithm or b'x509v3-' + key.algorithm
+
+        super().__init__(algorithm, key.x509_algorithms,
                          key.x509_algorithms, key, x509_cert.data,
                          x509_cert.comment or comment)
 
@@ -3048,11 +3153,14 @@ def register_certificate_alg(version: int, algorithm: bytes,
         (cert_algorithm, cert_handler)
 
 
-def register_x509_certificate_alg(cert_algorithm: bytes, default: bool) -> None:
+def register_x509_certificate_alg(cert_algorithm: bytes, default: bool,
+                                  sig_algorithm: bytes = b'') -> None:
     """Register a new X.509 certificate algorithm"""
 
     if _x509_available: # pragma: no branch
         _x509_certificate_algs.append(cert_algorithm)
+        _x509_sig_alg_map[cert_algorithm] = \
+            sig_algorithm or cert_algorithm[7:]
 
         if default:
             _default_x509_certificate_algs.append(cert_algorithm)
@@ -3112,7 +3220,7 @@ def get_signature_alg(algorithm: bytes) -> bytes:
     """Return the signature algorithm used by a public key algorithm"""
 
     if algorithm.startswith(b'x509v3-'):
-        return algorithm[7:]
+        return _x509_sig_alg_map.get(algorithm, algorithm[7:])
     else:
         return _certificate_sig_alg_map.get(algorithm, algorithm)
 
@@ -3169,8 +3277,9 @@ def generate_private_key(alg_name: str, comment: _Comment = None,
 
            ssh-dss, ssh-rsa, ecdsa-sha2-nistp256, ecdsa-sha2-nistp384,
            ecdsa-sha2-nistp521, ecdsa-sha2-1.3.132.0.10, ssh-ed25519,
-           ssh-ed448, sk-ecdsa-sha2-nistp256\\@openssh.com,
-           sk-ssh-ed25519\\@openssh.com
+           ssh-ed448, ssh-mldsa-44, ssh-mldsa-65, ssh-mldsa-87,
+           ssh-mldsa44-ed25519, ssh-mldsa87-p384,
+           sk-ecdsa-sha2-nistp256\\@openssh.com, sk-ssh-ed25519\\@openssh.com
 
        For dss keys, no parameters are supported. The key size is fixed at
        1024 bits due to the use of SHA1 signatures.
@@ -3185,6 +3294,9 @@ def generate_private_key(alg_name: str, comment: _Comment = None,
 
        For ed25519 and ed448 keys, no parameters are supported. The key size
        is fixed by the algorithms at 256 bits and 448 bits, respectively.
+
+       For ML-DSA keys, no parameters are supported. The parameter set to
+       use is part of the SSH algorithm name.
 
        For sk keys, the application name to associate with the generated key
        can be specified using the ``application`` parameter. It defaults to

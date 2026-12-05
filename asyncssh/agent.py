@@ -35,7 +35,7 @@ from .packet import Boolean, Byte, String, UInt32
 from .packet import PacketDecodeError, SSHPacket
 from .public_key import KeyImportError, KeyPairListArg, SSHCertificate
 from .public_key import SSHKeyPair, SSHX509Certificate, SSHX509CertificateChain
-from .public_key import import_certificate
+from .public_key import get_signature_alg, import_certificate
 from .public_key import load_default_keypairs, load_keypairs
 
 if TYPE_CHECKING:
@@ -189,7 +189,8 @@ class SSHAgentKeyPair(SSHKeyPair):
             # algorithms, so replace the name returned by the agent
             packet = SSHPacket(sig)
             packet.get_string()
-            sig = String(self.sig_algorithm[7:]) + packet.get_remaining_payload()
+            sig = String(get_signature_alg(self.sig_algorithm)) + \
+                packet.get_remaining_payload()
 
         return sig
 

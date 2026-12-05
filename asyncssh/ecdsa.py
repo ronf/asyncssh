@@ -24,7 +24,7 @@ from typing import Dict, Optional, Tuple, Union, cast
 
 from .asn1 import ASN1DecodeError, BitString, ObjectIdentifier, TaggedDERObject
 from .asn1 import der_encode, der_decode
-from .crypto import CryptoKey, ECDSAPrivateKey, ECDSAPublicKey
+from .crypto import ECDSAPrivateKey, ECDSAPublicKey, ModernCryptoKey
 from .crypto import lookup_ec_curve_by_params
 from .packet import MPInt, String, SSHPacket
 from .public_key import SSHKey, SSHOpenSSHCertificateV01
@@ -58,7 +58,7 @@ class _ECKey(SSHKey):
     pem_name = b'EC'
     pkcs8_oid = ObjectIdentifier('1.2.840.10045.2.1')
 
-    def __init__(self, key: CryptoKey):
+    def __init__(self, key: ModernCryptoKey):
         super().__init__(key)
 
         self.algorithm = b'ecdsa-sha2-' + self._key.curve_id

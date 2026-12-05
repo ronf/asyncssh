@@ -109,7 +109,8 @@ class DSAPrivateKey(_DSAKey):
 
         return cls(priv_key, params, pub, priv)
 
-    def sign(self, data: bytes, hash_name: str = '') -> bytes:
+    def sign(self, data: bytes, hash_name: str = '',
+             context: bytes = b'') -> bytes:
         """Sign a block of data"""
 
         priv_key = cast('dsa.DSAPrivateKey', self.pyca_key)
@@ -133,7 +134,8 @@ class DSAPublicKey(_DSAKey):
 
         return cls(pub_key, params, pub)
 
-    def verify(self, data: bytes, sig: bytes, hash_name: str = '') -> bool:
+    def verify(self, data: bytes, sig: bytes, hash_name: str = '',
+               context: bytes = b'') -> bool:
         """Verify the signature on a block of data"""
 
         try:

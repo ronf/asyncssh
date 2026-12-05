@@ -36,7 +36,9 @@ from .ec_params import lookup_ec_curve_by_params
 
 from .kdf import pbkdf2_hmac
 
-from .misc import CryptoKey, PyCAKey
+from .misc import CryptoKey, ModernCryptoKey, PyCAKey
+
+from .mldsa import mldsa_available, MLDSAPrivateKey, MLDSAPublicKey
 
 from .rsa import RSAPrivateKey, RSAPublicKey
 

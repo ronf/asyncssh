@@ -367,6 +367,12 @@ def run(cmd):
         raise
 
 
+try:
+    openssh_key_algs = run('ssh -Q key').split()
+except subprocess.CalledProcessError: # pragma: no cover
+    openssh_key_algs = []
+
+
 def try_remove(filename):
     """Try to remove a file, ignoring errors"""
 

@@ -68,6 +68,7 @@ Features
 
 * Many types and formats of `public keys and certificates`__
 
+  * Including support for pure and hybrid post-quantum ML-DSA algorithms
   * Including OpenSSH-compatible support for U2F and FIDO2 security keys
   * Including PKCS#11 support for accessing PIV security tokens
   * Including support for X.509 certificates as defined in RFC 6187

@@ -27,7 +27,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.hazmat.primitives.serialization import PublicFormat
 
-from .misc import CryptoKey, PyCAKey, hashes
+from .misc import ModernCryptoKey, PyCAKey, hashes
 
 
 _curves: Mapping[bytes, Type[ec.EllipticCurve]] = {
@@ -38,7 +38,7 @@ _curves: Mapping[bytes, Type[ec.EllipticCurve]] = {
 }
 
 
-class _ECKey(CryptoKey):
+class _ECKey(ModernCryptoKey):
     """Base class for shim around PyCA for EC keys"""
 
     def __init__(self, pyca_key: PyCAKey, curve_id: bytes,
@@ -118,12 +118,27 @@ class ECDSAPrivateKey(_ECKey):
         return cls(priv_key, curve_id, pub, public_value, priv)
 
     @classmethod
+    def derive(cls, curve_id: bytes, private_value: int) -> 'ECDSAPrivateKey':
+        """Construct an ECDSA private key from only its private value"""
+
+        curve = cls.lookup_curve(curve_id)
+
+        return cls._from_pyca(curve_id,
+                              ec.derive_private_key(private_value, curve()))
+
+    @classmethod
     def generate(cls, curve_id: bytes) -> 'ECDSAPrivateKey':
         """Generate a new ECDSA private key"""
 
         curve = cls.lookup_curve(curve_id)
 
-        priv_key = ec.generate_private_key(curve())
+        return cls._from_pyca(curve_id, ec.generate_private_key(curve()))
+
+    @classmethod
+    def _from_pyca(cls, curve_id: bytes,
+                   priv_key: ec.EllipticCurvePrivateKey) -> 'ECDSAPrivateKey':
+        """Construct an ECDSA private key from a PyCA private key"""
+
         priv = priv_key.private_numbers()
 
         pub_key = priv_key.public_key()
@@ -134,7 +149,8 @@ class ECDSAPrivateKey(_ECKey):
 
         return cls(priv_key, curve_id, pub, public_value, priv)
 
-    def sign(self, data: bytes, hash_name: str = '') -> bytes:
+    def sign(self, data: bytes, hash_name: str = '',
+             context: bytes = b'') -> bytes:
         """Sign a block of data"""
 
         priv_key = cast('ec.EllipticCurvePrivateKey', self.pyca_key)
@@ -157,7 +173,8 @@ class ECDSAPublicKey(_ECKey):
 
         return cls(pub_key, curve_id, pub, public_value)
 
-    def verify(self, data: bytes, sig: bytes, hash_name: str = '') -> bool:
+    def verify(self, data: bytes, sig: bytes, hash_name: str = '',
+               context: bytes = b'') -> bool:
         """Verify the signature on a block of data"""
 
         try:

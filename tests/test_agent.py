@@ -36,14 +36,21 @@ from asyncssh.agent import SSH_AGENT_SUCCESS, SSH_AGENT_FAILURE
 from asyncssh.agent import SSH_AGENT_IDENTITIES_ANSWER
 from asyncssh.agent import SSH_AGENT_EXTENSION_FAILURE
 from asyncssh.agent import SSH_AGENT_EXTENSION_RESPONSE
-from asyncssh.crypto import ed25519_available
+from asyncssh.crypto import ed25519_available, mldsa_available
 from asyncssh.forward import SSHForwarder
 from asyncssh.packet import Byte, String, UInt32, SSHPacket
 from asyncssh.public_key import get_signature_alg
 
 from .sk_stub import sk_available, patch_sk
 from .util import AsyncTestCase, asynctest, get_test_key, try_remove
-from .util import start_ssh_agent, x509_available
+from .util import openssh_key_algs, start_ssh_agent, x509_available
+
+
+_agent_mldsa44_ed25519 = (mldsa_available and ed25519_available and
+                          b'ssh-mldsa44-ed25519-cert' in openssh_key_algs)
+
+_agent_mldsa87_p384 = (mldsa_available and
+                       b'ssh-mldsa87-p384-cert' in openssh_key_algs)
 
 
 def agent_test(func):
@@ -215,6 +222,12 @@ class _TestAgent(AsyncTestCase):
 
         if ed25519_available: # pragma: no branch
             algs.append('ssh-ed25519')
+
+        if _agent_mldsa44_ed25519: # pragma: no cover
+            algs.append('ssh-mldsa44-ed25519')
+
+        if _agent_mldsa87_p384: # pragma: no cover
+            algs.append('ssh-mldsa87-p384')
 
         for alg_name in algs:
             key = get_test_key(alg_name)
