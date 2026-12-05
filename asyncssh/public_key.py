@@ -405,7 +405,7 @@ class SSHKey:
                              'valid after time')
 
         if hash_name == ():
-            hash_name = key.default_x509_hash
+            hash_name = self.default_x509_hash
 
         if comment == ():
             comment = key.get_comment_bytes()

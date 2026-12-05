@@ -2600,3 +2600,24 @@ class _TestPublicKeyTopLevel(TempDirTestCase):
 
             cert2 = asyncssh.read_certificate('cert')
             self.assertEqual(str(cert2.subject), 'OU=user')
+
+    @unittest.skipUnless(x509_available, 'x509 not available')
+    def test_x509_certificate_default_hash(self):
+        """Test default X.509 hash with different CA and subject key types"""
+
+        alg_names = ['ssh-rsa', 'ecdsa-sha2-nistp256']
+
+        if ed25519_available: # pragma: no branch
+            alg_names.append('ssh-ed25519')
+
+        for ca_alg in alg_names:
+            ca_key = get_test_key(ca_alg)
+            ca_cert = ca_key.generate_x509_ca_certificate(ca_key, 'OU=CA')
+
+            for user_alg in alg_names:
+                with self.subTest(ca_alg=ca_alg, user_alg=user_alg):
+                    user_key = get_test_key(user_alg).convert_to_public()
+                    cert = ca_key.generate_x509_user_certificate(
+                        user_key, 'OU=user', 'OU=CA')
+
+                    cert.validate_chain([], [ca_cert], [], 'secureShellClient')
