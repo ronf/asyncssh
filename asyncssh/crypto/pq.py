@@ -22,6 +22,7 @@
 
 import ctypes
 import ctypes.util
+import sys
 from typing import Mapping, Optional, Protocol, Tuple, Type, Union
 
 from cryptography.hazmat.backends.openssl import backend
@@ -193,17 +194,29 @@ SNTRUP = _OQSKEM
 if backend.mlkem_supported(): # pragma: no branch
     mlkem_available = True
 
-for lib in ('oqs', 'liboqs'):
-    _oqs_lib = ctypes.util.find_library(lib)
+_OQS_LIBS = ('oqs', 'liboqs')
+
+if sys.platform == 'win32':
+    for lib in _OQS_LIBS: # pragma: no branch
+        try:
+            _oqs = ctypes.CDLL(lib)
+            break
+        except OSError: # pragma: no cover
+            pass
+
+if not _oqs:
+    for lib in _OQS_LIBS:
+        _oqs_lib = ctypes.util.find_library(lib)
+
+        if _oqs_lib: # pragma: no branch
+            break
+    else: # pragma: no cover
+        _oqs_lib = None
 
     if _oqs_lib: # pragma: no branch
-        break
-else: # pragma: no cover
-    _oqs_lib = None
+        _oqs = ctypes.cdll.LoadLibrary(_oqs_lib)
 
-if _oqs_lib: # pragma: no branch
-    _oqs = ctypes.cdll.LoadLibrary(_oqs_lib)
-
+if _oqs: # pragma: no branch
     if not mlkem_available: # pragma: no cover
         mlkem_available = (hasattr(_oqs, 'OQS_KEM_ml_kem_768_keypair') or
                            hasattr(_oqs, 'OQS_KEM_ml_kem_768_ipd_keypair'))
