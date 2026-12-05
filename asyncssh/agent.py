@@ -25,7 +25,7 @@ import os
 import sys
 from types import TracebackType
 from typing import TYPE_CHECKING, List, Optional, Protocol, Sequence, Tuple
-from typing import Type, Union
+from typing import Type, Union, cast
 from typing_extensions import Self
 
 from .forward import SSHForwarder
@@ -33,7 +33,9 @@ from .listener import SSHForwardListener
 from .misc import async_context_manager, maybe_wait_closed
 from .packet import Boolean, Byte, String, UInt32
 from .packet import PacketDecodeError, SSHPacket
-from .public_key import KeyPairListArg, SSHCertificate, SSHKeyPair
+from .public_key import KeyImportError, KeyPairListArg, SSHCertificate
+from .public_key import SSHKeyPair, SSHX509Certificate, SSHX509CertificateChain
+from .public_key import import_certificate
 from .public_key import load_default_keypairs, load_keypairs
 
 if TYPE_CHECKING:
@@ -305,6 +307,16 @@ class SSHAgentClient:
                 if identities and key_blob not in identities:
                     continue
 
+                if key_blob[:1] == b'\x30':
+                    # PKIX-SSH reports X.509 identities as a DER-encoded
+                    # certificate rather than as an SSH public key
+                    x509_keypair = self._make_x509_keypair(key_blob, comment)
+
+                    if x509_keypair:
+                        result.append(x509_keypair)
+
+                    continue
+
                 packet = SSHPacket(key_blob)
                 algorithm = packet.get_string()
 
@@ -315,6 +327,22 @@ class SSHAgentClient:
             return result
         else:
             raise ValueError(f'Unknown SSH agent response: {resptype}')
+
+    def _make_x509_keypair(self, key_blob: bytes,
+                           comment: bytes) -> Optional['SSHAgentKeyPair']:
+        """Construct a key pair for an agent X.509 identity"""
+
+        try:
+            cert = cast(SSHX509Certificate, import_certificate(key_blob))
+        except KeyImportError:
+            return None
+
+        keypair = SSHAgentKeyPair(self, cert.key.algorithm,
+                                  cert.key.public_data, comment)
+        keypair.set_certificate(
+            SSHX509CertificateChain.construct_from_certs([cert]))
+
+        return keypair
 
     async def sign(self, key_blob: bytes, data: bytes,
                    flags: int = 0) -> bytes:
@@ -382,6 +410,10 @@ class SSHAgentClient:
         else:
             keypairs = load_default_keypairs(passphrase)
             ignore_failures = True
+
+        # Add X.509 identities last, as PKIX-SSH replaces an X.509
+        # identity when the plain key it contains is added afterward
+        keypairs = sorted(keypairs, key=lambda keypair: keypair.has_x509_chain)
 
         base_constraints = self.encode_constraints(lifetime, confirm)
 
@@ -468,9 +500,16 @@ class SSHAgentClient:
         """
 
         for keypair in keylist:
+            # PKIX-SSH doesn't accept an X.509 certificate chain here,
+            # but finds an X.509 identity by the plain key it contains
+            if keypair.has_x509_chain:
+                key_blob = keypair.key_public_data
+            else:
+                key_blob = keypair.public_data
+
             resptype, resp = \
                 await self._make_request(SSH_AGENTC_REMOVE_IDENTITY,
-                                         String(keypair.public_data))
+                                         String(key_blob))
 
             if resptype == SSH_AGENT_SUCCESS:
                 resp.check_end()

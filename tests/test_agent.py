@@ -25,11 +25,13 @@ import functools
 import os
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 import asyncssh
 
 from asyncssh.agent import SSHAgentBindForwarder, encode_session_bind
-from asyncssh.agent import SSH_AGENTC_EXTENSION
+from asyncssh.agent import SSH_AGENTC_ADD_IDENTITY, SSH_AGENTC_EXTENSION
+from asyncssh.agent import SSH_AGENTC_REMOVE_IDENTITY
 from asyncssh.agent import SSH_AGENT_SUCCESS, SSH_AGENT_FAILURE
 from asyncssh.agent import SSH_AGENT_IDENTITIES_ANSWER
 from asyncssh.agent import SSH_AGENT_EXTENSION_FAILURE
@@ -80,6 +82,44 @@ class _Agent:
 
         await reader.readexactly(4)
         writer.write(self._response)
+        writer.close()
+
+    async def stop(self):
+        """Shut down the mock SSH agent"""
+
+        self._server.close()
+        await self._server.wait_closed()
+
+        try_remove(self._path)
+
+
+class _RecordingAgent:
+    """Mock SSH agent which records requests and reports success"""
+
+    def __init__(self):
+        self.requests = []
+        self._path = None
+        self._server = None
+
+    async def start(self, path):
+        """Start a new recording SSH agent"""
+
+        self._path = path
+
+        self._server = \
+            await asyncio.start_unix_server(self.process_requests, path)
+
+    async def process_requests(self, reader, writer):
+        """Record requests sent to the mock SSH agent"""
+
+        try:
+            while True:
+                length = int.from_bytes(await reader.readexactly(4), 'big')
+                self.requests.append(await reader.readexactly(length))
+                writer.write(String(Byte(SSH_AGENT_SUCCESS)))
+        except asyncio.IncompleteReadError:
+            pass
+
         writer.close()
 
     async def stop(self):
@@ -384,6 +424,107 @@ class _TestAgent(AsyncTestCase):
             await agent.get_keys()
 
         await mock_agent.stop()
+
+    @unittest.skipUnless(x509_available, 'X.509 not available')
+    @asynctest
+    async def test_add_x509_keys(self):
+        """Test adding a key with an X.509 certificate"""
+
+        key = get_test_key('ecdsa-sha2-nistp256')
+        cert = key.generate_x509_user_certificate(key, 'OU=name')
+        x509_keypair = asyncssh.load_keypairs([(key, cert)])[0]
+
+        mock_agent = _RecordingAgent()
+        await mock_agent.start('mock_agent')
+
+        async with asyncssh.connect_agent('mock_agent') as agent:
+            await agent.add_keys([(key, cert)])
+
+        await mock_agent.stop()
+
+        # The plain key is added before the X.509 identity, and the
+        # X.509 certificate follows the private key, as in PKIX-SSH
+        plain_request, x509_request = mock_agent.requests
+
+        packet = SSHPacket(plain_request)
+        self.assertEqual(packet.get_byte(), SSH_AGENTC_ADD_IDENTITY)
+        self.assertEqual(packet.get_string(), key.algorithm)
+
+        packet = SSHPacket(x509_request)
+        self.assertEqual(packet.get_byte(), SSH_AGENTC_ADD_IDENTITY)
+        self.assertEqual(packet.get_string(), x509_keypair.algorithm)
+        self.assertEqual(key.make_private(key.decode_ssh_private(packet)),
+                         key)
+        self.assertEqual(packet.get_string(), x509_keypair.public_data)
+
+    @unittest.skipUnless(x509_available, 'X.509 not available')
+    @asynctest
+    async def test_get_x509_keys(self):
+        """Test getting X.509 identities reported as DER certificates"""
+
+        key = get_test_key('ecdsa-sha2-nistp256')
+        cert = key.generate_x509_user_certificate(key, 'OU=name')
+
+        mock_agent = _Agent(Byte(SSH_AGENT_IDENTITIES_ANSWER) + UInt32(2) +
+                            String(cert.export_certificate('der')) +
+                            String('x509') + String(b'\x30\x00') +
+                            String('invalid'))
+        await mock_agent.start('mock_agent')
+
+        async with asyncssh.connect_agent('mock_agent') as agent:
+            agent_keys = await agent.get_keys()
+
+        await mock_agent.stop()
+
+        self.assertEqual(len(agent_keys), 1)
+
+        agent_key = agent_keys[0]
+        self.assertTrue(agent_key.has_x509_chain)
+        self.assertEqual(agent_key.algorithm, b'x509v3-ecdsa-sha2-nistp256')
+        self.assertEqual(agent_key.key_public_data, key.public_data)
+        self.assertEqual(agent_key.get_comment(), 'x509')
+
+    @asynctest
+    async def test_get_x509_keys_unavailable(self):
+        """Test getting X.509 identities when X.509 isn't available"""
+
+        key = get_test_key('ecdsa-sha2-nistp256')
+
+        mock_agent = _Agent(Byte(SSH_AGENT_IDENTITIES_ANSWER) + UInt32(2) +
+                            String(b'\x30\x03\x02\x01\x00') +
+                            String('x509') + String(key.public_data) +
+                            String('plain'))
+        await mock_agent.start('mock_agent')
+
+        with patch('asyncssh.public_key._x509_available', False):
+            async with asyncssh.connect_agent('mock_agent') as agent:
+                agent_keys = await agent.get_keys()
+
+        await mock_agent.stop()
+
+        self.assertEqual([agent_key.public_data for agent_key in agent_keys],
+                         [key.public_data])
+
+    @unittest.skipUnless(x509_available, 'X.509 not available')
+    @asynctest
+    async def test_remove_x509_keys(self):
+        """Test removing an X.509 identity using its plain key"""
+
+        key = get_test_key('ecdsa-sha2-nistp256')
+        cert = key.generate_x509_user_certificate(key, 'OU=name')
+        x509_keypair = asyncssh.load_keypairs([(key, cert)])[0]
+
+        mock_agent = _RecordingAgent()
+        await mock_agent.start('mock_agent')
+
+        async with asyncssh.connect_agent('mock_agent') as agent:
+            await agent.remove_keys([x509_keypair])
+
+        await mock_agent.stop()
+
+        self.assertEqual(mock_agent.requests,
+                         [Byte(SSH_AGENTC_REMOVE_IDENTITY) +
+                          String(key.public_data)])
 
     @asynctest
     async def test_add_remove_smartcard_keys(self):

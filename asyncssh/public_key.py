@@ -1937,6 +1937,9 @@ class SSHX509Certificate(SSHCertificate):
                            comment: _Comment = None) -> 'SSHX509Certificate':
         """Construct an SSH X.509 certificate from DER data"""
 
+        if not _x509_available:
+            raise KeyImportError('X.509 certificate import not supported')
+
         try:
             x509_cert = import_x509_certificate(data)
             key = import_public_key(x509_cert.key_data)
@@ -2265,7 +2268,10 @@ class SSHLocalKeyPair(SSHKeyPair):
     def get_agent_private_key(self) -> bytes:
         """Return binary encoding of keypair for upload to SSH agent"""
 
-        if self._cert:
+        if self.has_x509_chain:
+            # X.509 certificates follow the private key, as in PKIX-SSH
+            data = self._key.encode_ssh_private() + String(self.public_data)
+        elif self._cert:
             data = String(self.public_data) + \
                        self._key.encode_agent_cert_private()
         else:
