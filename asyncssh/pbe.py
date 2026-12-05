@@ -54,6 +54,7 @@ _P12_DES2       = ObjectIdentifier('1.2.840.113549.1.12.1.4')
 _ES2_CAST128    = ObjectIdentifier('1.2.840.113533.7.66.10')
 _ES2_DES3       = ObjectIdentifier('1.2.840.113549.3.7')
 _ES2_BF         = ObjectIdentifier('1.3.6.1.4.1.3029.1.2')
+_ES2_BF_ALT     = ObjectIdentifier('1.3.6.1.4.1.3029.1.1.2')
 _ES2_DES        = ObjectIdentifier('1.3.14.3.2.7')
 _ES2_AES128     = ObjectIdentifier('2.16.840.1.101.3.4.1.2')
 _ES2_AES192     = ObjectIdentifier('2.16.840.1.101.3.4.1.22')
@@ -551,6 +552,10 @@ _pbes2_cipher_list = (
     ('aes128-cbc',   _ES2_AES128,  _pbes2_iv,  'aes128-cbc'),
     ('aes192-cbc',   _ES2_AES192,  _pbes2_iv,  'aes192-cbc'),
     ('aes256-cbc',   _ES2_AES256,  _pbes2_iv,  'aes256-cbc'),
+    # Accept the cryptlib Blowfish CBC OID used by OpenSSL 4, but
+    # register it first so the older OID OpenSSL 3 understands is
+    # the one used when encrypting
+    ('blowfish-cbc', _ES2_BF_ALT,  _pbes2_iv,  'blowfish-cbc'),
     ('blowfish-cbc', _ES2_BF,      _pbes2_iv,  'blowfish-cbc'),
     ('cast128-cbc',  _ES2_CAST128, _pbes2_iv,  'cast128-cbc'),
     ('des-cbc',      _ES2_DES,     _pbes2_iv,  'des-cbc'),

@@ -66,6 +66,8 @@ _ES2 = ObjectIdentifier('1.2.840.113549.1.5.13')
 _ES2_PBKDF2 = ObjectIdentifier('1.2.840.113549.1.5.12')
 _ES2_AES128 = ObjectIdentifier('2.16.840.1.101.3.4.1.2')
 _ES2_DES3 = ObjectIdentifier('1.2.840.113549.3.7')
+_ES2_BF = ObjectIdentifier('1.3.6.1.4.1.3029.1.2')
+_ES2_BF_ALT = ObjectIdentifier('1.3.6.1.4.1.3029.1.1.2')
 
 try:
     _openssl_version = run('openssl version')
@@ -1680,6 +1682,18 @@ class _TestPublicKey(TempDirTestCase):
 
             if self.single_cipher:
                 break
+
+        with self.subTest('Import PKCS#8 private with alternate '
+                          'Blowfish OID'):
+            data = self.privkey.export_private_key(
+                'pkcs8-der', 'passphrase', 'blowfish-cbc', 'sha1', 2)
+
+            (es2, (kdf, (cipher_oid, iv))), enc_data = der_decode(data)
+            self.assertEqual(cipher_oid, _ES2_BF)
+
+            data = der_encode(((es2, (kdf, (_ES2_BF_ALT, iv))), enc_data))
+            newkey = asyncssh.import_private_key(data, 'passphrase')
+            self.assertEqual(newkey, self.privkey)
 
     def check_pkcs8_public(self):
         """Check PKCS#8 public key format"""
