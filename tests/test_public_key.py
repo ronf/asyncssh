@@ -2792,6 +2792,30 @@ class _TestPublicKeyTopLevel(TempDirTestCase):
                         asyncssh.read_certificate_list('certlist'))
 
     @unittest.skipUnless(x509_available, 'x509 not available')
+    def test_x509_chain_algorithm(self):
+        """Test the algorithm in an X.509 certificate chain"""
+
+        privkey = get_test_key('ssh-rsa')
+        pubkey = privkey.convert_to_public()
+        cert = privkey.generate_x509_user_certificate(pubkey, 'OU=user')
+
+        def _chain(alg):
+            """Return a certificate chain with the requested algorithm"""
+
+            return (String(alg) + UInt32(1) + String(cert.public_data) +
+                    UInt32(0))
+
+        for alg in ('x509v3-ssh-rsa', 'x509v3-rsa2048-sha256'):
+            with self.subTest(alg=alg):
+                chain = decode_ssh_certificate(_chain(alg))
+                self.assertEqual(chain.algorithm, alg.encode())
+
+        for alg in ('x509v3-ecdsa-sha2-nistp256', 'x509v3-ssh-ed25519'):
+            with self.subTest(alg=alg):
+                with self.assertRaises(asyncssh.KeyImportError):
+                    decode_ssh_certificate(_chain(alg))
+
+    @unittest.skipUnless(x509_available, 'x509 not available')
     def test_x509_certificate_default_hash(self):
         """Test default X.509 hash with different CA and subject key types"""
 

@@ -2037,7 +2037,12 @@ class SSHX509CertificateChain(SSHCertificate):
         if not certs:
             raise KeyImportError('No certificates present')
 
-        return cls(algorithm, certs, ocsp_responses, comment)
+        chain = cls(algorithm, certs, ocsp_responses, comment)
+
+        if algorithm not in chain.key.x509_algorithms:
+            raise KeyImportError('X.509 certificate chain algorithm mismatch')
+
+        return chain
 
     @classmethod
     def construct_from_certs(cls, certs: Sequence['SSHCertificate']) -> \
