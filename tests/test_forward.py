@@ -42,6 +42,7 @@ from asyncssh.socks import SOCKS4_OK_RESPONSE, SOCKS5_OK_RESPONSE_HDR
 
 from .server import Server, ServerTestCase
 from .util import asynctest, echo, make_certificate, try_remove
+from .util import wait_for_condition
 
 
 def _echo_non_async(stdin, stdout, stderr=None):
@@ -366,6 +367,93 @@ class _TestTCPForwarding(_CheckForwarding):
         with self.assertRaises(asyncssh.ChannelOpenError):
             await asyncssh.connect(
                 '\xff', tunnel=f'{self._server_addr}:{self._server_port}')
+
+    async def _check_tunnel_conns_closed(self, coro, exc, block=None):
+        """Check that tunnel connections are closed after a failure
+
+           If block is set, the named SSHClientConnection method blocks
+           on its first call and the attempt is cancelled at that point.
+
+        """
+
+        conns = []
+        orig_init = asyncssh.SSHClientConnection.__init__
+
+        def _record_init(self, *args, **kwargs):
+            orig_init(self, *args, **kwargs)
+            conns.append(self)
+
+        started = asyncio.Event()
+        orig_method = getattr(asyncssh.SSHClientConnection, block or '__init__')
+
+        async def _block_once(self, *args, **kwargs):
+            if started.is_set():
+                return await orig_method(self, *args, **kwargs)
+
+            started.set()
+            await asyncio.Event().wait()
+
+        with patch.object(asyncssh.SSHClientConnection, '__init__',
+                          _record_init):
+            if block:
+                with patch.object(asyncssh.SSHClientConnection, block,
+                                  _block_once):
+                    task = asyncio.ensure_future(coro)
+                    await started.wait()
+                    task.cancel()
+
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+            else:
+                with self.assertRaises(exc):
+                    await coro
+
+        try:
+            self.assertTrue(conns)
+            await wait_for_condition(lambda: all(conn.is_closed()
+                                                 for conn in conns))
+        finally:
+            # Clean up any leaked connections so server shutdown works
+            for conn in conns:
+                conn.abort()
+
+    @asynctest
+    async def test_ssh_tunnel_later_hop_failed(self):
+        """Test earlier tunnel hops being closed when a later hop fails"""
+
+        hop = f'{self._server_addr}:{self._server_port}'
+
+        await self._check_tunnel_conns_closed(
+            asyncssh.connect(self._server_addr, self._server_port,
+                             tunnel=f'{hop},\xff:{self._server_port}'),
+            asyncssh.ChannelOpenError)
+
+        await self._check_tunnel_conns_closed(
+            asyncssh.listen(self._server_addr, 0, server_factory=Server,
+                            server_host_keys=['skey'],
+                            tunnel=f'{hop},\xff:{self._server_port}'),
+            asyncssh.ChannelOpenError)
+
+    @asynctest
+    async def test_ssh_tunnel_cancelled(self):
+        """Test tunnel hops being closed when a connect is cancelled"""
+
+        hop = f'{self._server_addr}:{self._server_port}'
+
+        for desc, tunnel, method in (
+                ('Connect via tunnel', hop, 'create_connection'),
+                ('Connect to later hop', f'{hop},{hop}', 'create_connection'),
+                ('Listen via tunnel', hop, 'create_server')):
+            with self.subTest(desc):
+                if method == 'create_server':
+                    coro = asyncssh.listen(
+                        self._server_addr, 0, server_factory=Server,
+                        server_host_keys=['skey'], tunnel=tunnel)
+                else:
+                    coro = asyncssh.connect(self._server_addr,
+                                            self._server_port, tunnel=tunnel)
+
+                await self._check_tunnel_conns_closed(coro, None, method)
 
     @asynctest
     async def test_proxy_jump(self):

@@ -708,9 +708,19 @@ async def _open_tunnel(tunnels: object, options: _Options,
                 port = ()
 
             last_conn = conn
-            conn = await connect(host, port, username=username,
-                                 passphrase=options.passphrase,
-                                 tunnel=conn or (), config=config)
+
+            try:
+                conn = await connect(host, port, username=username,
+                                     passphrase=options.passphrase,
+                                     tunnel=conn or (), config=config)
+            except BaseException:
+                # Closing the last hop also closes the hops before it
+                if last_conn:
+                    last_conn.close()
+                    await last_conn.wait_closed()
+
+                raise
+
             conn.set_tunnel(last_conn)
 
             if options.canonicalize_hostname != 'always':
@@ -763,7 +773,7 @@ async def _connect(options: _Options, config: DefTuple[ConfigPaths],
                 _, tunnel_session = await new_tunnel.create_connection(
                     cast(SSHTCPSessionFactory[bytes], conn_factory),
                     host, port)
-            except Exception:
+            except BaseException:
                 new_tunnel.close()
                 await new_tunnel.wait_closed()
                 raise
@@ -838,7 +848,7 @@ async def _listen(options: _Options, config: DefTuple[ConfigPaths],
         try:
             tunnel_server = await new_tunnel.create_server(
                 tunnel_factory, host, port)
-        except Exception:
+        except BaseException:
             new_tunnel.close()
             await new_tunnel.wait_closed()
             raise
