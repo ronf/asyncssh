@@ -172,7 +172,7 @@ class _FailingAsyncFile:
     """Async file whose reads and writes fail"""
 
     def __init__(self):
-        self.fail_when = None
+        self.fail_when = lambda: True
 
     async def read(self, n):
         """Fail a read"""
@@ -182,12 +182,11 @@ class _FailingAsyncFile:
         raise OSError('Read failed')
 
     async def write(self, data):
-        """Fail a write, optionally waiting for a condition first"""
+        """Fail a write once a condition is true"""
 
         # pylint: disable=unused-argument
 
-        if self.fail_when:
-            await wait_for_condition(self.fail_when)
+        await wait_for_condition(self.fail_when)
 
         raise OSError('Write failed')
 

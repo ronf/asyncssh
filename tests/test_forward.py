@@ -372,7 +372,7 @@ class _TestTCPForwarding(_CheckForwarding):
         """Check that tunnel connections are closed after a failure
 
            If block is set, the named SSHClientConnection method blocks
-           on its first call and the attempt is cancelled at that point.
+           when called and the attempt is cancelled at that point.
 
         """
 
@@ -384,11 +384,9 @@ class _TestTCPForwarding(_CheckForwarding):
             conns.append(self)
 
         started = asyncio.Event()
-        orig_method = getattr(asyncssh.SSHClientConnection, block or '__init__')
 
-        async def _block_once(self, *args, **kwargs):
-            if started.is_set():
-                return await orig_method(self, *args, **kwargs)
+        async def _block(self, *args, **kwargs):
+            # pylint: disable=unused-argument
 
             started.set()
             await asyncio.Event().wait()
@@ -397,7 +395,7 @@ class _TestTCPForwarding(_CheckForwarding):
                           _record_init):
             if block:
                 with patch.object(asyncssh.SSHClientConnection, block,
-                                  _block_once):
+                                  _block):
                     task = asyncio.ensure_future(coro)
                     await started.wait()
                     task.cancel()

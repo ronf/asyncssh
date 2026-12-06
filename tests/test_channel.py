@@ -1094,8 +1094,7 @@ class _TestChannel(ServerTestCase):
             async with self.connect(username='ckey',
                                     agent_forwarding=True) as conn:
                 with self.assertRaises((asyncssh.Error, OSError)):
-                    chan, _ = await _create_session(conn, 'agent_path')
-                    await chan.wait_closed()
+                    await _create_session(conn, 'agent_path')
 
         self.assertEqual(len(paths), 1)
 
