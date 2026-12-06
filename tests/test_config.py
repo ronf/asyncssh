@@ -1105,6 +1105,7 @@ del _TestConfig
 class _TestOptions(TempDirTestCase):
     """Test client and server connection options"""
 
+    @patch.dict(os.environ, {'LOGNAME': 'guest'})
     def test_client_options(self):
         """Test client connection options"""
 
