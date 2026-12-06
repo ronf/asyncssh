@@ -1416,6 +1416,31 @@ class _TestPublicKey(TempDirTestCase):
         with self.assertRaises(ValueError):
             asyncssh.load_keypairs((key2, self.usercert))
 
+    def check_comment_line_breaks(self):
+        """Check exporting comments containing line breaks"""
+
+        with self.subTest('Comment line breaks'):
+            pubkey = self.pubkey.convert_to_public()
+            pubkey.set_comment(b'a\nb\r\nc')
+
+            cert = asyncssh.import_certificate(
+                self.usercert.export_certificate())
+            cert.set_comment(b'a\nb\r\nc')
+
+            for obj, export in ((pubkey, pubkey.export_public_key),
+                                (cert, cert.export_certificate)):
+                data = export('openssh')
+                self.assertEqual(data.count(b'\n'), 1)
+                self.assertNotIn(b'\r', data)
+                self.assertTrue(data.endswith(b' a b  c\n'))
+
+                data = export('rfc4716')
+                self.assertIn(b'Comment: "a b  c"\n', data)
+                self.assertNotIn(b'\r', data)
+
+                # The stored comment is left unchanged
+                self.assertEqual(obj.get_comment_bytes(), b'a\nb\r\nc')
+
     def check_comment(self):
         """Check getting and setting comments"""
 
@@ -2227,6 +2252,7 @@ class _TestPublicKey(TempDirTestCase):
                 self.check_sign_and_verify()
                 self.check_set_certificate()
                 self.check_comment()
+                self.check_comment_line_breaks()
 
                 if 'pkcs1' in self.private_formats:
                     self.check_pkcs1_private()

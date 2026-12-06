@@ -251,6 +251,18 @@ class VerifyingKey(Protocol):
         ...
 
 
+def _one_line_comment(comment: bytes) -> bytes:
+    """Replace line breaks in a comment being exported with spaces
+
+       Formats like OpenSSH public keys and RFC 4716 headers put the
+       comment on a single line, so line breaks in it would otherwise
+       add extra lines to the output.
+
+    """
+
+    return comment.replace(b'\r', b' ').replace(b'\n', b' ')
+
+
 class SSHKey:
     """Parent class which holds an asymmetric encryption key"""
 
@@ -1284,7 +1296,7 @@ class SSHKey:
             return data
         elif format_name == 'openssh':
             if self._comment:
-                comment = b' ' + self._comment
+                comment = b' ' + _one_line_comment(self._comment)
             else:
                 comment = b''
 
@@ -1293,7 +1305,8 @@ class SSHKey:
                     comment + b'\n')
         elif format_name == 'rfc4716':
             if self._comment:
-                comment = b'Comment: "' + self._comment + b'"\n'
+                comment = (b'Comment: "' + _one_line_comment(self._comment) +
+                           b'"\n')
             else:
                 comment = b''
 
@@ -1507,7 +1520,7 @@ class SSHCertificate:
             return wrap_base64(self.public_data, b'CERTIFICATE')
         elif format_name == 'openssh':
             if self._comment:
-                comment = b' ' + self._comment
+                comment = b' ' + _one_line_comment(self._comment)
             else:
                 comment = b''
 
@@ -1516,7 +1529,8 @@ class SSHCertificate:
                     comment + b'\n')
         elif format_name == 'rfc4716':
             if self._comment:
-                comment = b'Comment: "' + self._comment + b'"\n'
+                comment = (b'Comment: "' + _one_line_comment(self._comment) +
+                           b'"\n')
             else:
                 comment = b''
 
