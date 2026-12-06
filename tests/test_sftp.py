@@ -980,6 +980,29 @@ class _TestSFTP(_CheckSFTP):
             remove('file')
 
     @sftp_test
+    async def test_request_range_before_data(self, sftp):
+        """Test getting ranges which end before the next data in a file"""
+
+        try:
+            with open('file', 'wb') as f:
+                f.write(4096*b'x')
+                f.seek(32*1024*1024)
+                f.write(4096*b'y')
+
+            async with sftp.open('file', 'rb') as f:
+                offset, length = 64*1024, 64*1024
+
+                # File systems without sparse file support report the
+                # whole range as data
+                for start, size in [data_range async for data_range in
+                                    f.request_ranges(offset, length)]:
+                    self.assertGreater(size, 0)
+                    self.assertGreaterEqual(start, offset)
+                    self.assertLessEqual(start + size, offset + length)
+        finally:
+            remove('file')
+
+    @sftp_test
     async def test_nonsparse_put(self, sftp):
         """Test putting a sparse file over SFTP with sparse mode disabled"""
 
@@ -3367,6 +3390,11 @@ class _TestSFTP(_CheckSFTP):
             self.assertEqual((await f.read()), '')
             self.assertEqual((await f.read(1)), '')
 
+            await f.seek(4, SEEK_END)
+            self.assertEqual((await f.read()), '')
+            self.assertEqual([block async for block in
+                              await f.read_parallel()], [])
+
             with self.assertRaises(ValueError):
                 await f.seek(0, -1)
 
@@ -4282,12 +4310,14 @@ class _TestSFTP(_CheckSFTP):
 
             # pylint: disable=unused-argument
 
-            return [SFTPName(''), SFTPName('')], False
+            return names, False
 
-        with patch('asyncssh.sftp.SFTPClientHandler.realpath',
-                   _malformed_realpath):
-            with self.assertRaises(SFTPBadMessage):
-                await sftp.realpath('.')
+        for names in ([], [SFTPName(''), SFTPName('')]):
+            with self.subTest(count=len(names)):
+                with patch('asyncssh.sftp.SFTPClientHandler.realpath',
+                           _malformed_realpath):
+                    with self.assertRaises(SFTPBadMessage):
+                        await sftp.realpath('.')
 
     @sftp_test
     async def test_malformed_readlink_response(self, sftp):
@@ -4298,12 +4328,14 @@ class _TestSFTP(_CheckSFTP):
 
             # pylint: disable=unused-argument
 
-            return [SFTPName(''), SFTPName('')], False
+            return names, False
 
-        with patch('asyncssh.sftp.SFTPClientHandler.readlink',
-                   _malformed_readlink):
-            with self.assertRaises(SFTPBadMessage):
-                await sftp.readlink('.')
+        for names in ([], [SFTPName(''), SFTPName('')]):
+            with self.subTest(count=len(names)):
+                with patch('asyncssh.sftp.SFTPClientHandler.readlink',
+                           _malformed_readlink):
+                    with self.assertRaises(SFTPBadMessage):
+                        await sftp.readlink('.')
 
     def test_unsupported_extensions(self):
         """Test using extensions on a server that doesn't support them"""

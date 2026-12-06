@@ -854,6 +854,10 @@ elif hasattr(os, 'SEEK_DATA'):
         try:
             while end < limit:
                 start = file_obj.seek(end, os.SEEK_DATA)
+
+                if start >= limit:
+                    break
+
                 end = min(file_obj.seek(start, os.SEEK_HOLE), limit)
                 yield start, end - start
         except OSError as exc: # pragma: no cover
@@ -3665,7 +3669,7 @@ class SFTPClientFile:
 
         if offset is not None:
             if size is None or size < 0:
-                size = (await self._end()) - offset
+                size = max((await self._end()) - offset, 0)
 
             try:
                 if self.read_len and size:
@@ -3736,7 +3740,7 @@ class SFTPClientFile:
 
         if offset is not None:
             if size is None or size < 0:
-                size = (await self._end()) - offset
+                size = max((await self._end()) - offset, 0)
         else:
             offset = 0
             size = 0
@@ -6086,8 +6090,8 @@ class SFTPClient:
 
             names, _ = await self._handler.realpath(path_bytes)
 
-        if len(names) > 1:
-            raise SFTPBadMessage('Too many names returned')
+        if len(names) != 1:
+            raise SFTPBadMessage('Expected one name in response')
 
         if check != FXRP_NO_CHECK:
             if self.version < 6:
@@ -6161,8 +6165,8 @@ class SFTPClient:
         linkpath = self.compose_path(path)
         names, _ = await self._handler.readlink(linkpath)
 
-        if len(names) > 1:
-            raise SFTPBadMessage('Too many names returned')
+        if len(names) != 1:
+            raise SFTPBadMessage('Expected one name in response')
 
         return self.decode(cast(bytes, names[0].filename),
                            isinstance(path, (str, PurePath)))
