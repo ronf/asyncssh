@@ -78,7 +78,7 @@ from asyncssh.misc import make_sparse_file
 
 from asyncssh.packet import Byte, SSHPacket, String, UInt32, UInt64
 
-from asyncssh.scp import _get_name_patterns
+from asyncssh.scp import _get_name_patterns, _start_remote
 
 from asyncssh.sftp import SAFE_SFTP_READ_LEN, SAFE_SFTP_WRITE_LEN
 from asyncssh.sftp import LocalFile, SFTPHandler, SFTPLimits, SFTPServerHandler
@@ -7256,6 +7256,38 @@ class _TestSCP(_CheckSCP):
                 self._check_file('src', 'dst')
         finally:
             remove('src dst')
+
+    @asynctest
+    async def test_copy_destination_start_failure(self):
+        """Test the SCP source channel closing if the destination fails"""
+
+        async def _patched_start_remote(conn, source, *args):
+            """Record the source writer and fail to start the destination"""
+
+            if not source:
+                raise asyncssh.ChannelOpenError(
+                    asyncssh.OPEN_CONNECT_FAILED, 'Start failed')
+
+            reader, writer = await _start_remote(conn, source, *args)
+            writers.append(writer)
+            return reader, writer
+
+        scp_module = sys.modules['asyncssh.scp']
+        writers = []
+
+        try:
+            self._create_file('src')
+
+            async with self.connect() as conn:
+                with patch.object(scp_module, '_start_remote',
+                                  _patched_start_remote):
+                    with self.assertRaises(asyncssh.ChannelOpenError):
+                        await scp((conn, 'src'), (conn, 'dst'))
+
+                self.assertEqual(len(writers), 1)
+                await asyncio.wait_for(writers[0].wait_closed(), 5)
+        finally:
+            remove('src')
 
     @asynctest
     async def test_destination_open_connection(self):

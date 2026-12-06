@@ -1285,8 +1285,14 @@ async def scp(srcpaths: Union[_SCPConnPath, Sequence[_SCPConnPath]],
                     src_reader, src_writer = await _start_remote(
                         srcconn, True, must_be_dir, preserve, recurse, srcpath)
 
-                    dst_reader, dst_writer = await _start_remote(
-                        dstconn, False, must_be_dir, preserve, recurse, dstpath)
+                    try:
+                        dst_reader, dst_writer = await _start_remote(
+                            dstconn, False, must_be_dir, preserve,
+                            recurse, dstpath)
+                    except BaseException:
+                        src_writer.close()
+                        await src_writer.wait_closed()
+                        raise
 
                     copier = _SCPCopier(src_reader, src_writer, dst_reader,
                                         dst_writer, block_size,
