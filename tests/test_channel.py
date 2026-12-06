@@ -32,6 +32,7 @@ from unittest.mock import patch
 import asyncssh
 
 from asyncssh.constants import DEFAULT_LANG, MSG_USERAUTH_REQUEST
+from asyncssh.listener import create_unix_forward_listener
 from asyncssh.constants import MSG_CHANNEL_OPEN_CONFIRMATION
 from asyncssh.constants import MSG_CHANNEL_OPEN_FAILURE
 from asyncssh.constants import MSG_CHANNEL_WINDOW_ADJUST
@@ -46,7 +47,7 @@ from asyncssh.stream import SSHTunTapStreamSession
 from asyncssh.tuntap import SSH_TUN_MODE_POINTTOPOINT, SSH_TUN_MODE_ETHERNET
 
 from .server import Server, ServerTestCase
-from .util import asynctest, echo, make_certificate
+from .util import asynctest, echo, make_certificate, wait_for_condition
 
 PTY_OP_PARTIAL = 158
 PTY_OP_NO_END = 159
@@ -301,6 +302,9 @@ class _ChannelServer(Server):
                     stdout.write(str(len(await agent.get_keys())) + '\n')
             else:
                 stdout.channel.exit(1)
+        elif action == 'agent_path':
+            stdout.write(str(stdin.channel.get_agent_path()) + '\n')
+            await asyncio.sleep(0.2)
         elif action == 'rejected_agent':
             agent_path = stdin.channel.get_agent_path()
             stdout.write(str(bool(agent_path)) + '\n')
@@ -1011,6 +1015,74 @@ class _TestChannel(ServerTestCase):
 
             result = ''.join(session.recv_buf[None])
             self.assertEqual(result, '3\n')
+
+    @asynctest
+    async def test_agent_forwarding_concurrent(self):
+        """Test SSH agent forwarding requests from concurrent sessions"""
+
+        async def _delayed_create_listener(*args):
+            """Delay agent listener creation"""
+
+            nonlocal created
+
+            await asyncio.sleep(0.1)
+            created += 1
+            return await create_unix_forward_listener(*args)
+
+        created = 0
+
+        if not self.agent_available(): # pragma: no cover
+            self.skipTest('ssh-agent not available')
+
+        with patch('asyncssh.connection.create_unix_forward_listener',
+                   _delayed_create_listener):
+            async with self.connect(username='ckey',
+                                    agent_forwarding=True) as conn:
+                sessions = await asyncio.gather(
+                    *(_create_session(conn, 'agent_path') for _ in range(4)))
+
+                paths = set()
+
+                for chan, session in sessions:
+                    await chan.wait_closed()
+                    paths.add(''.join(session.recv_buf[None]))
+
+        self.assertEqual(created, 1)
+        self.assertEqual(len(paths), 1)
+        self.assertNotEqual(paths.pop(), 'None\n')
+
+    @asynctest
+    async def test_agent_forwarding_conn_close_during_setup(self):
+        """Test connection closing during SSH agent listener setup"""
+
+        async def _delayed_create_listener(conn, loop, coro, path):
+            """Close the connection during agent listener creation"""
+
+            listener = await create_unix_forward_listener(conn, loop,
+                                                          coro, path)
+            paths.append(path)
+
+            conn.close()
+            await conn.wait_closed()
+            return listener
+
+        if not self.agent_available(): # pragma: no cover
+            self.skipTest('ssh-agent not available')
+
+        paths = []
+
+        with patch('asyncssh.connection.create_unix_forward_listener',
+                   _delayed_create_listener):
+            async with self.connect(username='ckey',
+                                    agent_forwarding=True) as conn:
+                with self.assertRaises((asyncssh.Error, OSError)):
+                    chan, _ = await _create_session(conn, 'agent_path')
+                    await chan.wait_closed()
+
+        self.assertEqual(len(paths), 1)
+
+        await wait_for_condition(
+            lambda: not os.path.exists(os.path.dirname(paths[0])))
 
     @asynctest
     async def test_rejected_session(self):

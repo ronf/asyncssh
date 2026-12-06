@@ -226,6 +226,16 @@ def patch_gss(cls):
     return cls
 
 
+async def wait_for_condition(condition, timeout=5):
+    """Wait for a condition to become true, failing after a timeout"""
+
+    async def _poll():
+        while not condition():
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(_poll(), timeout)
+
+
 async def echo(stdin, stdout, stderr=None):
     """Echo data from stdin back to stdout and stderr (if open)"""
 

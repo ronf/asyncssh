@@ -1477,6 +1477,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         self._x11_listener: Union[None, SSHX11ClientListener,
                                   SSHX11ServerListener] = None
+        self._x11_listener_lock = asyncio.Lock()
 
         self._tasks: Set[asyncio.Task[None]] = set()
         self._close_event = asyncio.Event()
@@ -5050,11 +5051,12 @@ class SSHClientConnection(SSHConnection):
         if not display:
             raise ValueError('X11 display not set')
 
-        if not self._x11_listener:
-            self._x11_listener = await create_x11_client_listener(
-                self._loop, display, auth_path)
+        async with self._x11_listener_lock:
+            if not self._x11_listener:
+                self._x11_listener = await create_x11_client_listener(
+                    self._loop, display, auth_path)
 
-        return self._x11_listener.attach(display, chan, single_connection)
+            return self._x11_listener.attach(display, chan, single_connection)
 
     def detach_x11_listener(self, chan: SSHChannel[AnyStr]) -> None:
         """Detach a session from a local X11 listener"""
@@ -6752,6 +6754,7 @@ class SSHServerConnection(SSHConnection):
         self._kbdint_password_auth = False
 
         self._agent_listener: Optional[SSHAgentListener] = None
+        self._agent_listener_lock = asyncio.Lock()
 
     def _cleanup(self, exc: Optional[Exception]) -> None:
         """Clean up this server connection"""
@@ -6759,6 +6762,10 @@ class SSHServerConnection(SSHConnection):
         if self._agent_listener:
             self._agent_listener.close()
             self._agent_listener = None
+
+        if self._x11_listener:
+            self._x11_listener.close()
+            self._x11_listener = None
 
         super()._cleanup(exc)
 
@@ -7833,14 +7840,22 @@ class SSHServerConnection(SSHConnection):
 
             return None
 
-        if not self._x11_listener:
-            self._x11_listener = await create_x11_server_listener(
-                self, self._loop, self._x11_auth_path, auth_proto, auth_data)
+        async with self._x11_listener_lock:
+            if not self._x11_listener:
+                listener = await create_x11_server_listener(
+                    self, self._loop, self._x11_auth_path,
+                    auth_proto, auth_data)
 
-        if self._x11_listener:
-            return self._x11_listener.attach(chan, screen)
-        else:
-            return None
+                if listener and self.is_closed():
+                    listener.close()
+                    listener = None
+
+                self._x11_listener = listener
+
+            if self._x11_listener:
+                return self._x11_listener.attach(chan, screen)
+            else:
+                return None
 
     def detach_x11_listener(self, chan: SSHChannel[AnyStr]) -> None:
         """Detach a session from a remote X11 listener"""
@@ -7860,21 +7875,27 @@ class SSHServerConnection(SSHConnection):
 
             return False
 
-        if self._agent_listener:
+        async with self._agent_listener_lock:
+            if self._agent_listener:
+                return True
+
+            try:
+                tempdir = tempfile.TemporaryDirectory(prefix='asyncssh-')
+                path = str(Path(tempdir.name, 'agent'))
+
+                unix_listener = await create_unix_forward_listener(
+                    self, self._loop, self.create_agent_connection, path)
+            except OSError:
+                return False
+
+            agent_listener = SSHAgentListener(tempdir, path, unix_listener)
+
+            if self.is_closed():
+                agent_listener.close()
+                return False
+
+            self._agent_listener = agent_listener
             return True
-
-        try:
-            tempdir = tempfile.TemporaryDirectory(prefix='asyncssh-')
-            path = str(Path(tempdir.name, 'agent'))
-
-            unix_listener = await create_unix_forward_listener(
-                self, self._loop, self.create_agent_connection, path)
-
-            self._agent_listener = SSHAgentListener(tempdir, path,
-                                                    unix_listener)
-            return True
-        except OSError:
-            return False
 
     def get_agent_path(self) -> Optional[str]:
         """Return the path of the ssh-agent listener, if one exists"""

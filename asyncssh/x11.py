@@ -359,6 +359,12 @@ class SSHX11ServerListener:
         else:
             return False
 
+    def close(self) -> None:
+        """Close this listener"""
+
+        self._channels.clear()
+        self._tcp_listener.close()
+
 
 def get_xauth_path(auth_path: Optional[str]) -> str:
     """Compute the path to the Xauthority file"""

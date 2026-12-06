@@ -1691,8 +1691,16 @@ class SSHServerChannel(SSHChannel, Generic[AnyStr]):
             self._report_response(False)
             return
 
-        self._x11_display = await self._conn.attach_x11_listener(
+        conn = self._conn
+
+        self._x11_display = await conn.attach_x11_listener(
             self, auth_proto, auth_data, screen)
+
+        if self._x11_display and not self._conn:
+            self.logger.debug1('  Channel closed during X11 forwarding setup')
+            conn.detach_x11_listener(self)
+            self._x11_display = None
+            return
 
         if self._x11_display:
             self.logger.debug1('  X11 forwarding enabled')
