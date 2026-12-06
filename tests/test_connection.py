@@ -37,7 +37,7 @@ from asyncssh.constants import MSG_KEX_FIRST, MSG_KEX_LAST
 from asyncssh.constants import MSG_USERAUTH_REQUEST, MSG_USERAUTH_SUCCESS
 from asyncssh.constants import MSG_USERAUTH_FAILURE, MSG_USERAUTH_BANNER
 from asyncssh.constants import MSG_USERAUTH_FIRST
-from asyncssh.constants import MSG_GLOBAL_REQUEST
+from asyncssh.constants import MSG_GLOBAL_REQUEST, MSG_REQUEST_SUCCESS
 from asyncssh.constants import MSG_CHANNEL_OPEN, MSG_CHANNEL_OPEN_CONFIRMATION
 from asyncssh.constants import MSG_CHANNEL_OPEN_FAILURE, MSG_CHANNEL_DATA
 from asyncssh.compression import get_compression_algs
@@ -243,6 +243,23 @@ class _DuplicateHostKeysServerConnection(asyncssh.SSHServerConnection):
 
         self._send_global_request(b'hostkeys-00@openssh.com',
                                   *(String(key) for key in keys))
+
+
+class _ProveClientConnection(asyncssh.SSHClientConnection):
+    """Test requesting proof of a specific server host key"""
+
+    async def prove_host_key(self, key_data):
+        """Request proof of a server host key and return the signature"""
+
+        pkttype, packet = await self._make_global_request(
+            b'hostkeys-prove-00@openssh.com', String(key_data))
+
+        assert pkttype == MSG_REQUEST_SUCCESS
+
+        sig = packet.get_string()
+        packet.check_end()
+
+        return sig
 
 
 class _ProveSHA512ServerConnection(asyncssh.SSHServerConnection):
@@ -3152,6 +3169,27 @@ class _TestConnectionHostKeysHandler(ServerTestCase):
                 await self._check_prove_sig_alg(
                     host_keys, [known_hosts, [], []], host_key_algs,
                     expected_alg)
+
+    @unittest.skipUnless(x509_available, 'X.509 not available')
+    @asynctest
+    async def test_host_key_prove_x509(self):
+        """Test proving an X.509 RSA host key"""
+
+        rsa_key = get_test_key('ssh-rsa', 2)
+        rsa_cert = rsa_key.generate_x509_host_certificate(rsa_key, 'OU=host')
+        x509_key = asyncssh.load_keypairs([(rsa_key, rsa_cert)])[0]
+
+        self._server.update(server_host_keys=['skey', x509_key])
+
+        with patch('asyncssh.connection.SSHClientConnection',
+                   _ProveClientConnection):
+            async with self.connect(
+                    known_hosts=(['skey'], [], []),
+                    server_host_key_algs=['rsa-sha2-512']) as conn:
+                sig = await conn.prove_host_key(x509_key.public_data)
+
+        # X.509 RSA host keys keep signing with their own algorithm
+        self.assertEqual(SSHPacket(sig).get_string(), b'ssh-rsa')
 
     @asynctest
     async def test_host_key_prove_sig_alg_mismatch(self):

@@ -7848,10 +7848,12 @@ class SSHServerConnection(SSHConnection):
            As in OpenSSH, RSA host keys are signed using the RSA signature
            algorithm negotiated in key exchange, if any, and otherwise
            using the strongest RSA SHA-2 algorithm the client offered.
+           X.509 host keys keep signing with their own algorithm.
 
         """
 
-        if get_signature_alg(keypair.algorithm) != b'ssh-rsa':
+        if keypair.algorithm.startswith(b'x509v3-') or \
+                get_signature_alg(keypair.algorithm) != b'ssh-rsa':
             return keypair
 
         host_key = self._server_host_key
