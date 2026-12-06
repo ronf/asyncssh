@@ -572,29 +572,21 @@ class SSHConfig:
                 except ValueError as exc:
                     self._error(str(exc))
 
-                args = []
-                loption = ''
-                allow_equal = True
+                # As in OpenSSH, a single '=' may separate the keyword
+                # from its first argument, with or without whitespace
+                keyword, sep, first = line_args[0].partition('=')
+                args = line_args[1:]
 
-                for i, arg in enumerate(line_args, 1):
-                    if arg.startswith('='):
-                        if len(arg) > 1:
-                            args.append(arg[1:])
-                    elif not allow_equal:
-                        args.extend(line_args[i-1:])
-                        break
-                    elif arg.endswith('='):
-                        args.append(arg[:-1])
-                    elif '=' in arg:
-                        arg, val = arg.split('=', 1)
-                        args.append(arg)
-                        args.append(val)
-                    else:
-                        args.append(arg)
+                if sep:
+                    if first:
+                        args.insert(0, first)
+                elif args and args[0].startswith('='):
+                    first = args.pop(0)[1:]
 
-                    if i == 1:
-                        loption = args.pop(0).lower()
-                        allow_equal = loption in self._conditionals
+                    if first:
+                        args.insert(0, first)
+
+                loption = keyword.lower()
 
                 if loption in self._no_split:
                     rest = line[len(loption):].lstrip()

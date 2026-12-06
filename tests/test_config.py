@@ -329,6 +329,20 @@ class _TestConfig(TempDirTestCase):
         config = self._parse_config('Match exec "exit 1"\nPort 2222')
         self.assertEqual(config.get('Port'), None)
 
+    def test_match_exec_equals(self):
+        """Test a match exec command containing an equals sign"""
+
+        config = self._parse_config('Match exec "echo a = b"\nPort 2222')
+        self.assertEqual(config.get('Port'), 2222)
+
+    def test_match_equals(self):
+        """Test match with equals between the keyword and first argument"""
+
+        for delimiter in ('=', ' =', '= ', ' = '):
+            config = self._parse_config(
+                f'Match{delimiter}exec "exit 0"\nPort 2222')
+            self.assertEqual(config.get('Port'), 2222)
+
     def test_config_disabled(self):
         """Test config loading being disabled"""
 
@@ -522,6 +536,13 @@ class _TestClientConfig(_TestConfig):
         config = self._parse_config('PubkeyAuthentication unbound\n'
                                     'PubkeyAuthentication no')
         self.assertEqual(config.get('PubkeyAuthentication'), 'unbound')
+
+    def test_host_equals(self):
+        """Test host with equals between the keyword and first argument"""
+
+        for delimiter in ('=', ' =', '= ', ' = '):
+            config = self._parse_config(f'Host{delimiter}host\nPort 2222')
+            self.assertEqual(config.get('Port'), 2222)
 
     def test_set_and_match_hostname(self):
         """Test setting and matching hostname"""
