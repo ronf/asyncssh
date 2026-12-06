@@ -372,9 +372,8 @@ class _TestX11(ServerTestCase):
         with open('xauth-c', 'w'):
             pass
 
-        await asyncio.sleep(6)
-
-        await update_xauth('xauth', 'test', '0', b'', b'\x00')
+        with patch('asyncssh.x11.XAUTH_LOCK_DEAD', -1):
+            await update_xauth('xauth', 'test', '0', b'', b'\x00')
 
         _, auth_data = await lookup_xauth(asyncio.get_event_loop(),
                                           'xauth', 'test', '0')

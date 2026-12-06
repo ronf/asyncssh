@@ -1006,7 +1006,9 @@ class _TestProcessRedirection(_TestProcess):
 
             process.stdin.write('xxx')
 
-            await asyncio.sleep(0.1)
+            # Data is echoed to stdout before stderr, so seeing it on
+            # stderr means it has already been written to stdout
+            self.assertEqual(await process.stderr.readexactly(3), 'xxx')
 
             await process.redirect_stdout(asyncssh.PIPE)
             process.stdin.write('yyy')
@@ -1019,7 +1021,7 @@ class _TestProcessRedirection(_TestProcess):
 
         self.assertEqual(stdout_data, 'xxx')
         self.assertEqual(result.stdout, 'yyy')
-        self.assertEqual(result.stderr, 'xxxyyy')
+        self.assertEqual(result.stderr, 'yyy')
 
     @asynctest
     async def test_change_stdin_process(self):
@@ -1032,11 +1034,13 @@ class _TestProcessRedirection(_TestProcess):
                 proc1 = await conn.create_process(stdout=proc2.stdin)
 
                 proc1.stdin.write(data)
-                await asyncio.sleep(0.1)
+                self.assertEqual(await proc2.stderr.readexactly(len(data)),
+                                 data)
 
                 await proc2.redirect_stdin(asyncssh.PIPE)
                 proc2.stdin.write(data)
-                await asyncio.sleep(0.1)
+                self.assertEqual(await proc2.stderr.readexactly(len(data)),
+                                 data)
 
                 await proc2.redirect_stdin(proc1.stdout)
                 proc1.stdin.write_eof()
@@ -1044,7 +1048,7 @@ class _TestProcessRedirection(_TestProcess):
                 result = await proc2.wait()
 
         self.assertEqual(result.stdout, data+data)
-        self.assertEqual(result.stderr, data+data)
+        self.assertEqual(result.stderr, '')
 
     @asynctest
     async def test_change_stdout_process(self):
@@ -1057,11 +1061,13 @@ class _TestProcessRedirection(_TestProcess):
                 proc1 = await conn.create_process(stdout=proc2.stdin)
 
                 proc1.stdin.write(data)
-                await asyncio.sleep(0.1)
+                self.assertEqual(await proc2.stderr.readexactly(len(data)),
+                                 data)
 
                 await proc1.redirect_stdout(asyncssh.DEVNULL)
                 proc1.stdin.write(data)
-                await asyncio.sleep(0.1)
+                self.assertEqual(await proc1.stderr.readexactly(2*len(data)),
+                                 data+data)
 
                 await proc1.redirect_stdout(proc2.stdin)
                 proc1.stdin.write_eof()
@@ -1069,7 +1075,7 @@ class _TestProcessRedirection(_TestProcess):
                 result = await proc2.wait()
 
         self.assertEqual(result.stdout, data)
-        self.assertEqual(result.stderr, data)
+        self.assertEqual(result.stderr, '')
 
     @asynctest
     async def test_stderr_stdout(self):
@@ -1570,7 +1576,7 @@ class _TestProcessSocketPair(_TestProcess):
         async with self.connect() as conn:
             process = await conn.create_process(stdin=sock2)
 
-            await asyncio.sleep(0.1)
+            self.assertEqual(await process.stderr.readexactly(3), 'xxx')
             await process.redirect_stdin(sock4)
 
             sock1.close()
@@ -1579,7 +1585,7 @@ class _TestProcessSocketPair(_TestProcess):
             result = await process.wait()
 
         self.assertEqual(result.stdout, 'xxxyyy')
-        self.assertEqual(result.stderr, 'xxxyyy')
+        self.assertEqual(result.stderr, 'yyy')
 
     @asynctest
     async def test_stdout_socketpair(self):

@@ -62,7 +62,8 @@ from .server import Server, ServerTestCase
 
 from .util import AsyncTestCase, asynctest, patch_extra_kex, patch_getaddrinfo
 from .util import patch_getnameinfo, patch_gss, patch_rdns
-from .util import gss_available, nc_available, x509_available
+from .util import gss_available, nc_available, wait_for_condition
+from .util import x509_available
 
 
 class _CheckAlgsClientConnection(asyncssh.SSHClientConnection):
@@ -296,16 +297,6 @@ async def _slow_connect(*_args, **_kwargs):
     """Simulate a really slow connect that ends up timing out"""
 
     await asyncio.sleep(5)
-
-
-async def _wait_for(condition):
-    """Wait for a condition to become true"""
-
-    async def _poll():
-        while not condition():
-            await asyncio.sleep(0.01)
-
-    await asyncio.wait_for(_poll(), 5)
 
 
 async def _open_raw(port):
@@ -2097,7 +2088,7 @@ class _TestConnection(ServerTestCase):
                 for _ in range(32):
                     server_conns[0].send_debug(4096*'x')
 
-                await _wait_for(
+                await wait_for_condition(
                     lambda: conn._recv_encryption is not recv_encryption)
 
     @asynctest
@@ -2127,7 +2118,7 @@ class _TestConnection(ServerTestCase):
                         for _ in range(16):
                             sender.send_debug('x')
 
-                        await _wait_for(
+                        await wait_for_condition(
                             lambda sender=sender, receiver=receiver,
                                    encryptions=encryptions:
                             sender._recv_encryption is not encryptions[0] and
@@ -2151,7 +2142,7 @@ class _TestConnection(ServerTestCase):
                 for _ in range(8):
                     conn.send_debug(1024*'x')
 
-                await _wait_for(
+                await wait_for_condition(
                     lambda: conn._recv_encryption is not recv_encryption)
 
                 self.assertEqual(conn._max_rekey_bytes_sent, 4096)
@@ -2171,7 +2162,7 @@ class _TestConnection(ServerTestCase):
             conn._send_kexinit()
             conn._kexinit_sent = True
 
-            await _wait_for(
+            await wait_for_condition(
                 lambda: conn._recv_encryption is not recv_encryption and
                 conn._kex_complete)
 
@@ -2223,10 +2214,20 @@ class _TestConnection(ServerTestCase):
             writer2.close()
 
             writer1.close()
-            await asyncio.sleep(0.1)
 
-            _, writer3, line = await _open_raw(port)
-            self.assertTrue(line.startswith(b'SSH-'))
+            async def _open_when_slot_free():
+                """Retry until the closed connection's slot is released"""
+
+                while True:
+                    _, writer, line = await _open_raw(port)
+
+                    if line.startswith(b'SSH-'):
+                        return writer
+
+                    writer.close()
+                    await asyncio.sleep(0.01)
+
+            writer3 = await asyncio.wait_for(_open_when_slot_free(), 5)
             writer3.close()
 
     @asynctest
@@ -2498,7 +2499,7 @@ class _TestConnection(ServerTestCase):
                     c._send_kexinit()
                     c._kexinit_sent = True
 
-                await _wait_for(
+                await wait_for_condition(
                     lambda: all(c._recv_encryption is not enc and
                                 c._kex_complete for c, enc in
                                 zip(conns, recv_encryptions)))
