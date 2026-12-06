@@ -29,7 +29,7 @@ from typing import Optional, Pattern, Set, Tuple, Union, cast
 
 from .constants import EXTENDED_DATA_STDERR
 from .logging import SSHLogger
-from .misc import MaybeAwait, BreakReceived, SignalReceived
+from .misc import MaybeAwait, BreakReceived, ProtocolError, SignalReceived
 from .misc import SoftEOFReceived, TerminalSizeChanged
 from .session import DataType, SSHClientSession, SSHServerSession
 from .session import SSHTCPSession, SSHUNIXSession, SSHTunTapSession
@@ -67,6 +67,10 @@ _OptSFTPServerFactory = Optional[SFTPServerFactory]
 
 
 _NEWLINE = object()
+
+# Maximum number of signals, breaks, and other exceptions which can be
+# queued on a stream before being read
+_MAX_QUEUED_EXCEPTIONS = 256
 
 
 class SSHReader(Generic[AnyStr]):
@@ -386,6 +390,7 @@ class SSHStreamSession(Generic[AnyStr]):
         self._read_paused = False
         self._write_paused = False
         self._recv_buf_len = 0
+        self._recv_exc_count = 0
         self._recv_buf: _RecvBufMap[AnyStr] = {None: []}
         self._read_locks: _ReadLocks = {None: asyncio.Lock()}
         self._read_waiters: _ReadWaiters = {None: None}
@@ -489,6 +494,7 @@ class SSHStreamSession(Generic[AnyStr]):
             if exc:
                 for datatype in self._read_waiters:
                     self._recv_buf[datatype].append(exc)
+                    self._recv_exc_count += 1
 
             self.eof_received()
 
@@ -547,6 +553,7 @@ class SSHStreamSession(Generic[AnyStr]):
                             break
                         else:
                             exc = cast(Exception, recv_buf.pop(0))
+                            self._recv_exc_count -= 1
 
                             if isinstance(exc, SoftEOFReceived):
                                 n = 0
@@ -634,6 +641,7 @@ class SSHStreamSession(Generic[AnyStr]):
                                 cast(bytes, buf), None)
                         else:
                             exc = recv_buf.pop(0)
+                            self._recv_exc_count -= 1
 
                             if isinstance(exc, SoftEOFReceived):
                                 return buf
@@ -778,7 +786,18 @@ class SSHServerStreamSession(SSHStreamSession[AnyStr],
     def exception_received(self, exc: Exception) -> None:
         """Handle an incoming exception on the channel"""
 
-        self._recv_buf[None].append(exc)
+        recv_buf = self._recv_buf[None]
+
+        if isinstance(exc, TerminalSizeChanged) and recv_buf and \
+                isinstance(recv_buf[-1], TerminalSizeChanged):
+            # Only the most recent of consecutive size changes matters
+            recv_buf[-1] = exc
+        elif self._recv_exc_count >= _MAX_QUEUED_EXCEPTIONS:
+            raise ProtocolError('Too many unread session events')
+        else:
+            recv_buf.append(exc)
+            self._recv_exc_count += 1
+
         self._unblock_read(None)
 
     def break_received(self, msec: int) -> bool:

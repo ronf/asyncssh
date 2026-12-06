@@ -441,6 +441,24 @@ class _ChannelServer(Server):
             except asyncssh.TerminalSizeChanged as exc:
                 size = (exc.width, exc.height, exc.pixwidth, exc.pixheight)
                 stdin.channel.exit_with_signal('ABRT', False, str(size))
+        elif action == 'size_changes':
+            chan = stdin.channel
+            await wait_for_condition(
+                lambda: chan.get_terminal_size() == (300, 24, 0, 0))
+
+            sizes = []
+
+            while True:
+                try:
+                    await stdin.readline()
+                    break
+                except asyncssh.TerminalSizeChanged as exc:
+                    sizes.append((exc.width, exc.height))
+
+            stdout.write(f'{sizes}\n')
+            stdout.write_eof()
+        elif action == 'unread':
+            await stdin.channel.wait_closed()
         elif action == 'exit_status':
             stdin.channel.exit(1)
         elif action == 'multiple_exit_statuses':
@@ -1699,6 +1717,37 @@ class _TestChannel(ServerTestCase):
             chan.change_terminal_size(80, 24, 480, 240)
             await chan.wait_closed()
             self.assertEqual(session.exit_signal_msg, '(80, 24, 480, 240)')
+
+    @asynctest
+    async def test_unread_terminal_size_changes(self):
+        """Test consecutive unread terminal size changes being merged"""
+
+        async with self.connect() as conn:
+            stdin, stdout, _ = await conn.open_session('size_changes')
+
+            for width in range(1, 301):
+                stdin.channel.change_terminal_size(width, 24)
+
+            stdin.write('\n')
+            self.assertEqual(await stdout.read(), '[(300, 24)]\n')
+
+    @asynctest
+    async def test_unread_signal_limit(self):
+        """Test limit on the number of unread signals"""
+
+        async with self.connect() as conn:
+            chan, _ = await _create_session(conn, 'unread')
+
+            for _ in range(256):
+                chan.send_signal('INT')
+
+            # Confirm the connection is still open after reaching the limit
+            chan2, _ = await _create_session(conn)
+            chan2.close()
+            await chan2.wait_closed()
+
+            chan.send_signal('INT')
+            await asyncio.wait_for(conn.wait_closed(), 5)
 
     @asynctest
     async def test_exit_status(self):
