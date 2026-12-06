@@ -448,7 +448,11 @@ def validate_sshsig(data: BytesOrFilePath, sig: BytesOrFilePath,
     except PacketDecodeError:
         return False
 
-    data_to_verify = _signed_data(data, is_hashed, hash_name, sig_namespace)
+    try:
+        data_to_verify = _signed_data(data, is_hashed, hash_name,
+                                      sig_namespace)
+    except ValueError:
+        return False
 
     if not _valid_sig_algorithm(key, sig) or \
             not key.verify(data_to_verify, sig):

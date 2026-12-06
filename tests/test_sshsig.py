@@ -288,6 +288,24 @@ class _TestSSHSIG(TempDirTestCase):
             with self.subTest(msg):
                 self.assertFalse(asyncssh.validate_sshsig(b'', sig, '', b''))
 
+        unsupported_hash = b'SSHSIG' + UInt32(1) + \
+            String(self._rsa_keypair.public_data) + String('file') + \
+            String(b'') + String(b'xxx') + String(b'')
+
+        empty_namespace = b'SSHSIG' + UInt32(1) + \
+            String(self._rsa_keypair.public_data) + String('') + \
+            String(b'') + String(b'sha256') + String(b'')
+
+        for msg, sig, kwargs in (
+                ('Unsupported hash', unsupported_hash, {}),
+                ('Empty namespace', empty_namespace, {'namespace': None}),
+                ('Incorrect hash size',
+                 asyncssh.create_sshsig(self._rsa_keypair, b''),
+                 {'is_hashed': True})):
+            with self.subTest(msg):
+                self.assertFalse(asyncssh.validate_sshsig(
+                    b'', sig, '', b'', **kwargs))
+
     def test_sshsig_validate_errors(self):
         """Test SSHSIG validate errors"""
 
