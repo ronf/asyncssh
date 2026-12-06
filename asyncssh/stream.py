@@ -876,13 +876,18 @@ class SSHTunTapStreamSession(SSHSocketStreamSession[bytes], SSHTunTapSession):
 
         recv_buf = self._recv_buf[datatype]
 
-        while not self._eof_received:
+        while True:
             if recv_buf:
+                if isinstance(recv_buf[0], Exception):
+                    exc = cast(Exception, recv_buf.pop(0))
+                    self._recv_exc_count -= 1
+                    raise exc
+
                 data = cast(bytes, recv_buf.pop(0))
                 self._recv_buf_len -= len(data)
                 self._maybe_resume_reading()
                 return data
+            elif self._eof_received:
+                return b''
             else:
                 await self._block_read(datatype)
-
-        return b''

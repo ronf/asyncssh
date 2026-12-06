@@ -586,6 +586,40 @@ class _TestTunTap(ServerTestCase):
         async with self.connect() as conn:
             await self._check_tuntap_forward(conn.forward_tun(16, 17), 'utun1')
 
+    @asynctest
+    async def test_read_after_eof(self):
+        """Test reading packets which arrived before EOF"""
+
+        async with self.connect() as conn:
+            reader, writer = await conn.open_tun(35)
+
+            packets = [b'123', b'456', b'789']
+
+            for packet in packets:
+                writer.write(packet)
+
+            writer.write_eof()
+            await writer.channel.wait_closed()
+
+            self.assertEqual([packet async for packet in reader], packets)
+
+    @asynctest
+    async def test_read_connection_lost(self):
+        """Test reading after the connection is lost"""
+
+        async with self.connect() as conn:
+            reader, writer = await conn.open_tun(33)
+
+            writer.write(b'123')
+            self.assertEqual(await reader.read(), b'123')
+
+            # Simulate the underlying TCP connection being lost
+            conn.connection_lost(None)
+            await writer.channel.wait_closed()
+
+            with self.assertRaises(asyncssh.ConnectionLost):
+                await reader.read()
+
     @skipUnless(sys.platform == 'darwin', 'only run TapTunOSX tests on macOS')
     @asynctest
     async def test_darwin_pause_reading(self):
