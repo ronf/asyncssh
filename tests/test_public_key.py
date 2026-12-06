@@ -1108,6 +1108,22 @@ class _TestPublicKey(TempDirTestCase):
                  ((_ES2, ((_ES2_PBKDF2, (b'', 1)),
                           (_ES2_AES128, None))), b''))) +
              b'-----END ENCRYPTED PRIVATE KEY-----'),
+            ('Invalid PEM PKCS#8 PBES2 PBKDF2 key length',
+             b'-----BEGIN ENCRYPTED PRIVATE KEY-----\n' +
+             binascii.b2a_base64(der_encode(
+                 ((_ES2, ((_ES2_PBKDF2, (b'', 1, 32)),
+                          (_ES2_AES128, 16*b'\0'))), b''))) +
+             b'-----END ENCRYPTED PRIVATE KEY-----'),
+            *((f'Out of range PEM PKCS#8 {desc} iteration count {count}',
+               b'-----BEGIN ENCRYPTED PRIVATE KEY-----\n' +
+               binascii.b2a_base64(der_encode((params, 16*b'\0'))) +
+               b'-----END ENCRYPTED PRIVATE KEY-----')
+              for count in (0, -1, 1 << 64)
+              for desc, params in (
+                  ('PBES1', (_ES1_SHA1_DES, (8*b'\0', count))),
+                  ('PBES1 PKCS#12', (_P12_RC4_40, (8*b'\0', count))),
+                  ('PBES2', (_ES2, ((_ES2_PBKDF2, (8*b'\0', count)),
+                                    (_ES2_AES128, 16*b'\0')))))),
             ('Invalid length PEM PKCS#8 PBES2 IV',
              b'-----BEGIN ENCRYPTED PRIVATE KEY-----\n' +
              binascii.b2a_base64(der_encode(
@@ -2598,6 +2614,43 @@ class _TestPublicKeyTopLevel(TempDirTestCase):
         privkey = get_test_key('ssh-rsa', 2048)
 
         self.assertIsNone(privkey.decrypt(b'', privkey.algorithm))
+
+    def test_pkcs8_iteration_limit(self):
+        """Test limit on the iteration count in PKCS#8 encrypted keys"""
+
+        privkey = get_test_key('ssh-rsa')
+
+        for cipher, hash_alg, pbe_version in (('des-cbc', 'sha1', 1),
+                                              ('des3-cbc', 'sha1', 1),
+                                              ('aes128-cbc', 'sha256', 2)):
+            with self.subTest(cipher=cipher, pbe_version=pbe_version):
+                data = privkey.export_private_key(
+                    'pkcs8-pem', 'x', cipher, hash_alg, pbe_version)
+
+                self.assertEqual(
+                    asyncssh.import_private_key(data, 'x').public_data,
+                    privkey.public_data)
+
+                with patch('asyncssh.pbe._MAX_PBE_ITERATIONS', 2047):
+                    with self.assertRaises((asyncssh.KeyEncryptionError,
+                                            asyncssh.KeyImportError)):
+                        asyncssh.import_private_key(data, 'x')
+
+    def test_pkcs8_pbkdf2_key_length(self):
+        """Test PKCS#8 PBKDF2 parameters with an explicit key length"""
+
+        privkey = get_test_key('ssh-rsa')
+        data = privkey.export_private_key('pkcs8-der', 'x', 'aes128-cbc',
+                                          'sha256', 2)
+
+        (alg, ((kdf, (salt, count, prf)), enc_params)), enc_data = \
+            der_decode(data)
+
+        data = der_encode(((alg, ((kdf, (salt, count, 16, prf)),
+                                  enc_params)), enc_data))
+
+        self.assertEqual(asyncssh.import_private_key(data, 'x').public_data,
+                         privkey.public_data)
 
     @unittest.skipUnless(x509_available, 'x509 not available')
     def test_x509_certificate_hashes(self):

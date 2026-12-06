@@ -84,6 +84,17 @@ _pbes2_prf: Dict[ObjectIdentifier, str] = {}
 _pbes2_prf_oid: Dict[str, ObjectIdentifier] = {}
 
 
+# Limit on the iteration count in password-based encryption parameters,
+# to avoid excessive CPU usage when decrypting keys with a bad count
+_MAX_PBE_ITERATIONS = 10_000_000
+
+
+def _valid_count(count: object) -> bool:
+    """Return whether an iteration count is valid"""
+
+    return isinstance(count, int) and 0 < count <= _MAX_PBE_ITERATIONS
+
+
 class KeyEncryptionError(ValueError):
     """Key encryption error
 
@@ -209,8 +220,7 @@ def _pbes1(params: object, passphrase: BytesOrStr, hash_alg: HashType,
     """
 
     if (not isinstance(params, tuple) or len(params) != 2 or
-            not isinstance(params[0], bytes) or
-            not isinstance(params[1], int)):
+            not isinstance(params[0], bytes) or not _valid_count(params[1])):
         raise KeyEncryptionError('Invalid PBES1 encryption parameters')
 
     salt, count = params
@@ -235,7 +245,7 @@ def _pbe_p12(params: object, passphrase: BytesOrStr, hash_alg: HashType,
 
     if (not isinstance(params, tuple) or len(params) != 2 or
             not isinstance(params[0], bytes) or not params[0] or
-            not isinstance(params[1], int) or params[1] == 0):
+            not _valid_count(params[1])):
         raise KeyEncryptionError('Invalid PBES1 PKCS#12 encryption parameters')
 
     salt, count = params
@@ -288,16 +298,16 @@ def _pbes2_pbkdf2(kdf_params: Sequence, passphrase: BytesOrStr,
     kdf_params = list(kdf_params[0])
 
     if (not isinstance(kdf_params[0], bytes) or
-            not isinstance(kdf_params[1], int)):
+            not _valid_count(kdf_params[1])):
         raise KeyEncryptionError('Invalid PBES2 key derivation parameters')
 
     salt = kdf_params.pop(0)
     count = kdf_params.pop(0)
+    key_size = default_key_size
 
     if kdf_params and isinstance(kdf_params[0], int):
-        key_size = kdf_params.pop(0)    # pragma: no cover, used only by RC2
-    else:
-        key_size = default_key_size
+        if kdf_params.pop(0) != key_size:
+            raise KeyEncryptionError('Invalid PBES2 key length')
 
     if kdf_params:
         if (isinstance(kdf_params[0], tuple) and len(kdf_params[0]) == 2 and
