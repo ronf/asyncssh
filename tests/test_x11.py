@@ -745,6 +745,25 @@ class _TestX11(ServerTestCase):
                 await _create_x11_process(conn, 'connect l')
 
     @asynctest
+    async def test_forwarding_failures_close_session(self):
+        """Test that failed X11 requests don't leave sessions open"""
+
+        ckey = asyncssh.read_private_key('ckey')
+        cert = ckey.generate_user_certificate(ckey, 'name', principals=['ckey'],
+                                              permit_x11_forwarding=False)
+
+        async with self.connect(username='ckey', client_keys=[(ckey, cert)],
+                                agent_path=None) as conn:
+            # More failures than the server's default limit of 10 sessions
+            for kwargs in 6 * ({}, {'x11_display': 'test'}):
+                with self.assertRaises(asyncssh.ChannelOpenError):
+                    await _create_x11_process(conn, **kwargs)
+
+            proc = await _create_x11_process(
+                conn, x11_forwarding='ignore_failure')
+            await proc.wait()
+
+    @asynctest
     async def test_forwarding_ignore_failure(self):
         """Test ignoring failure on an X11 forwarding request"""
 
