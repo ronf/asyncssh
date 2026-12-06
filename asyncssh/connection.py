@@ -2791,7 +2791,6 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
                 not self._waiter.cancelled():
             self._waiter.set_result(None)
             self._wait = None
-            return
 
         # This method is only in SSHServerConnection
         # pylint: disable=no-member

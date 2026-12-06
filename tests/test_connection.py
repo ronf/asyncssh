@@ -3341,6 +3341,45 @@ class _TestConnectionReverse(ServerTestCase):
         async with self.run_server(sock):
             pass
 
+    @asynctest
+    async def test_reverse_send_server_host_keys(self):
+        """Test sending server host keys on reverse direction connections"""
+
+        def host_keys_handler(*results):
+            """Record host keys reported by the server"""
+
+            reports.append([len(r) for r in results])
+
+        reports = []
+
+        listener = await self.listen_reverse(
+            server_host_keys_handler=host_keys_handler)
+
+        async with listener:
+            port = listener.get_port()
+
+            for desc in ('connect_reverse', 'run_server'):
+                with self.subTest(desc):
+                    reports.clear()
+
+                    options = asyncssh.SSHServerConnectionOptions(
+                        server_factory=Server, send_server_host_keys=True,
+                        server_host_keys=['skey', 'skey_ecdsa'])
+
+                    if desc == 'connect_reverse':
+                        conn = await asyncssh.connect_reverse(
+                            self._server_addr, port, options=options)
+                    else:
+                        sock = socket.socket()
+                        await self.loop.sock_connect(
+                            sock, (self._server_addr, port))
+                        conn = await asyncssh.run_server(sock, options=options)
+
+                    async with conn:
+                        await wait_for_condition(lambda: reports)
+
+                    self.assertEqual(reports, [[1, 0, 1, 0]])
+
     @unittest.skipUnless(nc_available, 'Netcat not available')
     @asynctest
     async def test_connect_reverse_proxy(self):
