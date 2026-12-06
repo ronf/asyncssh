@@ -703,10 +703,33 @@ class _TestKex(AsyncTestCase):
             with self.assertRaises(asyncssh.ProtocolError):
                 await client_conn.simulate_rsa_pubkey(b'', b'')
 
+        for desc, alg_name, kwargs in (
+                ('Non-RSA transient key', 'ecdsa-sha2-nistp256', {}),
+                ('Transient key too small', 'ssh-rsa', {'key_size': 1024})):
+            with self.subTest(desc):
+                with self.assertRaises(asyncssh.KeyExchangeFailed):
+                    trans_key = get_test_key(alg_name, **kwargs)
+                    await client_conn.simulate_rsa_pubkey(
+                        b'', trans_key.public_data)
+
         with self.subTest('Invalid encrypted secret'):
             with self.assertRaises(asyncssh.KeyExchangeFailed):
                 await server_conn.start()
                 await server_conn.simulate_rsa_secret(b'')
+
+        # pylint: disable=protected-access
+        server_kex = server_conn._kex
+        trans_key = server_kex._trans_key.convert_to_public()
+
+        with self.subTest('Negative shared secret'):
+            with self.assertRaises(asyncssh.KeyExchangeFailed):
+                encrypted_k = trans_key.encrypt(MPInt(-1),
+                                                server_kex.algorithm)
+                await server_conn.simulate_rsa_secret(encrypted_k)
+
+        with self.subTest('Shared secret too large to encrypt'):
+            self.assertIsNone(trans_key.encrypt(MPInt(server_kex._k_limit),
+                                                server_kex.algorithm))
 
         with self.subTest('Invalid signature'):
             with self.assertRaises(asyncssh.KeyExchangeFailed):

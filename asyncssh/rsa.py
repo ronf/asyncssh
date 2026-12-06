@@ -306,6 +306,12 @@ class RSAKey(SSHKey):
 
         return self._key.verify(data, sig, _hash_algs[sig_algorithm])
 
+    @property
+    def key_size(self) -> int:
+        """Return the size of this key's modulus in bits"""
+
+        return self._key.n.bit_length()
+
     def encrypt(self, data: bytes, algorithm: bytes) -> Optional[bytes]:
         """Encrypt a block of data with this key"""
 

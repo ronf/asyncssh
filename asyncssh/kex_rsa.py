@@ -103,14 +103,21 @@ class _KexRSA(Kex):
         packet.check_end()
 
         try:
-            pubkey = decode_ssh_public_key(self._trans_key_data)
+            trans_key = decode_ssh_public_key(self._trans_key_data)
         except KeyImportError:
             raise ProtocolError('Invalid KEXRSA pubkey msg') from None
 
-        trans_key = cast(RSAKey, pubkey)
+        if not isinstance(trans_key, RSAKey) or \
+                trans_key.key_size < self._key_size:
+            raise KeyExchangeFailed('Invalid KEXRSA transient key')
+
         self._k = randrange(self._k_limit)
-        self._encrypted_k = \
-            cast(bytes, trans_key.encrypt(MPInt(self._k), self.algorithm))
+        encrypted_k = trans_key.encrypt(MPInt(self._k), self.algorithm)
+
+        if not encrypted_k: # pragma: no cover
+            raise KeyExchangeFailed('Key exchange encryption failed')
+
+        self._encrypted_k = encrypted_k
 
         self.send_packet(MSG_KEXRSA_SECRET, String(self._encrypted_k))
 
@@ -132,6 +139,11 @@ class _KexRSA(Kex):
         packet = SSHPacket(decrypted_k)
         self._k = packet.get_mpint()
         packet.check_end()
+
+        # Values of K at or above the limit are too large to fit in an
+        # OAEP-encrypted block, so only negative values need checking
+        if self._k < 0:
+            raise KeyExchangeFailed('Invalid KEXRSA shared secret')
 
         server_conn = cast('SSHServerConnection', self._conn)
         host_key = server_conn.get_server_host_key()
