@@ -181,45 +181,71 @@ class SSHTunTapOSXTransport(SSHTunTapTransport):
 
         self._file = file
         self._read_thread: Optional[threading.Thread] = None
+        self._reading = threading.Event()
+        self._closing = False
         os.set_blocking(file.fileno(), True)
 
-    def is_reading(self) -> bool:
+    def is_reading(self) -> bool: # pragma: no cover
         """Return if the transport is reading data"""
 
-        return self._read_thread is not None # pragma: no cover
+        return self._reading.is_set()
 
     def pause_reading(self) -> None:
-        """Pause reading"""
+        """Pause reading
 
-        if self._read_thread: # pragma: no branch
-            self._read_thread.join()
-            self._read_thread = None
+           The read thread may be blocked waiting for a packet, so it
+           isn't joined here. Instead, it waits until reading is
+           resumed before reading another packet.
+
+        """
+
+        self._reading.clear()
 
     def resume_reading(self) -> None:
         """Resume reading"""
 
-        if not self._read_thread: # pragma: no branch
+        self._reading.set()
+
+        if not self._read_thread:
             self._read_thread = threading.Thread(target=self._read_loop)
             self._read_thread.daemon = True
             self._read_thread.start()
 
-    def _read_loop(self) -> None:
-        """Loop reading packets until read is paused or done"""
+    def _data_received(self, data: bytes) -> None:
+        """Deliver a packet read by the read thread"""
 
         assert self._protocol is not None
 
+        if not self._closing: # pragma: no branch
+            self._protocol.data_received(data)
+
+    def _connection_lost(self, exc: Exception) -> None: # pragma: no cover
+        """Report a read error from the read thread"""
+
+        assert self._protocol is not None
+
+        if not self._closing:
+            self._protocol.connection_lost(exc)
+
+    def _read_loop(self) -> None:
+        """Loop reading packets until the transport is closed"""
+
         while True:
+            self._reading.wait()
+
+            if self._closing:
+                break
+
             try:
                 data = self._file.read(65536)
-            except OSError as exc:
-                if exc.errno != errno.EBADF: # pragma: no cover
+            except (OSError, ValueError) as exc:
+                if not self._closing: # pragma: no cover
                     self._loop.call_soon_threadsafe(
-                        self._protocol.connection_lost, exc)
+                        self._connection_lost, exc)
 
                 break
             else:
-                self._loop.call_soon_threadsafe(
-                    self._protocol.data_received, data)
+                self._loop.call_soon_threadsafe(self._data_received, data)
 
     def write(self, data: AnyBytes) -> None:
         """Write a packet"""
@@ -229,8 +255,11 @@ class SSHTunTapOSXTransport(SSHTunTapTransport):
     def close(self) -> None:
         """Close this transport"""
 
+        self._closing = True
         self._file.close()
-        self.pause_reading()
+
+        # Wake up a paused read thread so it can exit
+        self._reading.set()
 
 
 class SSHDarwinUTunTransport(SSHTunTapTransport):
