@@ -2907,6 +2907,9 @@ def _decode_certificate(data: bytes) -> \
             cert = _decode_der_certificate(data, comment)
         else:
             cert = decode_ssh_certificate(data, comment)
+
+            if algorithm != cert.algorithm:
+                raise KeyImportError('Certificate algorithm mismatch')
     elif fmt == 'rfc4716':
         comment, data = key_info
         cert = decode_ssh_certificate(data, comment)

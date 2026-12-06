@@ -2460,6 +2460,27 @@ class _TestPublicKeyTopLevel(TempDirTestCase):
         with self.assertRaises(asyncssh.KeyImportError):
             asyncssh.read_public_key_list('list')
 
+    def test_certificate_algorithm_mismatch(self):
+        """Test algorithm mismatch in SSH certificate"""
+
+        privkey = get_test_key('ssh-rsa')
+        cert = privkey.generate_user_certificate(privkey, 'name')
+        certdata = cert.export_certificate('openssh')
+
+        # The certificate itself should still import
+        asyncssh.import_certificate(certdata)
+
+        certdata = b'ssh-ed25519-cert-v01@openssh.com ' + \
+            certdata.split(None, 1)[1]
+
+        with self.assertRaises(asyncssh.KeyImportError):
+            asyncssh.import_certificate(certdata)
+
+        write_file('list', certdata)
+
+        with self.assertRaises(asyncssh.KeyImportError):
+            asyncssh.read_certificate_list('list')
+
     def test_invalid_key_params(self):
         """Test importing keys with invalid key parameters"""
 
