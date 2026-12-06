@@ -255,7 +255,13 @@ class _AsyncFileReader(_UnicodeReader[AnyStr]):
         """Feed file data"""
 
         while not self._paused:
-            data = await self._file.read(self._bufsize)
+            try:
+                data = await self._file.read(self._bufsize)
+            except (OSError, ValueError) as exc:
+                self._process.logger.info(
+                    'Error reading redirected input: %s', exc)
+                self._process.feed_close(self._datatype)
+                break
 
             if data:
                 self._process.feed_data(self.decode(data), self._datatype)
@@ -313,45 +319,75 @@ class _FileWriter(_UnicodeWriter[AnyStr]):
             self._file.close()
 
 
-class _AsyncFileWriter(_UnicodeWriter[AnyStr]):
-    """Forward data to an aiofile"""
+class _QueuedWriter(_UnicodeWriter[AnyStr]):
+    """Forward data to an async target using a queue of writes"""
 
-    def __init__(self, process: 'SSHProcess[AnyStr]',
-                 file: _AsyncFileProtocol[bytes], needs_close: bool,
-                 datatype: Optional[int], encoding: Optional[str], errors: str):
-        super().__init__(encoding, errors, hasattr(file, 'encoding'))
+    def __init__(self, process: 'SSHProcess', datatype: Optional[int],
+                 encoding: Optional[str], errors: str,
+                 textmode: bool = False):
+        super().__init__(encoding, errors, textmode)
 
         self._process: 'SSHProcess[AnyStr]' = process
-        self._file = file
-        self._needs_close = needs_close
         self._datatype = datatype
         self._paused = False
+        self._failed = False
         self._queue: asyncio.Queue[Optional[AnyStr]] = asyncio.Queue()
         self._write_task: Optional[asyncio.Task[None]] = \
-            process.channel.get_connection().create_task(self._writer())
+            process.channel.get_connection().create_task(self._feed())
 
-    async def _writer(self) -> None:
-        """Process writes to the file"""
+    async def _write_data(self, data: bytes) -> None:
+        """Write data to the target (provided by derived classes)"""
 
-        while True:
-            data = await self._queue.get()
+        raise NotImplementedError
 
-            if data is None:
-                self._queue.task_done()
-                break
+    async def _finish(self) -> None:
+        """Finish writing to the target (provided by derived classes)"""
 
-            await self._file.write(self.encode(data))
+        raise NotImplementedError
+
+    async def _feed(self) -> None:
+        """Feed queued data to the target"""
+
+        try:
+            while True:
+                data = await self._queue.get()
+
+                try:
+                    if data is None:
+                        break
+
+                    await self._write_data(self.encode(data))
+                finally:
+                    self._queue.task_done()
+
+                if self._paused and self._queue.qsize() < _QUEUE_LOW_WATER:
+                    self._process.resume_feeding(self._datatype)
+                    self._paused = False
+
+            await self._finish()
+        except (OSError, ValueError) as exc:
+            self._process.logger.info('Error writing redirected output: %s',
+                                      exc)
+            self._discard_queue()
+
+    def _discard_queue(self) -> None:
+        """Discard queued and future writes after a write error"""
+
+        self._failed = True
+
+        while not self._queue.empty():
+            self._queue.get_nowait()
             self._queue.task_done()
 
-            if self._paused and self._queue.qsize() < _QUEUE_LOW_WATER:
-                self._process.resume_feeding(self._datatype)
-                self._paused = False
-
-        if self._needs_close:
-            await self._file.close()
+        if self._paused:
+            self._process.resume_feeding(self._datatype)
+            self._paused = False
 
     def write(self, data: AnyStr) -> None:
-        """Write data to the file"""
+        """Write data to the target"""
+
+        if self._failed:
+            return
 
         self._queue.put_nowait(data)
 
@@ -360,17 +396,43 @@ class _AsyncFileWriter(_UnicodeWriter[AnyStr]):
             self._process.pause_feeding(self._datatype)
 
     def write_eof(self) -> None:
-        """Close output file when end of file is received"""
+        """Finish writing to the target when end of file is received"""
 
         self.close()
 
     def close(self) -> None:
-        """Stop forwarding data to the file"""
+        """Stop forwarding data to the target"""
 
         if self._write_task:
             self._write_task = None
-            self._queue.put_nowait(None)
-            self._process.add_cleanup_task(self._queue.join())
+
+            if not self._failed:
+                self._queue.put_nowait(None)
+                self._process.add_cleanup_task(self._queue.join())
+
+
+class _AsyncFileWriter(_QueuedWriter[AnyStr]):
+    """Forward data to an aiofile"""
+
+    def __init__(self, process: 'SSHProcess[AnyStr]',
+                 file: _AsyncFileProtocol[bytes], needs_close: bool,
+                 datatype: Optional[int], encoding: Optional[str], errors: str):
+        self._file = file
+        self._needs_close = needs_close
+
+        super().__init__(process, datatype, encoding, errors,
+                         hasattr(file, 'encoding'))
+
+    async def _write_data(self, data: bytes) -> None:
+        """Write data to the file"""
+
+        await self._file.write(data)
+
+    async def _finish(self) -> None:
+        """Close the file after the last write if requested"""
+
+        if self._needs_close:
+            await self._file.close()
 
 
 class _PipeReader(_UnicodeReader[AnyStr], asyncio.BaseProtocol):
@@ -470,26 +532,32 @@ class _PipeWriter(_UnicodeWriter[AnyStr], asyncio.BaseProtocol):
         assert self._transport is not None
         self._transport.write(self.encode(data))
 
+    def _send_signal(self, sig: int) -> None:
+        """Send a signal to the local process, if it is still running"""
+
+        if self._process.redirect_pid:
+            try:
+                os.kill(self._process.redirect_pid, sig)
+            except OSError:
+                pass
+
     def write_exception(self, exc: Exception) -> None:
         """Write signals and terminal size changes to the local process/tty"""
 
         if isinstance(exc, BreakReceived):
-            if self._process.redirect_pid:
-                os.kill(self._process.redirect_pid, signal.SIGINT)
+            self._send_signal(signal.SIGINT)
         elif isinstance(exc, SignalReceived):
-            if self._process.redirect_pid:
-                try:
-                    sig = getattr(signal, f'SIG{exc.signal}')
-                except AttributeError:
-                    pass
-                else:
-                    os.kill(self._process.redirect_pid, sig)
+            try:
+                sig = getattr(signal, f'SIG{exc.signal}')
+            except AttributeError:
+                pass
+            else:
+                self._send_signal(sig)
         elif isinstance(exc, TerminalSizeChanged): # pragma: no branch
             if self._tty:
                 set_terminal_size(self._tty, *exc.term_size)
 
-            if self._process.redirect_pid:
-                os.kill(self._process.redirect_pid, signal.SIGWINCH)
+            self._send_signal(signal.SIGWINCH)
 
     def write_eof(self) -> None:
         """Write EOF to the pipe"""
@@ -578,7 +646,13 @@ class _StreamReader(_UnicodeReader[AnyStr]):
         """Feed stream data"""
 
         while not self._paused:
-            data = await self._reader.read(self._bufsize)
+            try:
+                data = await self._reader.read(self._bufsize)
+            except (OSError, ValueError) as exc:
+                self._process.logger.info(
+                    'Error reading redirected input: %s', exc)
+                self._process.feed_close(self._datatype)
+                break
 
             if data:
                 self._process.feed_data(self.decode(data), self._datatype)
@@ -607,65 +681,28 @@ class _StreamReader(_UnicodeReader[AnyStr]):
         """Ignore close -- the caller must clean up the associated transport"""
 
 
-class _StreamWriter(_UnicodeWriter[AnyStr]):
+class _StreamWriter(_QueuedWriter[AnyStr]):
     """Forward data to an asyncio stream"""
 
     def __init__(self, process: 'SSHProcess[AnyStr]',
                  writer: asyncio.StreamWriter, recv_eof: bool,
                  datatype: Optional[int], encoding: Optional[str], errors: str):
-        super().__init__(encoding, errors)
-
-        self._process: 'SSHProcess[AnyStr]' = process
         self._writer = writer
         self._recv_eof = recv_eof
-        self._datatype = datatype
-        self._paused = False
-        self._queue: asyncio.Queue[Optional[AnyStr]] = asyncio.Queue()
-        self._write_task: Optional[asyncio.Task[None]] = \
-            process.channel.get_connection().create_task(self._feed())
 
-    async def _feed(self) -> None:
-        """Feed data to the stream"""
+        super().__init__(process, datatype, encoding, errors)
 
-        while True:
-            data = await self._queue.get()
+    async def _write_data(self, data: bytes) -> None:
+        """Write data to the stream"""
 
-            if data is None:
-                self._queue.task_done()
-                break
+        self._writer.write(data)
+        await self._writer.drain()
 
-            self._writer.write(self.encode(data))
-            await self._writer.drain()
-            self._queue.task_done()
-
-            if self._paused and self._queue.qsize() < _QUEUE_LOW_WATER:
-                self._process.resume_feeding(self._datatype)
-                self._paused = False
+    async def _finish(self) -> None:
+        """Write EOF to the stream after the last write if requested"""
 
         if self._recv_eof:
             self._writer.write_eof()
-
-    def write(self, data: AnyStr) -> None:
-        """Write data to the stream"""
-
-        self._queue.put_nowait(data)
-
-        if not self._paused and self._queue.qsize() >= _QUEUE_HIGH_WATER:
-            self._paused = True
-            self._process.pause_feeding(self._datatype)
-
-    def write_eof(self) -> None:
-        """Write EOF to the stream"""
-
-        self.close()
-
-    def close(self) -> None:
-        """Stop forwarding data to the stream"""
-
-        if self._write_task:
-            self._write_task = None
-            self._queue.put_nowait(None)
-            self._process.add_cleanup_task(self._queue.join())
 
 
 class _DevNullWriter(_WriterProtocol[AnyStr]):

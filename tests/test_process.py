@@ -28,12 +28,12 @@ from signal import SIGINT
 import socket
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import asyncssh
 
 from .server import ServerTestCase
-from .util import asynctest, echo
+from .util import asynctest, echo, wait_for_condition
 
 if sys.platform != 'win32': # pragma: no branch
     import fcntl
@@ -106,6 +106,21 @@ async def _handle_client(process):
             await process.wait_closed()
             os.close(rpipe)
 
+    elif action == 'exited_redirect_pid':
+        def _os_kill(pid, sig):
+            raise ProcessLookupError
+
+        with patch('os.kill', _os_kill):
+            rpipe, wpipe = os.pipe()
+            await process.redirect(stdin=wpipe)
+            process.set_redirect_pid(99999)
+
+            process.stdout.write(b'\n')
+            await wait_for_condition(
+                lambda: process.term_size == (80, 24, 0, 0))
+            process.stdout.write(b'done\n')
+            await process.wait_closed()
+            os.close(rpipe)
     elif action == 'old_term':
         info = str((process.get_terminal_type(), process.get_terminal_size(),
                     process.get_terminal_mode(asyncssh.PTY_OP_OSPEED)))
@@ -151,6 +166,62 @@ async def _handle_client(process):
 
     process.close()
     await process.wait_closed()
+
+
+class _FailingAsyncFile:
+    """Async file whose reads and writes fail"""
+
+    def __init__(self):
+        self.fail_when = None
+
+    async def read(self, n):
+        """Fail a read"""
+
+        # pylint: disable=unused-argument
+
+        raise OSError('Read failed')
+
+    async def write(self, data):
+        """Fail a write, optionally waiting for a condition first"""
+
+        # pylint: disable=unused-argument
+
+        if self.fail_when:
+            await wait_for_condition(self.fail_when)
+
+        raise OSError('Write failed')
+
+    async def close(self):
+        """Close the file"""
+
+
+class _FailingStreamReader(asyncio.StreamReader):
+    """Asyncio stream reader whose reads fail"""
+
+    async def read(self, n=-1):
+        """Fail a read"""
+
+        raise ConnectionResetError('Read failed')
+
+
+class _FailingStreamWriter(asyncio.StreamWriter):
+    """Asyncio stream writer whose writes fail"""
+
+    # pylint: disable=super-init-not-called
+
+    def __init__(self):
+        self._transport = Mock(is_closing=lambda: True)
+
+    def write(self, data):
+        """Accept data to write"""
+
+    def write_eof(self):
+        """Accept end of file"""
+
+    async def drain(self):
+        """Fail when flushing written data"""
+
+        raise ConnectionResetError('Write failed')
 
 
 class _TestProcess(ServerTestCase):
@@ -1261,6 +1332,73 @@ class _TestProcessRedirection(_TestProcess):
 
 
 @unittest.skipUnless(_aiofiles_available, 'Async file I/O not available')
+class _TestRedirectionErrors(_TestProcess):
+    """Unit tests for I/O errors on redirected process input and output"""
+
+    async def _check_conn_open(self, conn):
+        """Check that the connection is still usable"""
+
+        result = await conn.run(input='xxx')
+        self.assertEqual(result.stdout, 'xxx')
+
+    @asynctest
+    async def test_stdin_read_error(self):
+        """Test read errors on redirected stdin ending its input"""
+
+        for source in (_FailingAsyncFile(), _FailingStreamReader()):
+            with self.subTest(source=type(source).__name__):
+                async with self.connect() as conn:
+                    result = await asyncio.wait_for(conn.run(stdin=source), 5)
+                    self.assertEqual(result.stdout, '')
+
+                    await self._check_conn_open(conn)
+
+    @asynctest
+    async def test_stdout_write_error(self):
+        """Test write errors on redirected stdout discarding its output"""
+
+        data = 4*1024*1024*'*'
+
+        for target in (_FailingAsyncFile(), _FailingStreamWriter()):
+            with self.subTest(target=type(target).__name__):
+                async with self.connect() as conn:
+                    process = await conn.create_process(stdout=target)
+
+                    if isinstance(target, _FailingAsyncFile):
+                        # Fail only after the output queue fills up
+                        # pylint: disable=protected-access
+                        writer = process._writers[None]
+                        target.fail_when = lambda writer=writer: \
+                            writer._paused
+
+                    process.stdin.write(data)
+                    process.stdin.write_eof()
+
+                    result = await asyncio.wait_for(process.wait(), 5)
+                    self.assertEqual(result.stderr, data)
+
+                    await self._check_conn_open(conn)
+
+    @unittest.skipIf(sys.platform == 'win32', 'skip signal tests on Windows')
+    @asynctest
+    async def test_exited_redirect_pid(self):
+        """Test forwarding signals to a redirect pid which has exited"""
+
+        async with self.connect() as conn:
+            process = await conn.create_process('exited_redirect_pid')
+
+            await process.stdout.readline()
+
+            process.send_break(1)
+            process.send_signal('USR1')
+            process.change_terminal_size(80, 24)
+
+            self.assertEqual(await process.stdout.readline(), 'done\n')
+            process.stdin.close()
+
+            await self._check_conn_open(conn)
+
+
 class _TestAsyncFileRedirection(_TestProcess):
     """Unit tests for AsyncSSH async file redirection"""
 
