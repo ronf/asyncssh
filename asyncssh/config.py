@@ -154,6 +154,9 @@ class SSHConfig:
     _shell_unsafe: Dict[str, 're.Pattern[str]'] = {}
     _handlers: Dict[str, Tuple[str, Callable]] = {}
 
+    # If set, options in Match blocks override global options
+    _match_overrides = False
+
     def __init__(self, last_config: Optional['SSHConfig'], reload: bool,
                  canonical: bool, final: bool):
         if last_config:
@@ -168,6 +171,8 @@ class SSHConfig:
         self._line_no = 0
         self._matching = True
         self._options = self._last_options.copy()
+        self._global_options = self._options
+        self._match_options: Dict[str, object] = {}
         self._tokens = {'%': '%'}
 
         self.loaded = False
@@ -251,6 +256,7 @@ class SSHConfig:
 
         old_path = self._path
         old_line_no = self._line_no
+        old_options = self._options
 
         for pattern in args:
             path = Path(pattern).expanduser()
@@ -278,6 +284,7 @@ class SSHConfig:
 
         self._path = old_path
         self._line_no = old_line_no
+        self._options = old_options
         self._matching = True
         args.clear()
 
@@ -346,6 +353,9 @@ class SSHConfig:
                 matching = False
 
         self._matching = matching
+
+        if self._match_overrides:
+            self._options = self._match_options
 
     def _set_bool(self, option: str, args: List[str]) -> None:
         """Set a boolean config option"""
@@ -652,9 +662,14 @@ class SSHConfig:
             inherited = set(config._options)
 
             for path in paths:
+                config._options = config._global_options
                 config.parse(Path(path))
 
-            config._expand_options(set(config._options) - inherited)
+            config._options = config._global_options
+            config._options.update(config._match_options)
+
+            config._expand_options((set(config._options) - inherited) |
+                                   set(config._match_options))
             config.loaded = True
 
         return config
@@ -887,6 +902,8 @@ class SSHClientConfig(SSHConfig):
 
 class SSHServerConfig(SSHConfig):
     """Settings from an OpenSSH server config file"""
+
+    _match_overrides = True
 
     def __init__(self, last_config: 'SSHConfig', reload: bool,
                  canonical: bool, final: bool, local_addr: str,

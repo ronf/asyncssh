@@ -1821,6 +1821,14 @@ For the "Match" conditional, the following criteria are currently supported:
 Match criteria can be negated by prefixing the criteria name with '!'.
 This will negate the criteria and cause the match block to be evaluated
 only if the negated criteria all fail to match.
+
+As in OpenSSH, options set in matching Match blocks override options
+set outside of them. Within the global options and within Match blocks,
+the first value set for an option is used. AcceptEnv patterns in
+matching Match blocks replace the global AcceptEnv list rather than
+adding to it, and a '-' pattern there removes only patterns listed in
+earlier matching Match blocks.
+
 The following server config token expansions are currently supported:
 
 .. table::

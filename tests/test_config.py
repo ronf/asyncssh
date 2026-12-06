@@ -955,6 +955,86 @@ class _TestServerConfig(_TestConfig):
 
         self.assertEqual(config.get('PermitTTY'), True)
 
+    def test_match_override(self):
+        """Test match block options overriding global options"""
+
+        config_data = ('PermitTTY yes\n'
+                       'Port 22\n'
+                       'Match user user1\n'
+                       '  PermitTTY no\n'
+                       'Match user user1\n'
+                       '  PermitTTY yes\n'
+                       '  Port 2222\n')
+
+        config = self._parse_config(config_data, user='')
+        self.assertEqual(config.get('PermitTTY'), True)
+        self.assertEqual(config.get('Port'), 22)
+
+        config = self._load_config('config', config, True, user='user1')
+        self.assertEqual(config.get('PermitTTY'), False)
+        self.assertEqual(config.get('Port'), 2222)
+
+        config = self._load_config('config', config, True, user='user2')
+        self.assertEqual(config.get('PermitTTY'), True)
+        self.assertEqual(config.get('Port'), 22)
+
+    def test_match_all_override(self):
+        """Test options after Match all overriding global options"""
+
+        config = self._parse_config('PermitTTY yes\n'
+                                    'Match user other\n'
+                                    'Match all\n'
+                                    '  PermitTTY no\n')
+        self.assertEqual(config.get('PermitTTY'), False)
+
+    def test_match_override_last_config(self):
+        """Test match block options overriding inherited options"""
+
+        config1 = self._parse_config('AuthorizedKeysFile keys')
+        config2 = self._parse_config('Match user user\n'
+                                     '  AuthorizedKeysFile %u_keys\n',
+                                     last_config=config1)
+
+        self.assertEqual(config1.get('AuthorizedKeysFile'), ['keys'])
+        self.assertEqual(config2.get('AuthorizedKeysFile'), ['user_keys'])
+
+    def test_match_override_include(self):
+        """Test global and match context across included files"""
+
+        with open(os.path.join('.ssh', 'global'), 'w') as f:
+            f.write('PasswordAuthentication yes\n'
+                    'Match user user\n'
+                    '  PermitTTY no\n')
+
+        with open(os.path.join('.ssh', 'match'), 'w') as f:
+            f.write('PasswordAuthentication no\n')
+
+        config = self._parse_config('PermitTTY yes\n'
+                                    'Include global\n'
+                                    'KbdInteractiveAuthentication yes\n'
+                                    'Match user user\n'
+                                    '  Include match\n'
+                                    '  KbdInteractiveAuthentication no\n'
+                                    'Match all\n'
+                                    '  PasswordAuthentication yes\n')
+
+        self.assertEqual(config.get('PermitTTY'), False)
+        self.assertEqual(config.get('PasswordAuthentication'), False)
+        self.assertEqual(config.get('KbdInteractiveAuthentication'), False)
+
+    def test_match_accept_env(self):
+        """Test AcceptEnv in match blocks replacing the global list"""
+
+        for config_data, result in (
+                ('AcceptEnv A B\nMatch all\n  AcceptEnv C', ['C']),
+                ('AcceptEnv A B\nMatch all\n  AcceptEnv -A', []),
+                ('AcceptEnv A\nMatch all\n  AcceptEnv B C\n'
+                 'Match all\n  AcceptEnv -B D', ['C', 'D']),
+                ('AcceptEnv A\nMatch user other\n  AcceptEnv B', ['A'])):
+            with self.subTest(config=config_data):
+                config = self._parse_config(config_data)
+                self.assertEqual(config.get('AcceptEnv'), result)
+
 
 del _TestConfig
 
