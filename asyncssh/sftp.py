@@ -8438,16 +8438,15 @@ class SFTPServer:
 
         """
 
-        path = os.readlink(_to_local_path(self.map_path(path)))
-
-        if sys.platform == 'win32' and \
-                path.startswith('\\\\?\\'): # pragma: cover only win32
-            path = path[4:]
+        local_path = _to_local_path(self.map_path(path))
+        target = self._read_local_symlink(local_path)
 
         if self._chroot:
-            path = _local_realpath(path)
+            # Resolve relative targets from the link's directory
+            target = _local_realpath(
+                os.path.join(os.path.dirname(local_path), target))
 
-        return self.reverse_map_path(_from_local_path(path))
+        return self.reverse_map_path(_from_local_path(target))
 
     def symlink(self, oldpath: bytes, newpath: bytes) -> MaybeAwait[None]:
         """Create a symbolic link

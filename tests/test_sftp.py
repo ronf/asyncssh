@@ -4888,6 +4888,33 @@ class _TestSFTPChroot(_CheckSFTP):
             remove('chroot/link1 chroot/link2 chroot/link3')
 
     @sftp_test
+    async def test_chroot_readlink_relative(self, sftp):
+        """Test reading relative symlinks on a server with a changed root"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.mkdir('chroot/dir')
+
+            os.symlink(os.path.join('..', 'file'), 'chroot/dir/link1')
+            os.symlink('link1', 'chroot/dir/link2')
+            os.symlink(os.path.join('..', '..', 'xxx'), 'chroot/dir/link3')
+
+            # Links created with relative targets stay relative in a chroot
+            await sftp.symlink('file', 'dir/link4')
+            self.assertEqual(os.readlink('chroot/dir/link4'), 'file')
+
+            self.assertEqual((await sftp.readlink('dir/link1')), '/file')
+            self.assertEqual((await sftp.readlink('dir/link2')), '/file')
+            self.assertEqual((await sftp.readlink('dir/link4')), '/dir/file')
+
+            with self.assertRaises(SFTPNoSuchFile):
+                await sftp.readlink('dir/link3')
+        finally:
+            remove('chroot/dir')
+
+    @sftp_test
     async def test_chroot_symlink(self, sftp):
         """Test setting a symlink on an SFTP server with a changed root"""
 
