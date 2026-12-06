@@ -896,6 +896,14 @@ class _TestPublicKey(TempDirTestCase):
                 with self.assertRaises(asyncssh.KeyEncryptionError):
                     self.privkey.export_private_key('openssh', 'x', 'xxx')
 
+            for rounds in (0, -1, (1 << 20) + 1, 1 << 32):
+                with self.subTest('Encode with invalid openssh rounds',
+                                  rounds=rounds):
+                    with self.assertRaises(asyncssh.KeyExportError):
+                        self.privkey.export_private_key(
+                            'openssh', 'x', rounds=rounds,
+                            ignore_few_rounds=True)
+
         with self.subTest('Encode agent cert private from public'):
             with self.assertRaises(asyncssh.KeyExportError):
                 self.pubkey.encode_agent_cert_private()
@@ -1168,6 +1176,15 @@ class _TestPublicKey(TempDirTestCase):
                   String(b''.join((String(b''), UInt32(128)))), UInt32(1),
                   String(''), String('')))) +
              b'-----END OPENSSH PRIVATE KEY-----'),
+            *((f'Out of range OpenSSH rounds {rounds}',
+               b'-----BEGIN OPENSSH PRIVATE KEY-----\n' +
+               binascii.b2a_base64(b''.join(
+                   (b'openssh-key-v1\0', String('aes256-cbc'),
+                    String('bcrypt'),
+                    String(b''.join((String(16*b'\0'), UInt32(rounds)))),
+                    UInt32(1), String(''), String(32*b'\0')))) +
+               b'-----END OPENSSH PRIVATE KEY-----')
+              for rounds in (0, (1 << 20) + 1, 0xffffffff)),
             ('Invalid OpenSSH encrypted data',
              b'-----BEGIN OPENSSH PRIVATE KEY-----\n' +
              binascii.b2a_base64(b''.join(

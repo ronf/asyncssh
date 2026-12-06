@@ -153,6 +153,9 @@ OMIT = object()
 _OPENSSH_KEY_V1 = b'openssh-key-v1\0'
 _OPENSSH_SALT_LEN = 16
 
+# Limit on bcrypt KDF rounds in OpenSSH private keys, matching OpenSSH
+_OPENSSH_MAX_KDF_ROUNDS = 1 << 20
+
 _PEM_WRAP_LEN = 64
 
 
@@ -1124,7 +1127,8 @@ class SSHKey:
            :param pbe_version: (optional)
                The PBE version to use for private key encryption.
            :param rounds: (optional)
-               The number of KDF rounds to apply to the passphrase.
+               The number of KDF rounds to apply to the passphrase, from
+               1 to 1048576.
            :type format_name: `str`
            :type passphrase: `str` or `bytes`
            :type cipher_name: `str`
@@ -1198,6 +1202,9 @@ class SSHKey:
                 if not _bcrypt_available: # pragma: no cover
                     raise KeyExportError('OpenSSH private key encryption '
                                          'requires bcrypt with KDF support')
+
+                if not 0 < rounds <= _OPENSSH_MAX_KDF_ROUNDS:
+                    raise KeyExportError('Invalid OpenSSH KDF rounds')
 
                 kdf = b'bcrypt'
                 salt = os.urandom(_OPENSSH_SALT_LEN)
@@ -2578,6 +2585,9 @@ def _decode_openssh_private(
             salt = packet.get_string()
             rounds = packet.get_uint32()
             packet.check_end()
+
+            if not 0 < rounds <= _OPENSSH_MAX_KDF_ROUNDS:
+                raise KeyEncryptionError('Invalid OpenSSH KDF rounds')
 
             if isinstance(passphrase, str):
                 passphrase = passphrase.encode('utf-8')
