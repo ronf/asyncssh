@@ -61,6 +61,14 @@ _SCPConnPath = Union[Tuple[_SCPConn, _SCPPath], _SCPConn, _SCPPath]
 
 _SCP_BLOCK_SIZE = 256*1024    # 256 KiB
 
+# Limit on nested directories when receiving, to avoid running out
+# of stack space when a peer sends deeply nested directory requests
+_SCP_MAX_DIR_DEPTH = 128
+
+# Largest time accepted in an SCP time request, matching OpenSSH's
+# check that the time fits in a signed 64-bit time_t
+_SCP_MAX_TIME = (1 << 63) - 1
+
 # Characters with a special meaning to the shell when not quoted
 _SHELL_SPECIAL = '*?[]{},$`;|&<>()#~'
 
@@ -179,14 +187,29 @@ def _parse_cd_args(args: bytes) -> Tuple[int, int, bytes]:
                          'Invalid copy or dir request') from None
 
 
-def _parse_t_args(args: bytes) -> Tuple[int, int]:
-    """Parse argument to an SCP time request"""
+def _parse_t_args(args: bytes) -> Optional[Tuple[int, int]]:
+    """Parse argument to an SCP time request
+
+       As in OpenSSH, seconds and microseconds must be non-negative
+       integers, with microseconds less than one million. Requests
+       with times too large to represent are accepted, but the times
+       are ignored, returning `None`.
+
+    """
 
     try:
-        mtime, _, atime, _ = args.split()
-        return int(atime), int(mtime)
+        mtime, mtime_usec, atime, atime_usec = args.split()
     except ValueError:
         raise _scp_error(SFTPBadMessage, 'Invalid time request') from None
+
+    if not all(value.isdigit() for value in args.split()) or \
+            int(mtime_usec) > 999999 or int(atime_usec) > 999999:
+        raise _scp_error(SFTPBadMessage, 'Invalid time request')
+
+    if int(mtime) > _SCP_MAX_TIME or int(atime) > _SCP_MAX_TIME:
+        return None
+
+    return int(atime), int(mtime)
 
 
 def _protect_double_quoted(match: 're.Match[str]') -> str:
@@ -831,12 +854,17 @@ class _SCPSink(_SCPHandler):
         if final_exc:
             raise final_exc
 
-    async def _recv_dir(self, srcpath: bytes, dstpath: bytes) -> None:
+    async def _recv_dir(self, srcpath: bytes, dstpath: bytes,
+                        depth: int) -> None:
         """Receive a directory over SCP"""
 
         if not self._recurse:
             raise _scp_error(SFTPBadMessage,
                              'Directory received without recurse')
+
+        if depth >= _SCP_MAX_DIR_DEPTH:
+            raise _scp_error(SFTPFailure, 'Directory nesting too deep',
+                             dstpath)
 
         self.logger.info('  Starting receive of directory %s', dstpath)
 
@@ -846,11 +874,12 @@ class _SCPSink(_SCPHandler):
         else:
             await self._fs.mkdir(dstpath)
 
-        await self._recv_files(srcpath, dstpath)
+        await self._recv_files(srcpath, dstpath, depth + 1)
 
         self.logger.info('  Finished receive of directory %s', dstpath)
 
-    async def _recv_files(self, srcpath: bytes, dstpath: bytes) -> None:
+    async def _recv_files(self, srcpath: bytes, dstpath: bytes,
+                          depth: int = 0) -> None:
         """Receive files over SCP"""
 
         self.send_ok()
@@ -871,8 +900,10 @@ class _SCPSink(_SCPHandler):
                                      fatal=action != b'\x01',
                                      suppress_send=True)
                 elif action == b'T':
-                    if self._preserve:
-                        attrs.atime, attrs.mtime = _parse_t_args(args)
+                    times = _parse_t_args(args)
+
+                    if self._preserve and times:
+                        attrs.atime, attrs.mtime = times
 
                     self.send_ok()
                 elif action == b'E':
@@ -893,7 +924,8 @@ class _SCPSink(_SCPHandler):
                             new_dstpath = dstpath
 
                         if action == b'D':
-                            await self._recv_dir(new_srcpath, new_dstpath)
+                            await self._recv_dir(new_srcpath, new_dstpath,
+                                                 depth)
                         else:
                             await self._recv_file(new_srcpath,
                                                   new_dstpath, size)
@@ -1084,7 +1116,10 @@ class _SCPCopier:
                 else:
                     break
             elif action == b'T':
-                attrs.atime, attrs.mtime = _parse_t_args(args)
+                times = _parse_t_args(args)
+
+                if times:
+                    attrs.atime, attrs.mtime = times
             else:
                 raise _scp_error(SFTPBadMessage, 'Unknown SCP action')
 

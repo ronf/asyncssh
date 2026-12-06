@@ -7291,6 +7291,96 @@ class _TestSCPAttrs(_CheckSCP):
             remove('src dst')
 
 
+class _TestSCPServerRequests(_CheckSCP):
+    """Unit tests for SCP requests sent to the server over a raw session"""
+
+    @staticmethod
+    async def _send(process, request):
+        """Send an SCP request and return whether it was accepted"""
+
+        process.stdin.write(request)
+        response = await process.stdout.readexactly(1)
+
+        if response != b'\0':
+            await process.stdout.readline()
+
+        return response == b'\0'
+
+    async def _check_conn(self, conn):
+        """Check that the connection can still be used"""
+
+        async with conn.start_sftp_client() as sftp:
+            self.assertTrue(await sftp.isdir('.'))
+
+    @asynctest
+    async def test_huge_time(self):
+        """Test ignoring times too large to represent"""
+
+        try:
+            async with self.connect() as conn:
+                process = await conn.create_process('scp -t -p dst',
+                                                    encoding=None)
+                await process.stdout.readexactly(1)
+
+                self.assertTrue(await self._send(
+                    process, b'T99999999999999999999 0 1 0\n'))
+                self.assertTrue(await self._send(process, b'C0644 4 x\n'))
+                self.assertTrue(await self._send(process, b'data\0'))
+
+                process.stdin.write_eof()
+                await process.wait()
+
+                with open('dst', 'rb') as f:
+                    self.assertEqual(f.read(), b'data')
+
+                await self._check_conn(conn)
+        finally:
+            remove('dst')
+
+    async def _check_dir_depth(self, max_depth):
+        """Check the limit on nested directories when receiving"""
+
+        try:
+            os.mkdir('dst')
+
+            async with self.connect() as conn:
+                process = await conn.create_process('scp -t -r dst',
+                                                    encoding=None)
+                await process.stdout.readexactly(1)
+
+                depth = 0
+
+                while depth < 1000 and \
+                        await self._send(process, b'D0755 0 d\n'):
+                    depth += 1
+
+                process.stdin.write_eof()
+                await process.wait()
+
+                self.assertEqual(depth, max_depth)
+
+                await self._check_conn(conn)
+        finally:
+            remove('dst')
+
+    @asynctest
+    async def test_dir_depth_limit(self):
+        """Test a reduced limit on nested directories"""
+
+        scp_module = sys.modules['asyncssh.scp']
+
+        with patch.object(scp_module, '_SCP_MAX_DIR_DEPTH', 8):
+            await self._check_dir_depth(8)
+
+    @unittest.skipIf(sys.platform == 'win32',
+                     'skip deep directory test on Windows')
+    @asynctest
+    async def test_dir_depth_default_limit(self):
+        """Test the default limit on nested directories"""
+
+        await self._check_dir_depth(128)
+
+
 class _TestSCPIOError(_CheckSCP):
     """Unit test for SCP with SFTP server returning file I/O error"""
 
@@ -7457,6 +7547,19 @@ class _TestSCPErrors(_CheckSCP):
                     await process.stdin.read(1)
                     process.stdout.write('T0 0 0 0\n')
                     await process.stdin.read(1)
+                elif command.endswith('get_huge_time'):
+                    await process.stdin.read(1)
+                    process.stdout.write('T99999999999999999999 0 1 0\n')
+                    await process.stdin.read(1)
+                    process.stdout.write('C0644 0 get_huge_time\n')
+                    await process.stdin.read(1)
+                    process.stdout.write('\0')
+                    await process.stdin.read(1)
+                elif command.endswith('get_invalid_time'):
+                    await process.stdin.read(1)
+                    process.stdout.write(command.split()[-1].split('/')[0]
+                                         .replace('_', ' ') + '\n')
+                    await process.stdin.read(1)
                 elif command.endswith('get_unknown_action'):
                     await process.stdin.read(1)
                     process.stdout.write('X\n')
@@ -7465,6 +7568,20 @@ class _TestSCPErrors(_CheckSCP):
                     process.stdout.write('\0\0')
                 elif command.endswith('put_startup_error'):
                     process.stdout.write('Error starting SCP\n')
+                elif command.endswith('recv_ok'):
+                    process.stdout.write('\0')
+
+                    while True:
+                        line = await process.stdin.readline()
+
+                        if not line:
+                            break
+
+                        process.stdout.write('\0')
+
+                        if line.startswith('C'):
+                            await process.stdin.read(1)
+                            process.stdout.write('\0')
                 elif command.endswith('recv_early_eof'):
                     process.stdout.write('\0')
                     await process.stdin.readline()
@@ -7590,6 +7707,40 @@ class _TestSCPErrors(_CheckSCP):
             await scp((self._scp_server, 'get_t_without_preserve'), 'dst')
         finally:
             remove('dst')
+
+    @asynctest
+    async def test_get_huge_time(self):
+        """Test ignoring times too large to represent"""
+
+        try:
+            await scp((self._scp_server, 'get_huge_time'), 'dst',
+                      preserve=True)
+
+            self.assertTrue(os.path.exists('dst'))
+        finally:
+            remove('dst')
+
+    @asynctest
+    async def test_copy_huge_time(self):
+        """Test ignoring times too large to represent in a remote copy"""
+
+        await scp((self._scp_server, 'get_huge_time'),
+                  (self._scp_server, 'recv_ok'), preserve=True)
+
+    @asynctest
+    async def test_get_invalid_time(self):
+        """Test getting invalid time requests from SCP server"""
+
+        for request in ('T-1_0_1_0', 'T1_1000000_1_0', 'T1_0_1_x',
+                        'T1_0_1'):
+            with self.subTest(request=request):
+                try:
+                    with self.assertRaises(SFTPBadMessage):
+                        await scp((self._scp_server,
+                                   request + '/get_invalid_time'), 'dst',
+                                  preserve=True)
+                finally:
+                    remove('dst')
 
     @asynctest
     async def test_get_unknown_action(self):
