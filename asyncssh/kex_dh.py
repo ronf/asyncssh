@@ -645,6 +645,7 @@ class _KexGSSBase(_KexDHBase):
         if self._conn.is_server() and self._gss.complete:
             self._check_secure()
             self._perform_reply(self._gss, self._host_key_data)
+            self._conn.enable_gss_kex_auth()
         else:
             self._send_continue()
 

@@ -561,6 +561,17 @@ class _TestGSSAuth(ServerTestCase):
             pass
 
     @asynctest
+    async def test_gss_kex_auth_multiple_rounds(self):
+        """Test GSS key exchange auth after multiple GSS token exchanges"""
+
+        for kex_alg in ('gss-gex-sha256', 'gss-group14-sha256'):
+            with self.subTest(kex_alg=kex_alg):
+                async with self.connect(kex_algs=[kex_alg], username='user',
+                                        gss_host='3',
+                                        preferred_auth='gssapi-keyex'):
+                    pass
+
+    @asynctest
     async def test_gss_mic_auth(self):
         """Test GSS MIC authentication"""
 
