@@ -199,6 +199,11 @@ _MAX_SPARSE_RANGES = 128
 
 _NSECS_IN_SEC = 1_000_000_000
 
+_MAX_UINT32 = 0xffffffff
+_MAX_UINT64 = 0xffffffffffffffff
+_MIN_INT64 = -(1 << 63)
+_MAX_INT64 = (1 << 63) - 1
+
 
 _const_dict: Mapping[str, int] = constants.__dict__
 
@@ -445,7 +450,38 @@ def _nsec_to_tuple(nsec: int) -> Tuple[int, int]:
 def _float_sec_to_tuple(sec: float) -> Tuple[int, int]:
     """Convert float seconds since epoch to seconds & remainder"""
 
-    return (int(sec), int((sec % 1) * _NSECS_IN_SEC))
+    whole_sec, frac_sec = divmod(sec, 1)
+    return (int(whole_sec), int(frac_sec * _NSECS_IN_SEC))
+
+
+def _encode_time32(sec: float) -> bytes:
+    """Encode a time as a uint32 for SFTPv3
+
+       Times outside the range of a uint32, such as times before 1970,
+       are clamped to the nearest end of that range.
+
+    """
+
+    return UInt32(min(max(int(sec), 0), _MAX_UINT32))
+
+
+def _encode_time64(sec: float) -> bytes:
+    """Encode a time as an int64 for SFTPv4 and later
+
+       Times outside the range of an int64 are clamped to the nearest
+       end of that range.
+
+    """
+
+    sec = min(max(int(sec), _MIN_INT64), _MAX_INT64)
+    return UInt64(sec & _MAX_UINT64)
+
+
+def _decode_time64(packet: SSHPacket) -> int:
+    """Decode an int64 time for SFTPv4 and later"""
+
+    value = packet.get_uint64()
+    return value - (_MAX_UINT64 + 1) if value > _MAX_INT64 else value
 
 
 def _tuple_to_float_sec(sec: int, nsec: Optional[int]) -> float:
@@ -1811,13 +1847,13 @@ class SFTPAttrs(Record):
          owner        User name of file owner (SFTPv4+)                 string
          group        Group name of file owner (SFTPv4+)                string
          permissions  Bit mask of POSIX file permissions                uint32
-         atime        Last access time, UNIX epoch seconds              uint64
+         atime        Last access time, UNIX epoch seconds              int64
          atime_ns     Last access time, nanoseconds (SFTPv4+)           uint32
-         crtime       Creation time, UNIX epoch seconds (SFTPv4+)       uint64
+         crtime       Creation time, UNIX epoch seconds (SFTPv4+)       int64
          crtime_ns    Creation time, nanoseconds (SFTPv4+)              uint32
-         mtime        Last modify time, UNIX epoch seconds              uint64
+         mtime        Last modify time, UNIX epoch seconds              int64
          mtime_ns     Last modify time, nanoseconds (SFTPv4+)           uint32
-         ctime        Last change time, UNIX epoch seconds (SFTPv6+)    uint64
+         ctime        Last change time, UNIX epoch seconds (SFTPv6+)    int64
          ctime_ns     Last change time, nanoseconds (SFTPv6+)           uint32
          acl          Access control list for file (SFTPv4+)            bytes
          attrib_bits  Attribute bits set for file (SFTPv5+)             uint32
@@ -1830,6 +1866,12 @@ class SFTPAttrs(Record):
 
        Extended attributes can also be added via a field named
        ``extended`` which is a list of bytes name/value pairs.
+
+       In SFTPv3, atime and mtime are sent as unsigned 32-bit values,
+       so times before 1970 are sent as the start of 1970 and times
+       after early 2106 are sent as the latest time which fits. In
+       later versions, times are sent as signed 64-bit values and
+       clamped in the same way.
 
        When setting attributes using an :class:`SFTPAttrs`, only fields
        which have been initialized will be changed on the selected file.
@@ -1864,7 +1906,15 @@ class SFTPAttrs(Record):
     def _format_ns(self, k: str) -> str:
         """Convert epoch seconds & nanoseconds to a string date & time"""
 
-        result = time.ctime(getattr(self, k))
+        value = getattr(self, k)
+
+        try:
+            result = time.ctime(value)
+        except (OSError, OverflowError, ValueError):
+            # Fall back to the raw value for times the platform
+            # can't convert to a local date & time
+            return str(value)
+
         nsec = getattr(self, k + '_ns')
 
         if result and nsec:
@@ -1934,7 +1984,8 @@ class SFTPAttrs(Record):
         if sftp_version == 3:
             if self.atime is not None and self.mtime is not None:
                 flags |= FILEXFER_ATTR_ACMODTIME
-                attrs.append(UInt32(int(self.atime)) + UInt32(int(self.mtime)))
+                attrs.append(_encode_time32(self.atime) +
+                             _encode_time32(self.mtime))
         else:
             subsecond = (self.atime_ns is not None or
                          self.crtime_ns is not None or
@@ -1946,28 +1997,28 @@ class SFTPAttrs(Record):
 
             if self.atime is not None:
                 flags |= FILEXFER_ATTR_ACCESSTIME
-                attrs.append(UInt64(int(self.atime)))
+                attrs.append(_encode_time64(self.atime))
 
                 if subsecond:
                     attrs.append(UInt32(self.atime_ns or 0))
 
             if self.crtime is not None:
                 flags |= FILEXFER_ATTR_CREATETIME
-                attrs.append(UInt64(int(self.crtime)))
+                attrs.append(_encode_time64(self.crtime))
 
                 if subsecond:
                     attrs.append(UInt32(self.crtime_ns or 0))
 
             if self.mtime is not None:
                 flags |= FILEXFER_ATTR_MODIFYTIME
-                attrs.append(UInt64(int(self.mtime)))
+                attrs.append(_encode_time64(self.mtime))
 
                 if subsecond:
                     attrs.append(UInt32(self.mtime_ns or 0))
 
             if sftp_version >= 6 and self.ctime is not None:
                 flags |= FILEXFER_ATTR_CTIME
-                attrs.append(UInt64(int(self.ctime)))
+                attrs.append(_encode_time64(self.ctime))
 
                 if subsecond:
                     attrs.append(UInt32(self.ctime_ns or 0))
@@ -2074,25 +2125,25 @@ class SFTPAttrs(Record):
                 attrs.mtime = packet.get_uint32()
         else:
             if flags & FILEXFER_ATTR_ACCESSTIME:
-                attrs.atime = packet.get_uint64()
+                attrs.atime = _decode_time64(packet)
 
                 if flags & FILEXFER_ATTR_SUBSECOND_TIMES:
                     attrs.atime_ns = packet.get_uint32()
 
             if flags & FILEXFER_ATTR_CREATETIME:
-                attrs.crtime = packet.get_uint64()
+                attrs.crtime = _decode_time64(packet)
 
                 if flags & FILEXFER_ATTR_SUBSECOND_TIMES:
                     attrs.crtime_ns = packet.get_uint32()
 
             if flags & FILEXFER_ATTR_MODIFYTIME:
-                attrs.mtime = packet.get_uint64()
+                attrs.mtime = _decode_time64(packet)
 
                 if flags & FILEXFER_ATTR_SUBSECOND_TIMES:
                     attrs.mtime_ns = packet.get_uint32()
 
             if flags & FILEXFER_ATTR_CTIME:
-                attrs.ctime = packet.get_uint64()
+                attrs.ctime = _decode_time64(packet)
 
                 if flags & FILEXFER_ATTR_SUBSECOND_TIMES:
                     attrs.ctime_ns = packet.get_uint32()
@@ -7736,22 +7787,30 @@ class SFTPServer:
 
         size = str(name.attrs.size) if name.attrs.size is not None else ''
 
+        modtime = ''
+
         if name.attrs.mtime is not None:
-            now = time.time()
-            mtime = time.localtime(name.attrs.mtime)
-            modtime = time.strftime('%b ', mtime)
-
             try:
-                modtime += time.strftime('%e', mtime)
-            except ValueError:
-                modtime += time.strftime('%d', mtime)
+                mtime: Optional[time.struct_time] = \
+                    time.localtime(name.attrs.mtime)
+            except (OSError, OverflowError, ValueError):
+                # Leave the time blank if the platform can't
+                # convert it to a local date & time
+                mtime = None
 
-            if now - 365*24*60*60/2 < name.attrs.mtime <= now:
-                modtime += time.strftime(' %H:%M', mtime)
-            else:
-                modtime += time.strftime('  %Y', mtime)
-        else:
-            modtime = ''
+            if mtime:
+                now = time.time()
+                modtime = time.strftime('%b ', mtime)
+
+                try:
+                    modtime += time.strftime('%e', mtime)
+                except ValueError:
+                    modtime += time.strftime('%d', mtime)
+
+                if now - 365*24*60*60/2 < name.attrs.mtime <= now:
+                    modtime += time.strftime(' %H:%M', mtime)
+                else:
+                    modtime += time.strftime('  %Y', mtime)
 
         detail = f'{mode:10s} {nlink:>4s} {user:8s} {group:8s} ' \
                  f'{size:>8s} {modtime:12s} '

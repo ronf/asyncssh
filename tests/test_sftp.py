@@ -448,7 +448,8 @@ class _LongnameSFTPServer(SFTPServer):
                                                        uid=0, gid=0,
                                                        size=0, mtime=0)),
                      SFTPName(b'file3', b'', SFTPAttrs(mtime=time.time())),
-                     SFTPName(b'file4', 56*b' ' + b'file4')))
+                     SFTPName(b'file4', 56*b' ' + b'file4'),
+                     SFTPName(b'file5', b'', SFTPAttrs(mtime=2**62))))
 
     def lstat(self, path):
         """Get attributes of a file, directory, or symlink"""
@@ -1950,6 +1951,73 @@ class _TestSFTP(_CheckSFTP):
             self.assertEqual(stat_result.st_mtime, 2)
             self.assertEqual((await sftp.getatime('file')), 1)
             self.assertEqual((await sftp.getmtime('file')), 2)
+        finally:
+            remove('file')
+
+    @sftp_test
+    async def test_stat_before_1970(self, sftp):
+        """Test getting attributes on a file modified before 1970"""
+
+        try:
+            os.mkdir('dir')
+            self._create_file('dir/file')
+            os.utime('dir/file', (-86400, -86400))
+
+            attrs = await sftp.stat('dir/file')
+            self.assertEqual(attrs.mtime, 0)
+
+            names = [name.filename for name in await sftp.readdir('dir')]
+            self.assertIn('file', names)
+        finally:
+            remove('dir')
+
+    @sftp_test_v4
+    async def test_stat_before_1970_v4(self, sftp):
+        """Test getting attributes on a file modified before 1970, SFTPv4"""
+
+        try:
+            self._create_file('file')
+            os.utime('file', ns=(-1500000000, -86400000000000))
+
+            self.assertEqual((await sftp.getatime('file')), -1.5)
+            self.assertEqual((await sftp.getatime_ns('file')), -1500000000)
+            self.assertEqual((await sftp.getmtime('file')), -86400)
+        finally:
+            remove('file')
+
+    @sftp_test
+    async def test_utime_before_1970(self, sftp):
+        """Test setting times outside the SFTPv3 range"""
+
+        try:
+            self._create_file('file')
+
+            await sftp.utime('file', (-1, 2**33))
+
+            stat_result = os.stat('file')
+            self.assertEqual(stat_result.st_atime, 0)
+            self.assertEqual(stat_result.st_mtime, 2**32 - 1)
+        finally:
+            remove('file')
+
+    @sftp_test_v4
+    async def test_utime_before_1970_v4(self, sftp):
+        """Test setting times before 1970 with SFTPv4"""
+
+        try:
+            self._create_file('file')
+
+            await sftp.utime('file', (-1.5, -2.25))
+
+            stat_result = os.stat('file')
+            self.assertEqual(stat_result.st_atime_ns, -1500000000)
+            self.assertEqual(stat_result.st_mtime_ns, -2250000000)
+
+            await sftp.utime('file', ns=(-3500000000, -86400000000000))
+
+            stat_result = os.stat('file')
+            self.assertEqual(stat_result.st_atime_ns, -3500000000)
+            self.assertEqual(stat_result.st_mtime_ns, -86400000000000)
         finally:
             remove('file')
 
@@ -6304,6 +6372,41 @@ class _TestSFTPAttrs(unittest.TestCase):
             attrs = SFTPAttrs(**kwargs)
             packet = SSHPacket(attrs.encode(6))
             self.assertEqual(repr(SFTPAttrs.decode(packet, 6)), repr(attrs))
+
+    def test_attrs_out_of_range_times(self):
+        """Test encoding and decoding times before 1970 or after 2106"""
+
+        attrs = SFTPAttrs(atime=-1, mtime=2**32 + 5)
+        packet = SSHPacket(attrs.encode(3))
+        self.assertEqual(repr(SFTPAttrs.decode(packet, 3)),
+                         repr(SFTPAttrs(atime=0, mtime=2**32 - 1)))
+
+        for version in (4, 5, 6):
+            with self.subTest(version=version):
+                kwargs = {'atime': -1, 'atime_ns': 5,
+                          'crtime': -2**40, 'crtime_ns': 0,
+                          'mtime': 2**40, 'mtime_ns': 6}
+
+                if version == 6:
+                    kwargs.update(ctime=-2**63, ctime_ns=7)
+
+                attrs = SFTPAttrs(**kwargs)
+                packet = SSHPacket(attrs.encode(version))
+                self.assertEqual(repr(SFTPAttrs.decode(packet, version)),
+                                 repr(attrs))
+
+                attrs = SFTPAttrs(atime=-2**64, mtime=2**64)
+                packet = SSHPacket(attrs.encode(version))
+                self.assertEqual(repr(SFTPAttrs.decode(packet, version)),
+                                 repr(SFTPAttrs(atime=-2**63,
+                                                mtime=2**63 - 1)))
+
+    def test_attrs_str_out_of_range_times(self):
+        """Test formatting times the platform can't convert"""
+
+        attrs = SFTPAttrs(atime=2**62, mtime=-2**63, mtime_ns=1)
+        self.assertIn(f'atime: {2**62}', str(attrs))
+        self.assertIn(f'mtime: {-2**63}', str(attrs))
 
     def test_illegal_attrs(self):
         """Test decoding illegal SFTP attributes value"""
