@@ -1100,6 +1100,112 @@ class _TestAsyncTCPForwarding(_TestTCPForwarding):
             _TCPAsyncConnectionServer, authorized_client_keys='authorized_keys')
 
 
+class _KeyOptionsServer(_TCPConnectionServer):
+    """Server for testing authorized_keys forwarding options"""
+
+    def server_requested(self, listen_host, listen_port):
+        """Handle a request to create a new socket listener"""
+
+        if not self._conn.check_key_permission('Custom'):
+            return False
+
+        return super().server_requested(listen_host, listen_port)
+
+
+class _TestTCPForwardingKeyOptions(_CheckForwarding):
+    """Unit tests for authorized_keys options limiting TCP forwarding"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server with authorized_keys forwarding options"""
+
+        with open('authorized_keys_opts', 'w') as auth_keys:
+            for keyname, options in (
+                    ('ckey', 'permitlisten="127.0.0.1:0",'
+                             'PermitListen="LocalHost:*"'),
+                    ('ckey_ecdsa', 'RESTRICT'),
+                    ('rkey1', 'restrict,Port-Forwarding'),
+                    ('rkey2', 'restrict,port-forwarding,custom')):
+                if keyname.startswith('rkey'):
+                    key = asyncssh.generate_private_key('ssh-ed25519')
+                    key.write_private_key(keyname)
+                    key.write_public_key(keyname + '.pub')
+
+                with open(keyname + '.pub') as pub:
+                    auth_keys.write(options + ' ' + pub.read())
+
+        return await cls.create_server(
+            _KeyOptionsServer, authorized_client_keys='authorized_keys_opts')
+
+    def _connect_key(self, keyname):
+        """Connect to the server using the specified client key"""
+
+        return self.connect(username='ckey', client_keys=[keyname],
+                            agent_path=None)
+
+    @asynctest
+    async def test_permitlisten(self):
+        """Test remote listeners allowed by permitlisten"""
+
+        async with self._connect_key('ckey') as conn:
+            for listen_host in ('127.0.0.1', 'localhost'):
+                with self.subTest(listen_host=listen_host):
+                    listener = await conn.forward_remote_port(
+                        listen_host, 0, '', 7)
+                    listener.close()
+                    await listener.wait_closed()
+
+    @asynctest
+    async def test_permitlisten_not_permitted(self):
+        """Test remote listeners not allowed by permitlisten"""
+
+        sock = socket.socket()
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+        sock.close()
+
+        async with self._connect_key('ckey') as conn:
+            for listen_host, listen_port in (('', 0), ('127.0.0.1', port)):
+                with self.subTest(listen_host=listen_host,
+                                  listen_port=listen_port):
+                    with self.assertRaises(asyncssh.ChannelListenError):
+                        await conn.forward_remote_port(
+                            listen_host, listen_port, '', 7)
+
+    @asynctest
+    async def test_restrict(self):
+        """Test restrict option disabling port forwarding"""
+
+        async with self._connect_key('ckey_ecdsa') as conn:
+            with self.assertRaises(asyncssh.ChannelOpenError):
+                await conn.open_connection('', 7)
+
+            with self.assertRaises(asyncssh.ChannelListenError):
+                await conn.forward_remote_port('127.0.0.1', 0, '', 7)
+
+    @asynctest
+    async def test_restrict_permission_granted(self):
+        """Test port forwarding granted again after restrict"""
+
+        async with self._connect_key('rkey1') as conn:
+            reader, writer = await conn.open_connection('', 7)
+            await self._check_echo_line(reader, writer)
+
+            # The server requires the non-standard "custom" permission
+            # for remote listeners, which restrict also revokes
+            with self.assertRaises(asyncssh.ChannelListenError):
+                await conn.forward_remote_port('127.0.0.1', 0, '', 7)
+
+    @asynctest
+    async def test_restrict_custom_permission_granted(self):
+        """Test non-standard permission granted again after restrict"""
+
+        async with self._connect_key('rkey2') as conn:
+            listener = await conn.forward_remote_port('127.0.0.1', 0, '', 7)
+            listener.close()
+            await listener.wait_closed()
+
+
 @unittest.skipIf(sys.platform == 'win32',
                  'skip UNIX domain socket tests on Windows')
 class _TestUNIXForwarding(_CheckForwarding):

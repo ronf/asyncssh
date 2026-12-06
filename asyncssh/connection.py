@@ -7478,6 +7478,20 @@ class SSHServerConnection(SSHConnection):
             self._report_global_response(False)
             return
 
+        permitted_listens = cast(Set[Tuple[str, Optional[int]]],
+                                 self.get_key_option('permitlisten'))
+
+        if permitted_listens and \
+           not any((port is None or port == listen_port) and
+                   WildcardPattern(host).matches(listen_host)
+                   for host, port in permitted_listens):
+            self.logger.info('Request for TCP listener on %s denied: '
+                             'listener not permitted',
+                             (listen_host, listen_port))
+
+            self._report_global_response(False)
+            return
+
         self.create_task(self._finish_port_forward(listen_host, listen_port))
 
     async def _finish_port_forward(self, listen_host: str,
@@ -7873,10 +7887,13 @@ class SSHServerConnection(SSHConnection):
 
                | command (string)
                | environment (dictionary of name/value pairs)
+               | expiry-time (int, seconds since the epoch)
                | from (list of host patterns)
                | no-touch-required (boolean)
-               | permitopen (list of host/port tuples)
+               | permitlisten (set of host pattern/port tuples)
+               | permitopen (set of host/port tuples)
                | principals (list of usernames)
+               | restrict (boolean)
                | verify-required (boolean)
 
            Non-standard options are also supported and will return the
@@ -7884,6 +7901,8 @@ class SSHServerConnection(SSHConnection):
            return a list of strings containing the values associated
            with each occurrence of that option name. If the option is
            not present, the specified default value is returned.
+
+           As in OpenSSH, option names are case-insensitive.
 
            :param option:
                The name of the option to look up.
@@ -7895,7 +7914,7 @@ class SSHServerConnection(SSHConnection):
 
         """
 
-        return self._key_options.get(option, default)
+        return self._key_options.get(option.lower(), default)
 
     def check_key_permission(self, permission: str) -> bool:
         """Check permissions in authorized_keys
@@ -7919,8 +7938,16 @@ class SSHServerConnection(SSHConnection):
            port-forwarding and pty permissions but ignores user-rc since
            it does not implement that feature.
 
+           The "restrict" option revokes all of these permissions. Any
+           of them can then be granted again by specifying an option
+           with the permission name and no 'no-' prefix after it.
+
            Non-standard permissions can also be checked, as long as the
-           option follows the convention of starting with 'no-'.
+           option follows the convention of starting with 'no-'. As in
+           OpenSSH, "restrict" also revokes these permissions, unless
+           an option with the permission name grants it again.
+
+           As in OpenSSH, permission names are case-insensitive.
 
            :param permission:
                The name of the permission to check (without the 'no-').
@@ -7930,7 +7957,13 @@ class SSHServerConnection(SSHConnection):
 
         """
 
-        return not self._key_options.get('no-' + permission, False)
+        permission = permission.lower()
+
+        if self._key_options.get('no-' + permission):
+            return False
+
+        return ('restrict' not in self._key_options or
+                permission in self._key_options)
 
     def get_certificate_option(self, option: str,
                                default: object = None) -> object:

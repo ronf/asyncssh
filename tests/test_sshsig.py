@@ -174,6 +174,12 @@ class _TestSSHSIG(TempDirTestCase):
                'principal', 'file', False),)),
             ((('*', 'valid-before=19700101Z', self._rsa_keypair),),
              (('Fail valid-before', self._rsa_keypair,
+               'principal', 'file', False),)),
+            ((('*', 'Namespaces="file1"', self._rsa_keypair),),
+             (('Fail uppercase namespaces', self._rsa_keypair,
+               'principal', 'file', False),)),
+            ((('*', 'VALID-BEFORE=19700101Z', self._rsa_keypair),),
+             (('Fail uppercase valid-before', self._rsa_keypair,
                'principal', 'file', False),))
         )
 

@@ -399,9 +399,29 @@ def parse_time_interval(value: str) -> float:
     return _parse_units(value, _time_units, 'time interval')
 
 
+def parse_abs_time(t: str) -> int:
+    """Parse an absolute time in YYYYMMDD[HHMM[SS]][Z] format
+
+       The time is interpreted as local time unless it ends in 'Z',
+       in which case it is interpreted as UTC.
+
+    """
+
+    match = _abs_time_pattern.fullmatch(t)
+
+    if not match:
+        raise ValueError('Unrecognized absolute time value')
+
+    dt = datetime.strptime(match.group(1).ljust(14, '0'), '%Y%m%d%H%M%S')
+
+    if match.group(2):
+        dt = dt.replace(tzinfo=timezone.utc)
+
+    return int(dt.timestamp())
+
+
 def parse_time(t: AbsTime) -> int:
     """Parse a time value"""
-
 
     if isinstance(t, int):
         return t
@@ -413,15 +433,8 @@ def parse_time(t: AbsTime) -> int:
         if t == 'now':
             return int(time.time())
 
-        match = _abs_time_pattern.fullmatch(t)
-        if match:
-            dt = datetime.strptime(match.group(1).ljust(14, '0'),
-                                   '%Y%m%d%H%M%S')
-
-            if match.group(2):
-                dt = dt.replace(tzinfo=timezone.utc)
-
-            return int(dt.timestamp())
+        if _abs_time_pattern.fullmatch(t):
+            return parse_abs_time(t)
 
         try:
             return int(time.time() + parse_time_interval(t))
@@ -571,14 +584,25 @@ class OptionsParser:
 
     _handlers: Mapping[str, Callable[[Any, str, str], None]] = {}
 
+    def _set_flag(self, option: str) -> None:
+        """Set an option with no value"""
+
+        self.options[option] = True
+
     def _add_option(self, option: str) -> None:
-        """Add an option value"""
+        """Add an option value
+
+           As in OpenSSH, option names are case-insensitive. They
+           are stored in lowercase.
+
+        """
 
         if option.startswith('='):
             raise ValueError('Missing option name in options')
 
         if '=' in option:
             option, value = option.split('=', 1)
+            option = option.lower()
 
             handler = self._handlers.get(option)
             if handler:
@@ -587,7 +611,7 @@ class OptionsParser:
                 values = cast(List[str], self.options.setdefault(option, []))
                 values.append(value)
         else:
-            self.options[option] = True
+            self._set_flag(option.lower())
 
     def _parse_options(self, line: str) -> str:
         """Parse options in this entry"""

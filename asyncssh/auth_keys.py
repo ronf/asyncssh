@@ -20,6 +20,8 @@
 
 """Parser for SSH authorized_keys files"""
 
+import time
+
 from pathlib import PurePath
 from typing import Dict, List, Mapping, Optional, Sequence
 from typing import Set, Tuple, Union, cast
@@ -30,7 +32,8 @@ try:
 except ImportError: # pragma: no cover
     _x509_available = False
 
-from .misc import FilePath, OptionsParser, ip_address, read_file
+from .misc import FilePath, OptionsParser, ip_address, parse_abs_time
+from .misc import read_file
 from .pattern import HostPatternList, WildcardPatternList
 from .public_key import KeyImportError, SSHKey
 from .public_key import SSHX509Certificate, SSHX509CertificateChain
@@ -39,6 +42,38 @@ from .public_key import import_certificate_subject
 
 
 _EntryOptions = Mapping[str, object]
+
+# Permissions disabled by the "restrict" option, which can each be
+# enabled again by an option of the same name or disabled on their
+# own by an option with a "no-" prefix
+_restrict_permissions = ('agent-forwarding', 'port-forwarding', 'pty',
+                         'user-rc', 'x11-forwarding')
+
+
+def _parse_host_port(option: str, value: str,
+                     allow_bare_port: bool) -> Tuple[str, Optional[int]]:
+    """Parse a host and port in a permitopen or permitlisten option
+
+       A port of '*' matches any port and is returned as `None`. If
+       allow_bare_port is set, the host can be left out and acts as
+       if it were '*'.
+
+    """
+
+    try:
+        if allow_bare_port and ':' not in value:
+            host, port_str = '*', value
+        else:
+            host, port_str = value.rsplit(':', 1)
+
+            if host.startswith('[') and host.endswith(']'):
+                host = host[1:-1]
+
+        port = None if port_str == '*' else int(port_str)
+    except ValueError:
+        raise ValueError(f'Illegal {option} value: {value}') from None
+
+    return host, port
 
 
 class _SSHAuthorizedKeyEntry(OptionsParser):
@@ -112,22 +147,55 @@ class _SSHAuthorizedKeyEntry(OptionsParser):
                              self.options.setdefault(option, []))
         from_patterns.append(HostPatternList(value))
 
+    def _set_flag(self, option: str) -> None:
+        """Set an option with no value
+
+           The "restrict" option and options enabling or disabling
+           the permissions it covers are applied in order, so a later
+           option overrides an earlier one.
+
+        """
+
+        if option == 'restrict':
+            for permission in _restrict_permissions:
+                self.options.pop(permission, None)
+                self.options['no-' + permission] = True
+        elif option in _restrict_permissions:
+            self.options.pop('no-' + option, None)
+        elif option.startswith('no-') and \
+                option[3:] in _restrict_permissions:
+            self.options.pop(option[3:], None)
+
+        self.options[option] = True
+
+    def _set_expiry_time(self, option: str, value: str) -> None:
+        """Set an expiry time, keeping the earliest one if repeated"""
+
+        try:
+            expiry_time = parse_abs_time(value)
+        except ValueError:
+            raise ValueError(f'Illegal {option} value: {value}') from None
+
+        old_expiry_time = cast(Optional[int], self.options.get(option))
+
+        if old_expiry_time is None or expiry_time < old_expiry_time:
+            self.options[option] = expiry_time
+
     def _add_permitopen(self, option: str, value: str) -> None:
         """Add a permitopen host/port pair"""
 
-        try:
-            host, port_str = value.rsplit(':', 1)
-
-            if host.startswith('[') and host.endswith(']'):
-                host = host[1:-1]
-
-            port = None if port_str == '*' else int(port_str)
-        except ValueError:
-            raise ValueError(f'Illegal permitopen value: {value}') from None
-
         permitted_opens = cast(Set[Tuple[str, Optional[int]]],
                                self.options.setdefault(option, set()))
-        permitted_opens.add((host, port))
+        permitted_opens.add(_parse_host_port(option, value, False))
+
+    def _add_permitlisten(self, option: str, value: str) -> None:
+        """Add a permitlisten host pattern/port pair"""
+
+        host, port = _parse_host_port(option, value, True)
+
+        permitted_listens = cast(Set[Tuple[str, Optional[int]]],
+                                 self.options.setdefault(option, set()))
+        permitted_listens.add((host.lower(), port))
 
     def _add_principals(self, option: str, value: str) -> None:
         """Add a principals wildcard pattern list"""
@@ -145,18 +213,25 @@ class _SSHAuthorizedKeyEntry(OptionsParser):
             subject_patterns.append(X509NamePattern(value))
 
     _handlers = {
-        'command':     _set_string,
-        'environment': _add_environment,
-        'from':        _add_from,
-        'permitopen':  _add_permitopen,
-        'principals':  _add_principals,
-        'subject':     _add_subject
+        'command':      _set_string,
+        'environment':  _add_environment,
+        'expiry-time':  _set_expiry_time,
+        'from':         _add_from,
+        'permitlisten': _add_permitlisten,
+        'permitopen':   _add_permitopen,
+        'principals':   _add_principals,
+        'subject':      _add_subject
     }
 
     def match_options(self, client_host: str, client_addr: str,
                       cert_principals: Optional[Sequence[str]],
                       cert_subject: Optional['X509Name'] = None) -> bool:
-        """Match "from", "principals" and "subject" options in entry"""
+        """Match "expiry-time", "from", "principals" and "subject" options"""
+
+        expiry_time = cast(Optional[int], self.options.get('expiry-time'))
+
+        if expiry_time is not None and time.time() > expiry_time:
+            return False
 
         from_patterns = cast(List[HostPatternList], self.options.get('from'))
 

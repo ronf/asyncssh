@@ -105,6 +105,16 @@ class _TestAuthorizedKeys(TempDirTestCase):
               ('No match', 2, '1.2.3.4', '1.2.3.4', None, False))),
             (('from="1.2.3.4"',),
              (('Match IP', 0, '1.2.3.4', '1.2.3.4', None, True),)),
+            (('From="1.2.3.4"',),
+             (('Match uppercase from', 0, '1.2.3.4', '1.2.3.4', None, True),
+              ('Exclude uppercase from', 0, '1.2.3.5', '1.2.3.5',
+               None, False))),
+            (('expiry-time="29990101Z"',),
+             (('Match before expiry time', 0, '1.2.3.4', '1.2.3.4',
+               None, True),)),
+            (('Expiry-Time="19700102",expiry-time="29990101Z"',),
+             (('Exclude after expiry time', 0, '1.2.3.4', '1.2.3.4',
+               None, False),)),
             (('from="1.2.3.0/24,!1.2.3.5"',),
              (('Match subnet', 0, '1.2.3.4', '1.2.3.4', None, True),
               ('Exclude IP', 0, '1.2.3.5', '1.2.3.5', None, False))),
@@ -138,6 +148,30 @@ class _TestAuthorizedKeys(TempDirTestCase):
              {'permitopen': {('fe80::1', 123)}}),
             ('PermitOpen wildcard port', 'permitopen="xxx:*"',
              {'permitopen': {('xxx', None)}}),
+            ('PermitListen', 'permitlisten="Host:123"',
+             {'permitlisten': {('host', 123)}}),
+            ('PermitListen bare port', 'permitlisten="123"',
+             {'permitlisten': {('*', 123)}}),
+            ('PermitListen IPv6 address', 'permitlisten="[::1]:*"',
+             {'permitlisten': {('::1', None)}}),
+            ('Expiry time', 'expiry-time="20300101Z",expiry-time="20400101Z"',
+             {'expiry-time': 1893456000}),
+            ('Uppercase option names', 'COMMAND="ls",No-Pty',
+             {'command': 'ls', 'no-pty': True}),
+            ('Restrict', 'restrict',
+             {'restrict': True, 'no-agent-forwarding': True,
+              'no-port-forwarding': True, 'no-pty': True,
+              'no-user-rc': True, 'no-x11-forwarding': True}),
+            ('Restrict with permissions granted', 'restrict,pty,X11-Forwarding',
+             {'restrict': True, 'no-agent-forwarding': True,
+              'no-port-forwarding': True, 'pty': True,
+              'no-user-rc': True, 'x11-forwarding': True}),
+            ('Permission granted before restrict', 'pty,restrict',
+             {'restrict': True, 'no-agent-forwarding': True,
+              'no-port-forwarding': True, 'no-pty': True,
+              'no-user-rc': True, 'no-x11-forwarding': True}),
+            ('Permission revoked then granted', 'no-pty,pty', {'pty': True}),
+            ('Permission granted then revoked', 'pty,no-pty', {'no-pty': True}),
             ('Unknown option', 'foo=abc,foo=def', {'foo': ['abc', 'def']}),
             ('Escaped value', 'environment="FOO=\\"xxx\\""',
              {'environment': {'FOO': '"xxx"'}})
@@ -203,6 +237,15 @@ class _TestAuthorizedKeys(TempDirTestCase):
 
         with self.assertRaises(ValueError):
             asyncssh.import_authorized_keys(data)
+
+    def test_invalid_option_values(self):
+        """Test error on invalid option values in an entry with a key"""
+
+        for options in ('permitlisten="xxx:yyy"', 'PermitListen="yyy"',
+                        'expiry-time="xxx"', 'Expiry-Time="20261399"'):
+            with self.subTest(options=options):
+                with self.assertRaises(ValueError):
+                    self.build_keys((options,))
 
     def test_invalid_from_cidr(self):
         """Test error on invalid CIDR pattern in from option"""

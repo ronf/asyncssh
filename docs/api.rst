@@ -1936,11 +1936,19 @@ Authorized Keys
 
 AsyncSSH supports OpenSSH-style authorized_keys files, including the
 cert-authority option to validate user certificates, enforcement of
-from and principals options to restrict key matching, enforcement
-of no-X11-forwarding, no-agent-forwarding, no-pty, no-port-forwarding,
-and permitopen options, enforcement of no-touch-required and
-verify-required options for security keys, and support for command
-and environment options.
+from, principals, and expiry-time options to restrict key matching,
+enforcement of restrict, no-X11-forwarding, no-agent-forwarding, no-pty,
+no-port-forwarding, permitlisten, and permitopen options and of the
+X11-forwarding, agent-forwarding, pty, and port-forwarding options
+which grant permissions again after restrict, enforcement of
+no-touch-required and verify-required options for security keys, and
+support for command and environment options. As in OpenSSH, option
+names are case-insensitive.
+
+Unlike OpenSSH, entries with options AsyncSSH doesn't recognize are
+not rejected. Applications can look up such options with
+:meth:`get_key_option() <SSHServerConnection.get_key_option>` and
+:meth:`check_key_permission() <SSHServerConnection.check_key_permission>`.
 
 .. index:: Specifying authorized keys
 .. _SpecifyingAuthorizedKeys:
