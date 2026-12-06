@@ -3201,6 +3201,8 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         if self.is_client():
             raise ProtocolError('Unexpected userauth request')
+        elif not (self._auth_in_progress or self._auth_complete):
+            raise ProtocolError('Userauth request before service request')
         elif self._auth_complete:
             # Silently ignore additional auth requests after auth succeeds,
             # until the client sends a non-auth message

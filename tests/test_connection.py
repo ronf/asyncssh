@@ -2689,6 +2689,27 @@ class _TestConnection(ServerTestCase):
                 await self.connect()
 
     @asynctest
+    async def test_userauth_before_service_request(self):
+        """Test receiving userauth before the userauth service request"""
+
+        def send_service_request(self, service):
+            """Send a userauth request before the service request"""
+
+            self.send_packet(MSG_USERAUTH_REQUEST, String('guest'),
+                             String('ssh-connection'), String('none'))
+
+            orig_send_service_request(self, service)
+
+        orig_send_service_request = \
+            asyncssh.SSHClientConnection.send_service_request
+
+        with patch('asyncssh.connection.SSHClientConnection.'
+                   'send_service_request', send_service_request):
+            with self.assertRaisesRegex(asyncssh.ProtocolError,
+                                        'before service request'):
+                await self.connect(username='guest')
+
+    @asynctest
     async def test_invalid_userauth_service(self):
         """Test invalid service in userauth request"""
 
