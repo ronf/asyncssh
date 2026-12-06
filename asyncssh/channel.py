@@ -80,6 +80,9 @@ _signal_numbers = {k[3:]: int(v) for (k, v) in vars(_signal).items()
                    if _signal_regex.match(k)}
 _signal_names = {v: k for (k, v) in _signal_numbers.items()}
 
+# Limit on channel requests queued while an earlier request completes
+_MAX_QUEUED_REQUESTS = 256
+
 _ExitSignal = Tuple[str, bool, str, str]
 _RequestHandler = Optional[Callable[[SSHPacket], Optional[bool]]]
 
@@ -139,6 +142,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         self._recv_buf: List[Tuple[bytes, DataType]] = []
 
         self._request_queue: List[Tuple[str, SSHPacket, bool]] = []
+        self._servicing_requests = False
 
         self._open_waiter: Optional[asyncio.Future[SSHPacket]] = None
         self._request_waiters: List[asyncio.Future[bool]] = []
@@ -412,22 +416,39 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         else:
             self._deliver_data(data, datatype)
 
-    def _service_next_request(self) -> None:
-        """Process next item on channel request queue"""
+    def _service_requests(self) -> None:
+        """Process items on channel request queue
 
-        request, packet, _ = self._request_queue[0]
+           Requests are processed in a loop rather than recursively,
+           stopping when a request needs to complete asynchronously.
 
-        name = '_process_' + map_handler_name(request) + '_request'
-        handler = cast(_RequestHandler, getattr(self, name, None))
+        """
 
-        if handler:
-            result = cast(Optional[bool], handler(packet))
-        else:
-            self.logger.debug1('Received unknown channel request: %s', request)
-            result = False
+        if self._servicing_requests:
+            return
 
-        if result is not None:
-            self._report_response(result)
+        self._servicing_requests = True
+
+        try:
+            while self._request_queue:
+                request, packet, _ = self._request_queue[0]
+
+                name = '_process_' + map_handler_name(request) + '_request'
+                handler = cast(_RequestHandler, getattr(self, name, None))
+
+                if handler:
+                    result = cast(Optional[bool], handler(packet))
+                else:
+                    self.logger.debug1('Received unknown channel request: %s',
+                                       request)
+                    result = False
+
+                if result is None:
+                    break
+
+                self._report_response(result)
+        finally:
+            self._servicing_requests = False
 
     def _report_response(self, result: bool) -> None:
         """Report back the response to a previously issued channel request"""
@@ -446,7 +467,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
             self.resume_reading()
 
         if self._request_queue:
-            self._service_next_request()
+            self._service_requests()
 
     def process_connection_close(self, exc: Optional[Exception]) -> None:
         """Process the SSH connection closing"""
@@ -665,9 +686,12 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         except UnicodeDecodeError:
             raise ProtocolError('Invalid channel request') from None
 
+        if len(self._request_queue) >= _MAX_QUEUED_REQUESTS:
+            raise ProtocolError('Too many queued channel requests')
+
         self._request_queue.append((request, packet, want_reply))
         if len(self._request_queue) == 1:
-            self._service_next_request()
+            self._service_requests()
 
     def _process_response(self, pkttype: int, _pktid: int,
                           packet: SSHPacket) -> None:

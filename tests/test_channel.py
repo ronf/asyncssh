@@ -857,6 +857,39 @@ class _TestChannel(ServerTestCase):
                 chan.send_request(b'delayed')
 
     @asynctest
+    async def test_queued_channel_requests(self):
+        """Test many channel requests queued behind a delayed request"""
+
+        with patch('asyncssh.connection.SSHClientChannel', _ClientChannel), \
+                patch('asyncssh.channel._MAX_QUEUED_REQUESTS', 2000):
+            async with self.connect() as conn:
+                chan, _ = await _create_session(conn)
+
+                chan.send_request(b'delayed')
+
+                results = await asyncio.gather(
+                    *(chan.make_request('unknown') for _ in range(1500)))
+
+                self.assertEqual(set(results), {False})
+                self.assertFalse(await chan.make_request('unknown'))
+
+    @asynctest
+    async def test_too_many_queued_channel_requests(self):
+        """Test exceeding the limit on queued channel requests"""
+
+        with patch('asyncssh.connection.SSHClientChannel', _ClientChannel), \
+                patch('asyncssh.channel._MAX_QUEUED_REQUESTS', 4):
+            async with self.connect() as conn:
+                chan, _ = await _create_session(conn)
+
+                chan.send_request(b'delayed')
+
+                for _ in range(4):
+                    chan.send_request(b'unknown')
+
+                await asyncio.wait_for(conn.wait_closed(), 5)
+
+    @asynctest
     async def test_invalid_channel_response(self):
         """Test receiving response for non-existent channel request"""
 

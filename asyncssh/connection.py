@@ -268,6 +268,9 @@ _CONNECTION_SERVICE = b'ssh-connection'
 _NOT_ALLOWED_DURING_KEX = {MSG_SERVICE_REQUEST, MSG_SERVICE_ACCEPT,
                            MSG_EXT_INFO}
 
+# Limit on global requests queued while an earlier request completes
+_MAX_QUEUED_GLOBAL_REQUESTS = 256
+
 # Max banner and version line length and count
 _MAX_BANNER_LINES = 1024
 _MAX_BANNER_LINE_LEN = 8192
@@ -1466,6 +1469,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         self._max_recv_pktlen = _DEFAULT_RECV_PKTLEN
 
         self._global_request_queue: List[_GlobalRequest] = []
+        self._servicing_global_requests = False
         self._global_request_waiters: \
             'List[asyncio.Future[_GlobalRequestResult]]' = []
 
@@ -2834,16 +2838,36 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
                 self.send_packet(MSG_REQUEST_FAILURE)
 
         if self._global_request_queue:
-            self._service_next_global_request()
+            self._service_global_requests()
 
-    def _service_next_global_request(self) -> None:
-        """Process next item on global request queue"""
+    def _service_global_requests(self) -> None:
+        """Process items on global request queue
 
-        handler, packet, _ = self._global_request_queue[0]
-        if callable(handler):
-            handler(packet)
-        else:
-            self._report_global_response(False)
+           Requests are processed in a loop rather than recursively,
+           stopping when a request needs to complete asynchronously.
+
+        """
+
+        if self._servicing_global_requests:
+            return
+
+        self._servicing_global_requests = True
+
+        try:
+            while self._global_request_queue:
+                entry = self._global_request_queue[0]
+                handler, packet, _ = entry
+
+                if callable(handler):
+                    handler(packet)
+                else:
+                    self._report_global_response(False)
+
+                if self._global_request_queue and \
+                        self._global_request_queue[0] is entry:
+                    break
+        finally:
+            self._servicing_global_requests = False
 
     def _connection_made(self) -> None:
         """Handle the opening of a new connection"""
@@ -3365,9 +3389,12 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         if not handler:
             self.logger.debug1('Received unknown global request: %s', request)
 
+        if len(self._global_request_queue) >= _MAX_QUEUED_GLOBAL_REQUESTS:
+            raise ProtocolError('Too many queued global requests')
+
         self._global_request_queue.append((handler, packet, want_reply))
         if len(self._global_request_queue) == 1:
-            self._service_next_global_request()
+            self._service_global_requests()
 
     def _process_global_response(self, pkttype: int, _pktid: int,
                                  packet: SSHPacket) -> None:

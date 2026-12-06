@@ -181,7 +181,10 @@ class _TCPAsyncConnectionServer(_TCPConnectionServer):
     async def server_requested(self, listen_host, listen_port):
         """Handle a request to create a new socket listener"""
 
-        if listen_host == 'open':
+        if listen_host == 'delay':
+            await asyncio.sleep(0.1)
+            return False
+        elif listen_host == 'open':
             return _EchoPortListener(self._conn)
         else:
             return listen_host != 'fail'
@@ -1113,6 +1116,42 @@ class _TestAsyncTCPForwarding(_TestTCPForwarding):
 
         return await cls.create_server(
             _TCPAsyncConnectionServer, authorized_client_keys='authorized_keys')
+
+    @asynctest
+    async def test_queued_global_requests(self):
+        """Test many global requests queued behind a delayed request"""
+
+        with patch('asyncssh.connection._MAX_QUEUED_GLOBAL_REQUESTS', 2000):
+            async with self.connect() as conn:
+                # pylint: disable=protected-access
+                conn._send_global_request(b'tcpip-forward', String('delay'),
+                                          UInt32(0))
+
+                results = await asyncio.gather(
+                    *(conn._make_global_request(b'unknown')
+                      for _ in range(1500)))
+
+                self.assertEqual({pkttype for pkttype, _ in results},
+                                 {asyncssh.MSG_REQUEST_FAILURE})
+
+                listener = await conn.forward_remote_port('', 0, '', 0)
+                listener.close()
+                await listener.wait_closed()
+
+    @asynctest
+    async def test_too_many_queued_global_requests(self):
+        """Test exceeding the limit on queued global requests"""
+
+        with patch('asyncssh.connection._MAX_QUEUED_GLOBAL_REQUESTS', 4):
+            async with self.connect() as conn:
+                # pylint: disable=protected-access
+                conn._send_global_request(b'tcpip-forward', String('delay'),
+                                          UInt32(0))
+
+                for _ in range(4):
+                    conn._send_global_request(b'unknown')
+
+                await asyncio.wait_for(conn.wait_closed(), 5)
 
 
 class _KeyOptionsServer(_TCPConnectionServer):
