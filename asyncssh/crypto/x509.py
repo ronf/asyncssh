@@ -25,6 +25,7 @@ import re
 import sys
 from typing import Iterable, List, Optional, Sequence, Set, Union, cast
 
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.hazmat.primitives.serialization import PublicFormat
 from cryptography import x509
@@ -422,5 +423,9 @@ def generate_x509_certificate(signing_key: PyCAKey, key: PyCAKey,
 def import_x509_certificate(data: bytes) -> X509Certificate:
     """Construct an X.509 certificate from DER data"""
 
-    cert = x509.load_der_x509_certificate(data)
-    return X509Certificate(cert, data)
+    try:
+        cert = x509.load_der_x509_certificate(data)
+        return X509Certificate(cert, data)
+    except (UnsupportedAlgorithm, x509.DuplicateExtension,
+            x509.InvalidVersion, x509.UnsupportedGeneralNameType) as exc:
+        raise ValueError(f'Invalid X.509 certificate: {exc}') from None

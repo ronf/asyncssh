@@ -2616,6 +2616,65 @@ class _TestPublicKeyTopLevel(TempDirTestCase):
             self.assertEqual(str(cert2.subject), 'OU=user')
 
     @unittest.skipUnless(x509_available, 'x509 not available')
+    def test_x509_certificate_unsupported(self):
+        """Test importing unsupported or malformed X.509 certificates"""
+
+        privkey = get_test_key('ssh-rsa')
+        pubkey = privkey.convert_to_public()
+        cert = privkey.generate_x509_user_certificate(pubkey, 'OU=user')
+        data = cert.public_data
+
+        rsa_oid = bytes.fromhex('06092a864886f70d010101')
+        v3_version = bytes.fromhex('a003020102')
+        basic_constraints_oid = bytes.fromhex('0603551d13')
+        subject_key_id_oid = bytes.fromhex('0603551d0e')
+
+        for desc, old, new in (
+                ('Unknown key algorithm', rsa_oid, rsa_oid[:-1] + b'\x7f'),
+                ('Invalid version', v3_version, v3_version[:-1] + b'\x05'),
+                ('Duplicate extension', basic_constraints_oid,
+                 subject_key_id_oid)):
+            with self.subTest(desc):
+                self.assertEqual(data.count(old), 1)
+                bad_data = data.replace(old, new)
+
+                with self.assertRaises(asyncssh.KeyImportError):
+                    asyncssh.import_certificate(bad_data)
+
+                with self.assertRaises(asyncssh.KeyImportError):
+                    decode_ssh_certificate(String('x509v3-ssh-rsa') +
+                                           UInt32(1) + String(bad_data) +
+                                           UInt32(0))
+
+    @unittest.skipUnless(x509_available, 'x509 not available')
+    def test_x509_chain_non_x509_certificate(self):
+        """Test a non-X.509 certificate in an X.509 certificate chain"""
+
+        privkey = get_test_key('ssh-rsa')
+        pubkey = privkey.convert_to_public()
+        x509_cert = privkey.generate_x509_user_certificate(pubkey, 'OU=user')
+        ssh_cert = privkey.generate_user_certificate(pubkey, 'name')
+
+        for certs in ((ssh_cert,), (x509_cert, ssh_cert)):
+            with self.subTest(count=len(certs)):
+                with self.assertRaises(asyncssh.KeyImportError):
+                    decode_ssh_certificate(
+                        String('x509v3-ssh-rsa') + UInt32(len(certs)) +
+                        b''.join(String(cert.export_certificate('openssh')
+                                        if cert is ssh_cert else
+                                        cert.public_data)
+                                 for cert in certs) + UInt32(0))
+
+                write_file('certlist', b''.join(
+                    cert.export_certificate('openssh' if cert is ssh_cert
+                                            else 'pem')
+                    for cert in certs))
+
+                with self.assertRaises(asyncssh.KeyImportError):
+                    SSHX509CertificateChain.construct_from_certs(
+                        asyncssh.read_certificate_list('certlist'))
+
+    @unittest.skipUnless(x509_available, 'x509 not available')
     def test_x509_certificate_default_hash(self):
         """Test default X.509 hash with different CA and subject key types"""
 

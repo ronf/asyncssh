@@ -1968,6 +1968,9 @@ class SSHX509CertificateChain(SSHCertificate):
 
     def __init__(self, algorithm: bytes, certs: Sequence[SSHCertificate],
                  ocsp_responses: Sequence[bytes], comment: _Comment):
+        if not all(isinstance(cert, SSHX509Certificate) for cert in certs):
+            raise KeyImportError('Invalid X.509 certificate in chain')
+
         key = certs[0].key
         data = self._public_data(algorithm, certs, ocsp_responses)
 
