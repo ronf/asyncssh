@@ -348,6 +348,27 @@ def _check_name(name: bytes, patterns: Optional[Sequence[bytes]]) -> None:
                          fatal=True)
 
 
+def _is_remote_path(path: Union[bytes, str]) -> bool:
+    """Return if a path string has the form 'host:path'
+
+       As in OpenSSH, a path is local if it has no colon, if it starts
+       with a colon, or if a slash appears before the first colon. On
+       Windows, a path starting with a drive letter is also local.
+
+    """
+
+    if isinstance(path, bytes):
+        path = path.decode('utf-8', 'surrogateescape')
+
+    if sys.platform == 'win32' and path[:1] in string.ascii_letters and \
+            path[1:2] == ':': # pragma: cover only win32
+        return False
+
+    colon = path.find(':')
+
+    return colon > 0 and '/' not in path[:colon]
+
+
 async def _parse_path(path: _SCPConnPath, **kwargs) -> \
         Tuple[Optional['SSHClientConnection'], _SCPPath, bool]:
     """Convert an SCP path into an SSHClientConnection and path"""
@@ -359,15 +380,12 @@ async def _parse_path(path: _SCPConnPath, **kwargs) -> \
 
     if isinstance(path, tuple):
         conn, path = cast(Tuple[_SCPConn, _SCPPath], path)
-    elif isinstance(path, str) and sys.platform == 'win32' and \
-            path[:1] in string.ascii_letters and \
-            path[1:2] == ':': # pragma: cover only win32
-        conn = None
-    elif isinstance(path, str) and ':' in path:
-        conn, path = path.split(':', 1)
-    elif isinstance(path, bytes) and b':' in path:
-        conn, path = path.split(b':', 1)
-        conn = conn.decode('utf-8')
+    elif isinstance(path, (bytes, str)) and _is_remote_path(path):
+        if isinstance(path, str):
+            conn, path = path.split(':', 1)
+        else:
+            conn, path = path.split(b':', 1)
+            conn = conn.decode('utf-8')
     elif isinstance(path, (bytes, str, PurePath)):
         conn = None
     else:
@@ -1161,7 +1179,10 @@ async def scp(srcpaths: Union[_SCPConnPath, Sequence[_SCPConnPath]],
        default connect arguments. A `str` or `bytes` value of the form
        ``'host:path'`` may also be used in place of the ``(conn, path)``
        tuple to make a new connection to the requested host on the
-       default SSH port.
+       default SSH port. As in OpenSSH, a value is treated as a local
+       path if it starts with a colon or contains a slash before its
+       first colon, so a local path containing a colon can be given
+       by prefixing it with ``./``.
 
        Either a single source path or a sequence of source paths can be
        provided, and each path can contain '*' and '?' wildcard characters

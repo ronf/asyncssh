@@ -78,7 +78,7 @@ from asyncssh.misc import make_sparse_file
 
 from asyncssh.packet import Byte, SSHPacket, String, UInt32, UInt64
 
-from asyncssh.scp import _get_name_patterns, _start_remote
+from asyncssh.scp import _get_name_patterns, _is_remote_path, _start_remote
 
 from asyncssh.sftp import SAFE_SFTP_READ_LEN, SAFE_SFTP_WRITE_LEN
 from asyncssh.sftp import LocalFile, SFTPHandler, SFTPLimits, SFTPServerHandler
@@ -7257,6 +7257,24 @@ class _TestSCP(_CheckSCP):
         finally:
             remove('src dst')
 
+    @unittest.skipIf(sys.platform == 'win32',
+                     'skip colon in file name test on Windows')
+    @asynctest
+    async def test_put_local_path_with_colon(self):
+        """Test putting a local file with a colon in its name over SCP"""
+
+        try:
+            os.mkdir('dir')
+            self._create_file('dir/a:b')
+
+            for src in ('dir/a:b', b'dir/a:b'):
+                with self.subTest(src=type(src)):
+                    await scp(src, (self._scp_server, 'dst'))
+                    self._check_file('dir/a:b', 'dst')
+                    remove('dst')
+        finally:
+            remove('dir dst')
+
     @asynctest
     async def test_copy_destination_start_failure(self):
         """Test the SCP source channel closing if the destination fails"""
@@ -7550,6 +7568,34 @@ class _TestSCPIOError(_CheckSCP):
                           (self._scp_server, 'dst'))
         finally:
             remove('src dst')
+
+
+class _TestSCPParsePath(unittest.TestCase):
+    """Unit tests for recognizing remote SCP paths"""
+
+    def test_remote_paths(self):
+        """Test paths which refer to a remote host"""
+
+        for path in ('host:path', 'host:', 'user@host:dir/file',
+                     'host:/tmp/a:b', b'host:path', b'host:/a/b'):
+            with self.subTest(path=path):
+                self.assertTrue(_is_remote_path(path))
+
+    def test_local_paths(self):
+        """Test paths which refer to local files"""
+
+        for path in ('file', '/tmp/a:b', './a:b', 'dir/a:b', ':file',
+                     b'file', b'/tmp/a:b', b'./a:b', b':file', b'\xff/a:b'):
+            with self.subTest(path=path):
+                self.assertFalse(_is_remote_path(path))
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows only')
+    def test_windows_drive_paths(self): # pragma: cover only win32
+        """Test Windows drive letter paths being local"""
+
+        for path in ('C:file', 'c:\\dir\\file', b'C:file', b'c:/dir/file'):
+            with self.subTest(path=path):
+                self.assertFalse(_is_remote_path(path))
 
 
 class _TestSCPNamePatterns(unittest.TestCase):
