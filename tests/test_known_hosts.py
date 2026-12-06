@@ -281,6 +281,14 @@ class _TestKnownHosts(TempDirTestCase):
         with self.assertRaises(ValueError):
             self.check_match(b'@xxx yyy zzz\n')
 
+    def test_invalid_cidr(self):
+        """Test for line with invalid CIDR host pattern"""
+
+        for pattern in ('1.2.3.4/24', '!1.2.3.4/24', 'host/24'):
+            with self.subTest(pattern=pattern):
+                with self.assertRaises(ValueError):
+                    self.check_hosts(([pattern], [], [], [], [], [], []))
+
     def test_incomplete_hash(self):
         """Test for line with incomplete host hash"""
 

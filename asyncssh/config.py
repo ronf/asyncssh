@@ -328,17 +328,21 @@ class SSHConfig:
                 except IndexError:
                     self._error(f'Missing {match} match pattern')
 
+                if match in ('address', 'localaddress', 'localnetwork'):
+                    try:
+                        host_pat = HostPatternList(arg)
+                    except ValueError as exc:
+                        self._error(str(exc))
+
                 if matching:
                     if match == 'exec':
                         result = _exec(arg)
                     elif match in ('address', 'localaddress'):
-                        host_pat = HostPatternList(arg)
                         ip = ip_address(cast(str, match_val)) \
                             if match_val else None
+                        # pylint: disable-next=possibly-used-before-assignment
                         result = host_pat.matches(None, match_val, ip)
                     elif match == 'localnetwork':
-                        host_pat = HostPatternList(arg)
-
                         for addr in cast(Iterator[str], match_val):
                             if host_pat.matches(None, addr, ip_address(addr)):
                                 result = True

@@ -137,9 +137,21 @@ class HostPatternList(_PatternList):
     """Match host names & addresses against wildcard and CIDR patterns"""
 
     def build_pattern(self, pattern: str) -> _HostPattern:
-        """Build a CIDR address or wild card host pattern"""
+        """Build a CIDR address or wild card host pattern
+
+           A pattern containing a '/' must be a valid CIDR network.
+           It is never treated as a wild card host pattern, as such
+           a pattern would never match. Silently ignoring it would
+           cause a negated pattern to allow access it was meant to
+           deny.
+
+        """
 
         try:
             return CIDRHostPattern(pattern)
         except ValueError:
+            if '/' in pattern:
+                raise ValueError(
+                    f'Invalid CIDR host pattern: {pattern}') from None
+
             return WildcardHostPattern(pattern)

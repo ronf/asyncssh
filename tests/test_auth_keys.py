@@ -204,6 +204,14 @@ class _TestAuthorizedKeys(TempDirTestCase):
         with self.assertRaises(ValueError):
             asyncssh.import_authorized_keys(data)
 
+    def test_invalid_from_cidr(self):
+        """Test error on invalid CIDR pattern in from option"""
+
+        for pattern in ('1.2.3.4/24', '!1.2.3.4/24,*', '1.2.3.0/33'):
+            with self.subTest(pattern=pattern):
+                with self.assertRaises(ValueError):
+                    self.build_keys((f'from="{pattern}"',))
+
     def test_errors(self):
         """Test various authorized key parsing errors"""
 

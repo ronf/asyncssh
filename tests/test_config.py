@@ -878,6 +878,16 @@ class _TestServerConfig(_TestConfig):
         config = self._parse_config('Match address 127.0.0.0/8\nPermitTTY no')
         self.assertEqual(config.get('PermitTTY'), False)
 
+    def test_match_address_invalid_cidr(self):
+        """Test matching on an invalid CIDR client address pattern"""
+
+        for config_data in ('Match address !127.0.0.1/8,*\nPermitTTY no',
+                            'Match user other address 127.0.0.1/8\n',
+                            'Match localaddress 127.0.0.0/33\n'):
+            with self.subTest(config=config_data):
+                with self.assertRaises(asyncssh.ConfigParseError):
+                    self._parse_config(config_data)
+
     def test_accept_env(self):
         """Test appending multiple AcceptEnv options to a list"""
 
