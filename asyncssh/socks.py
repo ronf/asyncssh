@@ -68,6 +68,13 @@ class SSHSOCKSForwarder(SSHLocalForwarder):
         self._host = ''
         self._port = 0
 
+    def _fail(self) -> None:
+        """Stop parsing and close the SOCKS client connection"""
+
+        self._recv_handler = None
+        self._inpbuf = b''
+        self.close()
+
     def _connect(self) -> None:
         """Send request to open a new tunnel connection"""
 
@@ -104,12 +111,12 @@ class SSHSOCKSForwarder(SSHLocalForwarder):
                 self._bytes_needed = 6
                 self._recv_handler = self._recv_socks4_addr
             else:
-                self.close()
+                self._fail()
         elif data[0] == SOCKS5:
             self._bytes_needed = data[1]
             self._recv_handler = self._recv_socks5_authlist
         else:
-            self.close()
+            self._fail()
 
     def _recv_socks4_addr(self, data: bytes) -> None:
         """Parse SOCKSv4 address and port"""
@@ -141,7 +148,7 @@ class SSHSOCKSForwarder(SSHLocalForwarder):
         try:
             self._host = data.decode('utf-8')
         except UnicodeDecodeError:
-            self.close()
+            self._fail()
             return
 
         self._send_socks4_ok()
@@ -158,7 +165,7 @@ class SSHSOCKSForwarder(SSHLocalForwarder):
             self._bytes_needed = 4
             self._recv_handler = self._recv_socks5_command
         else:
-            self.close()
+            self._fail()
 
     def _recv_socks5_command(self, data: bytes) -> None:
         """Parse SOCKSv5 command"""
@@ -176,9 +183,9 @@ class SSHSOCKSForwarder(SSHLocalForwarder):
                     self._recv_handler = self._recv_socks5_addr
                     self._addrtype = data[3]
                 else:
-                    self.close()
+                    self._fail()
         else:
-            self.close()
+            self._fail()
 
     def _recv_socks5_addr(self, data: bytes) -> None:
         """Parse SOCKSv5 address"""
@@ -200,7 +207,7 @@ class SSHSOCKSForwarder(SSHLocalForwarder):
         try:
             self._host = data.decode('utf-8')
         except UnicodeDecodeError:
-            self.close()
+            self._fail()
             return
 
         self._bytes_needed = 2
@@ -228,7 +235,7 @@ class SSHSOCKSForwarder(SSHLocalForwarder):
                         self._recv_handler(data)
                     elif len(self._inpbuf) > 255:
                         # SOCKSv4 user or hostname too long
-                        self.close()
+                        self._fail()
                         return
                     else:
                         return

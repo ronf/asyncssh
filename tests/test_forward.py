@@ -37,7 +37,7 @@ from asyncssh.listener import _bind_tcp_local_listeners
 from asyncssh.misc import maybe_wait_closed, write_file
 from asyncssh.packet import String, UInt32
 from asyncssh.public_key import CERT_TYPE_USER
-from asyncssh.socks import SOCKS5, SOCKS5_AUTH_NONE
+from asyncssh.socks import SOCKS5, SOCKS5_AUTH_NONE, SSHSOCKSForwarder
 from asyncssh.socks import SOCKS4_OK_RESPONSE, SOCKS5_OK_RESPONSE_HDR
 
 from .server import Server, ServerTestCase
@@ -1677,6 +1677,45 @@ class _TestAsyncUNIXForwarding(_TestUNIXForwarding):
         return await cls.create_server(
             _UNIXAsyncConnectionServer,
             authorized_client_keys='authorized_keys')
+
+
+class _TestSOCKSParseErrors(unittest.TestCase):
+    """Unit tests for SOCKS parsing stopping after an error"""
+
+    def test_parse_errors(self):
+        """Test that no more data is parsed after a SOCKS error"""
+
+        valid_socks4 = '040100077f00000100'
+        valid_socks5 = '050100'
+
+        for msg, data in (
+                ('Bad version',          '0000' + valid_socks4),
+                ('Bad SOCKSv4 command',  '0400' + valid_socks5),
+                ('Bad SOCKSv5 auth',     '050101' + valid_socks5),
+                ('Bad SOCKSv4 hostname', '040100010000000100ff00' +
+                                         valid_socks4),
+                ('SOCKSv4 name too long', '040100010000000100' +
+                                          256 * 'ff')):
+            with self.subTest(msg=msg):
+                conn = Mock()
+                transport = Mock()
+                transport.get_extra_info.return_value = None
+
+                forwarder = SSHSOCKSForwarder(conn, Mock())
+                forwarder.connection_made(transport)
+
+                # Feed the data in two parts to test partial messages
+                data = codecs.decode(data, 'hex')
+                forwarder.data_received(data[:10])
+                forwarder.data_received(data[10:])
+
+                # Data arriving after the error should also be ignored
+                forwarder.data_received(codecs.decode(valid_socks4, 'hex') +
+                                        b'\0')
+
+                transport.close.assert_called_once()
+                transport.write.assert_not_called()
+                conn.create_task.assert_not_called()
 
 
 class _TestSOCKSForwarding(_CheckForwarding):
