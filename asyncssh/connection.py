@@ -4940,11 +4940,24 @@ class SSHClientConnection(SSHConnection):
         retained = []
         revoked = []
         prove = []
+        seen: Set[bytes] = set()
 
-        while packet:
-            try:
+        try:
+            while packet:
                 key_data = packet.get_string()
-                key = decode_ssh_public_key(key_data)
+
+                try:
+                    key = decode_ssh_public_key(key_data)
+                except KeyImportError:
+                    continue
+
+                if key.public_data in seen:
+                    self.logger.info('Ignoring server host key message: '
+                                     'duplicate host key')
+                    self._report_global_response(False)
+                    return
+
+                seen.add(key.public_data)
 
                 if key in self._revoked_host_keys:
                     revoked.append(key)
@@ -4953,8 +4966,11 @@ class SSHClientConnection(SSHConnection):
                     removed.remove(key)
                 else:
                     prove.append((key, String(key_data)))
-            except KeyImportError:
-                pass
+        except PacketDecodeError:
+            self.logger.info('Ignoring server host key message: '
+                             'invalid message')
+            self._report_global_response(False)
+            return
 
         if prove:
             pkttype, packet = await self._make_global_request(
@@ -4965,17 +4981,22 @@ class SSHClientConnection(SSHConnection):
                 prefix = String('hostkeys-prove-00@openssh.com') + \
                          String(self._session_id)
 
-                for key, key_str in prove:
-                    sig = packet.get_string()
+                try:
+                    sigs = [packet.get_string() for _ in prove]
+                    packet.check_end()
+                except PacketDecodeError:
+                    self.logger.info('Ignoring server host key message: '
+                                     'invalid prove response')
+                    self._report_global_response(False)
+                    return
 
+                for (key, key_str), sig in zip(prove, sigs):
                     if key.verify(prefix + key_str, sig):
                         added.append(key)
                     else:
                         self.logger.debug1('Server host key validation failed')
             else:
                 self.logger.debug1('Server host key prove request failed')
-
-        packet.check_end()
 
         self.logger.info(f'Server host key report: {len(added)} added, '
                          f'{len(removed)} removed, {len(retained)} retained, '

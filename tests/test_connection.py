@@ -226,6 +226,46 @@ class _ProveFailedServerConnection(asyncssh.SSHServerConnection):
                 SSHPacket(String(b'')))
 
 
+class _DuplicateHostKeysServerConnection(asyncssh.SSHServerConnection):
+    """Test sending a duplicate host key in host keys message"""
+
+    mode = 'trusted'
+
+    def send_server_host_keys(self):
+        """Send list of available server host keys with a duplicate"""
+
+        keys = list(self._all_server_host_keys.keys())
+        plain_keys = [key for key in keys if b'-cert-' not in key[:40]]
+        keys.append(plain_keys[-1] if self.mode == 'new' else plain_keys[0])
+
+        self._send_global_request(b'hostkeys-00@openssh.com',
+                                  *(String(key) for key in keys))
+
+
+class _InvalidHostKeysServerConnection(asyncssh.SSHServerConnection):
+    """Test sending an invalid host keys message"""
+
+    def send_server_host_keys(self):
+        """Send an invalid list of server host keys"""
+
+        keys = [String(key) for key in self._all_server_host_keys.keys()]
+        self._send_global_request(b'hostkeys-00@openssh.com', *keys,
+                                  UInt32(1))
+
+
+class _InvalidProveServerConnection(asyncssh.SSHServerConnection):
+    """Test returning an invalid host keys prove response"""
+
+    mode = 'short'
+
+    def _process_hostkeys_prove_00_at_openssh_dot_com_global_request(
+            self, packet):
+        """Return an invalid response to a host keys prove request"""
+
+        self._report_global_response(b'\0' if self.mode == 'short'
+                                     else String(b'') + String(b''))
+
+
 def _failing_get_mac(alg, key):
     """Replace HMAC class with FailingMAC"""
 
@@ -3014,6 +3054,54 @@ class _TestConnectionHostKeysHandler(ServerTestCase):
             await self._check_host_keys(['skey', 'skey_ecdsa'],
                                         [['skey'], [], []],
                                         [0, 0, 1, 0])
+
+    async def _check_host_keys_ignored(self, server_conn, mode=None):
+        """Check server host keys message being ignored"""
+
+        def host_keys_handler(*_results): # pragma: no cover
+            """Server host keys handler which shouldn't be called"""
+
+            nonlocal called
+            called = True
+
+        called = False
+        self._server.update(server_host_keys=['skey', 'skey_ecdsa'])
+
+        with patch('asyncssh.connection.SSHServerConnection', server_conn), \
+                patch.object(server_conn, 'mode', mode, create=True):
+            async with self.connect(server_host_keys_handler=host_keys_handler,
+                                    known_hosts=([['skey'], [], []])) as conn:
+                await asyncio.sleep(0.1)
+
+                self.assertFalse(called)
+                self.assertFalse(conn.is_closed())
+
+                async with conn.forward_local_port('', 0, '', 0):
+                    pass
+
+    @asynctest
+    async def test_host_key_duplicate(self):
+        """Test server host keys message with a duplicate key"""
+
+        for mode in ('trusted', 'new'):
+            with self.subTest(mode=mode):
+                await self._check_host_keys_ignored(
+                    _DuplicateHostKeysServerConnection, mode)
+
+    @asynctest
+    async def test_host_key_invalid_message(self):
+        """Test invalid server host keys message"""
+
+        await self._check_host_keys_ignored(_InvalidHostKeysServerConnection)
+
+    @asynctest
+    async def test_host_key_invalid_prove_response(self):
+        """Test invalid server host keys prove response"""
+
+        for mode in ('short', 'long'):
+            with self.subTest(mode=mode):
+                await self._check_host_keys_ignored(
+                    _InvalidProveServerConnection, mode)
 
     @asynctest
     async def test_host_key_prove_failed(self):
