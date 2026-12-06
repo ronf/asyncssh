@@ -7555,7 +7555,11 @@ class SSHServerConnection(SSHConnection):
         try:
             listener = self._local_listeners.pop((listen_host, listen_port))
         except KeyError:
-            raise ProtocolError('TCP/IP listener not found') from None
+            self.logger.info('Request to close TCP listener on %s failed: '
+                             'listener not found', (listen_host, listen_port))
+
+            self._report_global_response(False)
+            return
 
         self.logger.info('Closed TCP listener on %s',
                          (listen_host, listen_port))
@@ -7687,7 +7691,11 @@ class SSHServerConnection(SSHConnection):
         try:
             listener = self._local_listeners.pop(listen_path)
         except KeyError:
-            raise ProtocolError('UNIX domain listener not found') from None
+            self.logger.info('Request to close UNIX listener on %s failed: '
+                             'listener not found', listen_path)
+
+            self._report_global_response(False)
+            return
 
         self.logger.info('Closed UNIX listener on %s', listen_path)
 

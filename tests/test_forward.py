@@ -1004,6 +1004,21 @@ class _TestTCPForwarding(_CheckForwarding):
                 self.assertEqual(pkttype, asyncssh.MSG_REQUEST_FAILURE)
 
     @asynctest
+    async def test_cancel_forward_remote_port_not_found(self):
+        """Test canceling TCP/IP forwarding which isn't active"""
+
+        with patch('asyncssh.connection.SSHClientConnection', _ClientConn):
+            async with self.connect() as conn:
+                pkttype, _ = await conn.make_global_request(
+                    b'cancel-tcpip-forward', String(''), UInt32(1))
+
+                self.assertEqual(pkttype, asyncssh.MSG_REQUEST_FAILURE)
+
+                listener = await conn.forward_remote_port('', 0, '', 0)
+                listener.close()
+                await listener.wait_closed()
+
+    @asynctest
     async def test_upstream_forward_local_port(self):
         """Test upstream forwarding of a local port"""
 
@@ -1481,6 +1496,29 @@ class _TestUNIXForwarding(_CheckForwarding):
                     b'cancel-streamlocal-forward@openssh.com', String(b'\xff'))
 
                 self.assertEqual(pkttype, asyncssh.MSG_REQUEST_FAILURE)
+
+    @asynctest
+    async def test_cancel_forward_remote_path_not_found(self):
+        """Test canceling UNIX forwarding which isn't active"""
+
+        with patch('asyncssh.connection.SSHClientConnection', _ClientConn):
+            async with self.connect() as conn:
+                pkttype, _ = await conn.make_global_request(
+                    b'cancel-streamlocal-forward@openssh.com',
+                    String('missing'))
+
+                self.assertEqual(pkttype, asyncssh.MSG_REQUEST_FAILURE)
+
+                server = await asyncio.start_unix_server(echo, 'local')
+
+                try:
+                    async with conn.forward_remote_path(
+                            os.path.abspath('echo'), 'local'):
+                        await self._check_local_unix_connection('echo')
+                finally:
+                    server.close()
+                    await server.wait_closed()
+                    try_remove('echo')
 
     @asynctest
     async def test_upstream_forward_local_path(self):
