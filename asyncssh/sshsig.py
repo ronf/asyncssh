@@ -323,14 +323,16 @@ def create_sshsig(key: KeyPairListArg, data: BytesOrFilePath, *,
 
 def validate_sshsig(data: BytesOrFilePath, sig: BytesOrFilePath,
                     principal: str, allowed_signers: SSHAllowedSignersArg, *,
-                    is_hashed: bool = False) -> bool:
+                    is_hashed: bool = False,
+                    namespace: Optional[str] = 'file') -> bool:
     """Validate an SSHSIG signature
 
        This function validates whether an SSHSIG signature on a block of
        data is valid and that the signing key used matches an entry in the
-       allowed signers associated with the requested principal. If present,
-       namespace and validity period restrictions on the allowed signers
-       entry are also enforced. RSA signatures must use either the
+       allowed signers associated with the requested principal. The
+       signature's namespace must exactly match the requested namespace.
+       If present, namespace and validity period restrictions on the
+       allowed signers entry are also enforced. RSA signatures must use either the
        ``rsa-sha2-256`` or ``rsa-sha2-512`` signature algorithm.
 
        In the case where an SSH certificate is used to sign the block, it
@@ -367,11 +369,19 @@ def validate_sshsig(data: BytesOrFilePath, sig: BytesOrFilePath,
            length required by the specified ``hash_name``. This defaults to
            `False`, meaning that hashing will be performed on the data
            before validating.
+       :param namespace: (optional)
+           The namespace the signature must have been created for,
+           defaulting to 'file'. As in OpenSSH, this must be an exact
+           match. Restrictions on which namespaces a signer can use
+           can also be set in the allowed signers list. If set to
+           `None`, a signature for any namespace is accepted, subject
+           to those restrictions.
        :type data: :class:`PurePath <pathlib.PurePath>`, `str`, or `bytes`
        :type sig: :class:`PurePath <pathlib.PurePath>`, `str`, or `bytes`
        :type principal: `str`
        :type allowed_signers: *see* :ref:`SpecifyingAllowedSigners`
        :type is_hashed: `bool`
+       :type namespace: `str` or `None`
 
        :returns: `bool`
 
@@ -424,8 +434,11 @@ def validate_sshsig(data: BytesOrFilePath, sig: BytesOrFilePath,
                 return False
 
         try:
-            namespace = packet.get_string().decode('utf-8')
+            sig_namespace = packet.get_string().decode('utf-8')
         except UnicodeDecodeError:
+            return False
+
+        if namespace is not None and sig_namespace != namespace:
             return False
 
         _ = packet.get_string()             # reserved
@@ -435,7 +448,7 @@ def validate_sshsig(data: BytesOrFilePath, sig: BytesOrFilePath,
     except PacketDecodeError:
         return False
 
-    data_to_verify = _signed_data(data, is_hashed, hash_name, namespace)
+    data_to_verify = _signed_data(data, is_hashed, hash_name, sig_namespace)
 
     if not _valid_sig_algorithm(key, sig) or \
             not key.verify(data_to_verify, sig):
@@ -448,11 +461,11 @@ def validate_sshsig(data: BytesOrFilePath, sig: BytesOrFilePath,
 
     allowed_signers: SSHAllowedSigners
 
-    result = allowed_signers.validate(key, principal, namespace)
+    result = allowed_signers.validate(key, principal, sig_namespace)
 
     if cert and not result:
         result = allowed_signers.validate(cert.signing_key, principal,
-                                          namespace, ca=True)
+                                          sig_namespace, ca=True)
 
         if result:
             if cert.ca_sig_algorithm not in get_default_ca_signature_algs():

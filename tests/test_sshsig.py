@@ -234,6 +234,35 @@ class _TestSSHSIG(TempDirTestCase):
                         asyncssh.create_sshsig(self._rsa_keypair,
                                                b'', **kwargs)
 
+    def test_sshsig_namespace(self):
+        """Test SSHSIG namespace matching"""
+
+        sig = asyncssh.create_sshsig(self._rsa_keypair, b'data',
+                                     namespace='git')
+        signers = self._build_signers([('*', '', self._rsa_keypair)]).encode()
+
+        for msg, kwargs, result in (
+                ('Default namespace', {}, False),
+                ('Matching namespace', {'namespace': 'git'}, True),
+                ('Mismatched namespace', {'namespace': 'file'}, False),
+                ('Namespace case mismatch', {'namespace': 'Git'}, False),
+                ('Namespace pattern', {'namespace': 'g*'}, False),
+                ('Any namespace', {'namespace': None}, True)):
+            with self.subTest(msg):
+                self.assertEqual(asyncssh.validate_sshsig(
+                    b'data', sig, 'principal', signers, **kwargs), result)
+
+    def test_sshsig_any_namespace_signers(self):
+        """Test allowed signers namespaces with any namespace accepted"""
+
+        sig = asyncssh.create_sshsig(self._rsa_keypair, b'data',
+                                     namespace='git')
+        signers = self._build_signers(
+            [('*', 'namespaces="file"', self._rsa_keypair)]).encode()
+
+        self.assertFalse(asyncssh.validate_sshsig(
+            b'data', sig, 'principal', signers, namespace=None))
+
     def test_sshsig_signature_errors(self):
         """Test SSHSIG signature errors"""
 

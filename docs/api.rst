@@ -1996,6 +1996,14 @@ to restrict which namespaces a signing key can be used for, and
 "valid-after" and "valid-before" options to restrict how long a signing
 key is valid for.
 
+As with "ssh-keygen -Y verify" in OpenSSH, validation requires the
+namespace in the signature to exactly match the namespace requested by
+the caller, which defaults to "file". This applies in addition to any
+"namespaces" option in allowed signers, and it keeps a signature made
+for one purpose from being accepted for another, even when the allowed
+signers entry doesn't restrict namespaces. Passing a namespace of `None`
+skips this check.
+
 When using SSH certificates in allowed signers, the principal is also
 matched against the principals listed in the certificate and the
 certificate's validity period is also enforced. Certificates with
