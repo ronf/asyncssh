@@ -57,12 +57,14 @@ from asyncssh.public_key import get_certificate_algs
 from asyncssh.public_key import get_default_ca_signature_algs
 from asyncssh.public_key import get_default_certificate_algs
 from asyncssh.public_key import get_default_x509_certificate_algs
+from asyncssh.rsa import RSAKey
 
 from .server import Server, ServerTestCase
 
 from .util import AsyncTestCase, asynctest, patch_extra_kex, patch_getaddrinfo
 from .util import patch_getnameinfo, patch_gss, patch_rdns
-from .util import gss_available, nc_available, wait_for_condition
+from .util import get_test_key, gss_available, nc_available
+from .util import wait_for_condition
 from .util import x509_available
 
 
@@ -241,6 +243,17 @@ class _DuplicateHostKeysServerConnection(asyncssh.SSHServerConnection):
 
         self._send_global_request(b'hostkeys-00@openssh.com',
                                   *(String(key) for key in keys))
+
+
+class _ProveSHA512ServerConnection(asyncssh.SSHServerConnection):
+    """Test always proving RSA host keys with rsa-sha2-512"""
+
+    def _get_hostkeys_prove_key(self, keypair):
+        """Return a host key set up to sign with rsa-sha2-512"""
+
+        keypair = copy(keypair)
+        keypair.set_sig_algorithm(b'rsa-sha2-512')
+        return keypair
 
 
 class _InvalidHostKeysServerConnection(asyncssh.SSHServerConnection):
@@ -3055,6 +3068,89 @@ class _TestConnectionHostKeysHandler(ServerTestCase):
             await self._check_host_keys(['skey', 'skey_ecdsa'],
                                         [['skey'], [], []],
                                         [0, 0, 1, 0])
+
+    async def _check_prove_sig_alg(self, host_keys, known_hosts,
+                                   host_key_algs, expected_alg):
+        """Check the signature algorithm used to prove an RSA host key"""
+
+        def host_keys_handler(added, *_results):
+            """Record host keys added"""
+
+            added_keys.extend(added)
+            conn.close()
+
+        def _verify_ssh(key, data, sig_algorithm, packet):
+            """Record RSA signature algorithms being verified"""
+
+            sig_algs.append(sig_algorithm)
+            return orig_verify_ssh(key, data, sig_algorithm, packet)
+
+        added_keys = []
+        sig_algs = []
+        orig_verify_ssh = RSAKey.verify_ssh
+
+        get_test_key('ssh-rsa', 2).write_private_key('skey_rsa2')
+        get_test_key('ssh-rsa', 3).write_private_key('skey_rsa3')
+
+        self._server.update(server_host_keys=host_keys)
+
+        with patch.object(RSAKey, 'verify_ssh', _verify_ssh):
+            conn = await self.connect(
+                server_host_keys_handler=host_keys_handler,
+                known_hosts=known_hosts, server_host_key_algs=host_key_algs)
+
+            await conn.wait_closed()
+
+        self.assertEqual(len(added_keys), 1 if expected_alg else 0)
+
+        if expected_alg:
+            # The last RSA signature verified is the one proving the new key
+            self.assertEqual(sig_algs[-1], expected_alg)
+
+    @asynctest
+    async def test_host_key_prove_sig_alg(self):
+        """Test signature algorithms used to prove RSA host keys"""
+
+        # Trusting skey_rsa3 lets RSA algorithms be offered along with
+        # ECDSA when the negotiated host key is ECDSA
+        for desc, host_keys, known_hosts, host_key_algs, expected_alg in (
+                ('Client offers rsa-sha2-512', ['skey_ecdsa', 'skey'],
+                 ['skey_ecdsa', 'skey_rsa3'],
+                 ['ecdsa-sha2-nistp256', 'rsa-sha2-256', 'rsa-sha2-512'],
+                 b'rsa-sha2-512'),
+                ('Client offers rsa-sha2-256', ['skey_ecdsa', 'skey'],
+                 ['skey_ecdsa', 'skey_rsa3'],
+                 ['ecdsa-sha2-nistp256', 'rsa-sha2-256'],
+                 b'rsa-sha2-256'),
+                ('Client offers no RSA SHA-2', ['skey_ecdsa', 'skey'],
+                 ['skey_ecdsa'], ['ecdsa-sha2-nistp256'], b'ssh-rsa'),
+                ('Negotiated RSA algorithm', ['skey', 'skey_rsa2'],
+                 ['skey'], ['rsa-sha2-256', 'rsa-sha2-512'],
+                 b'rsa-sha2-256')):
+            with self.subTest(desc):
+                await self._check_prove_sig_alg(
+                    host_keys, [known_hosts, [], []], host_key_algs,
+                    expected_alg)
+
+    @asynctest
+    async def test_host_key_prove_sig_alg_mismatch(self):
+        """Test RSA host key proof not using the negotiated algorithm"""
+
+        with patch('asyncssh.connection.SSHServerConnection',
+                   _ProveSHA512ServerConnection):
+            await self._check_prove_sig_alg(
+                ['skey', 'skey_rsa2'], [['skey'], [], []],
+                ['rsa-sha2-256', 'rsa-sha2-512'], None)
+
+    @asynctest
+    async def test_host_key_bad_rsa_signature(self):
+        """Test RSA host key proof with a malformed signature"""
+
+        with patch('asyncssh.connection.SSHServerConnection',
+                   _BadSignatureServerConnection):
+            await self._check_prove_sig_alg(
+                ['skey', 'skey_rsa2'], [['skey'], [], []],
+                ['rsa-sha2-256', 'rsa-sha2-512'], None)
 
     async def _check_host_keys_ignored(self, server_conn, mode=None):
         """Check server host keys message being ignored"""

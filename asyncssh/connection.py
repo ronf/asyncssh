@@ -4960,6 +4960,26 @@ class SSHClientConnection(SSHConnection):
 
         self.create_task(self._finish_hostkeys(packet))
 
+    def _valid_hostkeys_prove_sig_alg(self, key: SSHKey, sig: bytes) -> bool:
+        """Return if a host keys prove signature uses a valid algorithm
+
+           As in OpenSSH, when an RSA host key algorithm was negotiated
+           in key exchange, signatures from other RSA host keys must use
+           the same RSA signature algorithm.
+
+        """
+
+        kex_sig_alg = get_signature_alg(self._server_host_key_alg)
+
+        if key.algorithm != b'ssh-rsa' or \
+                kex_sig_alg not in _RSA_CERT_SIG_ALGS:
+            return True
+
+        try:
+            return SSHPacket(sig).get_string() == kex_sig_alg
+        except PacketDecodeError:
+            return False
+
     async def _finish_hostkeys(self, packet: SSHPacket) -> None:
         """Finish processing hostkeys global request"""
 
@@ -5029,7 +5049,8 @@ class SSHClientConnection(SSHConnection):
                     return
 
                 for (key, key_str), sig in zip(prove, sigs):
-                    if key.verify(prefix + key_str, sig):
+                    if self._valid_hostkeys_prove_sig_alg(key, sig) and \
+                            key.verify(prefix + key_str, sig):
                         added.append(key)
                     else:
                         self.logger.debug1('Server host key validation failed')
@@ -6723,6 +6744,7 @@ class SSHServerConnection(SSHConnection):
 
         self._server_host_keys = options.server_host_keys
         self._all_server_host_keys = options.all_server_host_keys
+        self._peer_host_key_algs: Sequence[bytes] = ()
         self._server_host_key_algs = list(options.server_host_keys.keys())
         self._known_client_hosts = options.known_client_hosts
         self._trust_client_host = options.trust_client_host
@@ -6963,6 +6985,8 @@ class SSHServerConnection(SSHConnection):
            whether or not we were able to find a match.
 
         """
+
+        self._peer_host_key_algs = peer_host_key_algs
 
         for alg in peer_host_key_algs:
             keypair = self._server_host_keys.get(alg)
@@ -7817,6 +7841,40 @@ class SSHServerConnection(SSHConnection):
 
         return chan, session
 
+    def _get_hostkeys_prove_key(self, keypair: SSHKeyPair) -> SSHKeyPair:
+        """Return a host key set up to sign a host keys prove response
+
+           As in OpenSSH, RSA host keys are signed using the RSA signature
+           algorithm negotiated in key exchange, if any, and otherwise
+           using the strongest RSA SHA-2 algorithm the client offered.
+
+        """
+
+        if get_signature_alg(keypair.algorithm) != b'ssh-rsa':
+            return keypair
+
+        host_key = self._server_host_key
+
+        if host_key and host_key.sig_algorithm in _RSA_CERT_SIG_ALGS:
+            sig_alg = host_key.sig_algorithm
+        else:
+            sig_alg = b'ssh-rsa'
+
+            for alg in (b'rsa-sha2-512', b'rsa-sha2-256'):
+                if alg in self._peer_host_key_algs or \
+                        alg + b'-cert-v01@openssh.com' in \
+                            self._peer_host_key_algs:
+                    sig_alg = alg
+                    break
+
+        if sig_alg != keypair.sig_algorithm:
+            # Server host keys are shared by all connections on a
+            # listener, so set the algorithm on a copy
+            keypair = copy.copy(keypair)
+            keypair.set_sig_algorithm(sig_alg)
+
+        return keypair
+
     def _process_hostkeys_prove_00_at_openssh_dot_com_global_request(
             self, packet: SSHPacket) -> None:
         """Prove the server has private keys for all requested host keys"""
@@ -7829,7 +7887,8 @@ class SSHServerConnection(SSHConnection):
         while packet:
             try:
                 key_data = packet.get_string()
-                key = self._all_server_host_keys[key_data]
+                key = self._get_hostkeys_prove_key(
+                    self._all_server_host_keys[key_data])
                 signatures.append(String(key.sign(prefix + String(key_data))))
             except (KeyError, KeyImportError):
                 self._report_global_response(False)
