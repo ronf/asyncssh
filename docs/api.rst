@@ -1615,9 +1615,12 @@ AsyncSSH also supports the "Include" directive, to allow one config
 file to trigger the loading of others. As in OpenSSH, wildcards in
 included paths don't match hidden files or directories unless the
 pattern explicitly begins with a '.', and matching files are loaded
-in sorted order. As an extension, AsyncSSH also allows a path
-component of '**' to match zero or more levels of directories,
-loading files at any depth below that point.
+in sorted order. Relative paths are relative to "~/.ssh" in client
+config files and to the system SSH config directory in server config
+files, which is "/etc/ssh" on UNIX systems and "%PROGRAMDATA%\\ssh"
+on Windows. As an extension, AsyncSSH also allows a path component
+of '**' to match zero or more levels of directories, loading files
+at any depth below that point.
 
 .. index:: Supported client config options
 .. _SupportedClientConfigOptions:

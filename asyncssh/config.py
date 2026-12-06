@@ -26,6 +26,7 @@ import os
 import re
 import socket
 import subprocess
+import sys
 
 from hashlib import sha1
 from pathlib import Path, PurePath
@@ -901,10 +902,20 @@ class SSHServerConfig(SSHConfig):
 
     _match_overrides = True
 
+    if sys.platform == 'win32': # pragma: cover only win32
+        _system_config_dir = Path(os.environ.get('PROGRAMDATA',
+                                                 r'C:\ProgramData'), 'ssh')
+    else:
+        _system_config_dir = Path('/etc/ssh')
+
     def __init__(self, last_config: 'SSHConfig', reload: bool,
                  canonical: bool, final: bool, local_addr: str,
                  local_port: int, user: str, host: str, addr: str) -> None:
         super().__init__(last_config, reload, canonical, final)
+
+        # As in OpenSSH, relative Include paths in server config files
+        # are relative to the system SSH config directory
+        self._default_path = self._system_config_dir
 
         self._reload = reload
         self._local_addr = local_addr

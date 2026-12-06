@@ -22,6 +22,7 @@
 
 import os
 import socket
+import sys
 import unittest
 
 from pathlib import Path
@@ -870,9 +871,40 @@ class _TestServerConfig(_TestConfig):
                      user='user', host=None, addr='127.0.0.1'):
         """Load a server configuration"""
 
-        return SSHServerConfig.load(last_config, config, reload, canonical,
-                                    final, local_addr, local_port, user,
-                                    host, addr)
+        # Look for relative includes in the same place as client configs
+        with patch.object(SSHServerConfig, '_system_config_dir',
+                          Path('.ssh')):
+            return SSHServerConfig.load(last_config, config, reload,
+                                        canonical, final, local_addr,
+                                        local_port, user, host, addr)
+
+    def test_include_relative(self):
+        """Test relative include paths in a server config"""
+
+        def _glob(pattern, root_dir, recursive):
+            """Record where a pattern is matched"""
+
+            # pylint: disable=unused-argument
+
+            root_dirs.append(root_dir)
+            return []
+
+        root_dirs = []
+
+        with open('config', 'w') as f:
+            f.write('Include sshd_config.d/*.conf\n')
+
+        with patch('glob.glob', _glob):
+            SSHServerConfig.load(None, 'config', False, False, False,
+                                 '127.0.0.1', 22, 'user', None, '127.0.0.1')
+
+        if sys.platform == 'win32': # pragma: cover only win32
+            expected = Path(os.environ.get('PROGRAMDATA', r'C:\ProgramData'),
+                            'ssh')
+        else:
+            expected = Path('/etc/ssh')
+
+        self.assertEqual(root_dirs, [expected])
 
     def test_match_local_address(self):
         """Test matching on local address"""
