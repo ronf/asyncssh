@@ -1406,6 +1406,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         self._gss: Optional[GSSBase] = None
         self._gss_kex = False
+        self._gss_kex_done = False
         self._gss_auth = False
         self._gss_kex_auth = False
         self._gss_mic_auth = False
@@ -1998,6 +1999,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
     def enable_gss_kex_auth(self) -> None:
         """Enable GSS key exchange authentication"""
 
+        self._gss_kex_done = True
         self._gss_kex_auth = self._gss_auth
 
     def _choose_alg(self, alg_type: str, local_algs: Sequence[bytes],
@@ -6860,6 +6862,17 @@ class SSHServerConnection(SSHConnection):
         self._public_key_auth = options.public_key_auth
         self._kbdint_auth = options.kbdint_auth
         self._password_auth = options.password_auth
+
+        self._pubkey_sig_algs = \
+            _expand_sig_algs(options.pubkey_signature_algs)
+        self._hostbased_sig_algs = \
+            _expand_sig_algs(options.hostbased_signature_algs)
+        self._ca_sig_algs = options.ca_signature_algs
+
+        if self._gss:
+            self._gss_auth = options.gss_auth
+            self._gss_kex_auth = self._gss_kex_done and self._gss_auth
+            self._gss_mic_auth = self._gss_auth
 
         self._authorized_client_keys = options.authorized_client_keys
         self._allow_pty = options.allow_pty

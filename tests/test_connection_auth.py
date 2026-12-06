@@ -2414,6 +2414,184 @@ class _TestCASignatureAlgs(ServerTestCase):
                 pass # pragma: no cover
 
 
+class _TestMatchPublicKeyAlgs(ServerTestCase):
+    """Unit tests for per-user public key and CA signature algorithms"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server with per-user signature algorithms"""
+
+        with open('server_config', 'w') as f:
+            f.write('Match user ckey\n'
+                    '  PubkeyAcceptedAlgorithms rsa-sha2-512\n'
+                    '  CASignatureAlgorithms ssh-rsa\n')
+
+        return await cls.create_server(
+            _PublicKeyServer, authorized_client_keys='authorized_keys',
+            config='server_config')
+
+    @asynctest
+    async def test_match_pubkey_alg(self):
+        """Test public key auth with a per-user allowed algorithm"""
+
+        async with self.connect(username='ckey', client_keys='ckey',
+                                agent_path=None,
+                                pubkey_signature_algs=['rsa-sha2-512']):
+            pass
+
+    @asynctest
+    async def test_match_pubkey_alg_not_allowed(self):
+        """Test public key auth with a per-user disallowed algorithm"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(username='ckey', client_keys='ckey',
+                                    agent_path=None,
+                                    pubkey_signature_algs=['rsa-sha2-256']):
+                pass # pragma: no cover
+
+    @asynctest
+    async def test_match_ca_signature_alg_not_allowed(self):
+        """Test client certificate with a per-user disallowed CA sig alg"""
+
+        ckey = asyncssh.read_private_key('ckey')
+        key = asyncssh.generate_private_key('ecdsa-sha2-nistp256')
+        cert = ckey.generate_user_certificate(key, 'name',
+                                              principals=['ckey'])
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(username='ckey',
+                                    client_keys=[(key, cert)],
+                                    agent_path=None):
+                pass # pragma: no cover
+
+
+@patch_getnameinfo
+class _TestMatchHostBasedAlgs(ServerTestCase):
+    """Unit tests for per-user host-based signature algorithms"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server with per-user host-based algorithms"""
+
+        with open('server_config', 'w') as f:
+            f.write('Match user user\n'
+                    '  HostbasedAcceptedAlgorithms rsa-sha2-512\n')
+
+        return await cls.create_server(
+            _HostBasedServer, known_client_hosts='known_hosts',
+            config='server_config')
+
+    @asynctest
+    async def test_match_host_based_alg(self):
+        """Test host-based auth with a per-user allowed algorithm"""
+
+        async with self.connect(username='user', client_host_keys='skey',
+                                client_username='user',
+                                hostbased_signature_algs=['rsa-sha2-512']):
+            pass
+
+    @asynctest
+    async def test_match_host_based_alg_not_allowed(self):
+        """Test host-based auth with a per-user disallowed algorithm"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(
+                    username='user', client_host_keys='skey',
+                    client_username='user',
+                    hostbased_signature_algs=['rsa-sha2-256']):
+                pass # pragma: no cover
+
+
+@unittest.skipUnless(gss_available, 'GSS not available')
+@patch_gss
+class _TestMatchGSSAuthDisabled(ServerTestCase):
+    """Unit tests for GSS authentication disabled for a user"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server with GSS auth disabled for a user"""
+
+        with open('server_config', 'w') as f:
+            f.write('Match user user\n'
+                    '  GSSAPIAuthentication no\n')
+
+        return await cls.create_server(gss_host='1', config='server_config')
+
+    @asynctest
+    async def test_match_gss_kex_auth_disabled(self):
+        """Test GSS key exchange auth disabled for a user"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(kex_algs=['gss-gex-sha256'],
+                                    username='user', gss_host='1',
+                                    preferred_auth='gssapi-keyex'):
+                pass # pragma: no cover
+
+    @asynctest
+    async def test_match_gss_mic_auth_disabled(self):
+        """Test GSS MIC auth disabled for a user"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(kex_algs=['ecdh-sha2-nistp256'],
+                                    username='user', gss_host='1',
+                                    preferred_auth='gssapi-with-mic'):
+                pass # pragma: no cover
+
+
+@unittest.skipUnless(gss_available, 'GSS not available')
+@patch_gss
+class _TestMatchGSSAuthEnabled(ServerTestCase):
+    """Unit tests for GSS authentication enabled only for a user"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server with GSS auth enabled only for a user"""
+
+        with open('server_config', 'w') as f:
+            f.write('GSSAPIAuthentication no\n'
+                    'Match user user\n'
+                    '  GSSAPIAuthentication yes\n')
+
+        return await cls.create_server(gss_host='1', config='server_config')
+
+    @asynctest
+    async def test_match_gss_kex_auth_enabled(self):
+        """Test GSS key exchange auth enabled for a user"""
+
+        async with self.connect(kex_algs=['gss-gex-sha256'], username='user',
+                                gss_host='1', preferred_auth='gssapi-keyex'):
+            pass
+
+    @asynctest
+    async def test_match_gss_kex_auth_without_gss_kex(self):
+        """Test GSS key exchange auth unavailable without GSS kex"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(kex_algs=['ecdh-sha2-nistp256'],
+                                    username='user', gss_host='1',
+                                    preferred_auth='gssapi-keyex'):
+                pass # pragma: no cover
+
+    @asynctest
+    async def test_match_gss_mic_auth_enabled(self):
+        """Test GSS MIC auth enabled for a user"""
+
+        async with self.connect(kex_algs=['ecdh-sha2-nistp256'],
+                                username='user', gss_host='1',
+                                preferred_auth='gssapi-with-mic'):
+            pass
+
+    @asynctest
+    async def test_match_gss_auth_other_user(self):
+        """Test GSS auth disabled for a user not matched"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(kex_algs=['ecdh-sha2-nistp256'],
+                                    username='other', gss_host='1',
+                                    preferred_auth='gssapi-with-mic'):
+                pass # pragma: no cover
+
+
 class _TestSetAuthorizedKeys(ServerTestCase):
     """Unit tests for public key authentication with set_authorized_keys"""
 
