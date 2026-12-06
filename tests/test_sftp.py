@@ -3984,6 +3984,33 @@ class _TestSFTP(_CheckSFTP):
             # pylint: disable=no-value-for-parameter
             self._dummy_sftp_client()
 
+    def test_higher_version_response(self):
+        """Test sending a higher version than requested in response"""
+
+        async def _higher_version_response(self):
+            """Send a higher version than the client requested"""
+
+            packet = await SFTPHandler.recv_packet(self)
+            self.send_packet(FXP_VERSION, None, UInt32(4))
+            return packet
+
+        with patch('asyncssh.sftp.SFTPServerHandler.recv_packet',
+                   _higher_version_response):
+            with self.assertRaises(SFTPBadMessage):
+                # pylint: disable=no-value-for-parameter
+                self._dummy_sftp_client()
+
+    def test_malformed_extension_response(self):
+        """Test sending malformed informational extensions in response"""
+
+        for name in (b'acl-supported', b'supported',
+                     b'supported2', b'vendor-id'):
+            with self.subTest(name=name):
+                with patch('asyncssh.sftp.SFTPServerHandler._extensions',
+                           [(name, b'\x00')]):
+                    # pylint: disable=no-value-for-parameter
+                    self._dummy_sftp_client()
+
     def test_unknown_extension_response(self):
         """Test sending an unknown extension in version response"""
 
@@ -5475,6 +5502,60 @@ class _TestSFTPChroot(_CheckSFTP):
                     self.assertFalse(os.path.lexists('chroot/sub/link'))
         finally:
             remove('chroot/sub')
+
+
+class _TestSFTPRawInit(_CheckSFTP):
+    """Unit tests for SFTP init requests sent over a raw session"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SFTP server"""
+
+        return await cls.create_server(sftp_factory=True)
+
+    async def _send_init(self, conn, version, *extensions):
+        """Send an SFTP init request and return the response, if any"""
+
+        writer, reader, _ = await conn.open_session(subsystem='sftp',
+                                                    encoding=None)
+
+        payload = Byte(FXP_INIT) + UInt32(version) + \
+            b''.join(String(name) + String(data)
+                     for name, data in extensions)
+        writer.write(UInt32(len(payload)) + payload)
+
+        try:
+            pktlen = int.from_bytes(await reader.readexactly(4), 'big')
+            return SSHPacket(await reader.readexactly(pktlen))
+        except asyncio.IncompleteReadError:
+            return None
+        finally:
+            writer.close()
+
+    @asynctest
+    async def test_malformed_extensions_in_init(self):
+        """Test malformed informational extensions in an init request"""
+
+        async with self.connect() as conn:
+            packet = await self._send_init(
+                conn, 3, (b'acl-supported', b''), (b'supported', b''),
+                (b'supported2', b''), (b'vendor-id', b''))
+
+            self.assertEqual(packet.get_byte(), FXP_VERSION)
+            self.assertEqual(packet.get_uint32(), 3)
+
+            async with conn.start_sftp_client() as sftp:
+                self.assertTrue(await sftp.isdir('.'))
+
+    @asynctest
+    async def test_unsupported_version_in_init(self):
+        """Test an unsupported version in an init request"""
+
+        async with self.connect() as conn:
+            self.assertIsNone(await self._send_init(conn, 2))
+
+            async with conn.start_sftp_client() as sftp:
+                self.assertTrue(await sftp.isdir('.'))
 
 
 class _TestSFTPReadEOFWithAttrs(_CheckSFTP):

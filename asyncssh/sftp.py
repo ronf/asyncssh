@@ -2688,68 +2688,81 @@ class SFTPHandler(SSHPacketLogger):
             self._writer = None
 
     def _log_extensions(self, extensions: _SFTPExtensions) -> None:
-        """Dump a formatted list of extensions to the debug log"""
+        """Dump a formatted list of extensions to the debug log
+
+           These extensions are only informational, so ones which are
+           malformed are logged as such rather than treated as errors.
+
+        """
 
         for name, data in extensions:
-            if name == b'acl-supported':
-                capabilities = _parse_acl_supported(data)
+            try:
+                self._log_extension(name, data)
+            except PacketDecodeError:
+                self.logger.debug1('  %s (malformed): %s', name, data)
 
-                self.logger.debug1('  acl-supported:')
-                self.logger.debug1('    capabilities: 0x%08x', capabilities)
-            elif name == b'supported':
-                attr_mask, attrib_mask, open_flags, access_mask, \
-                    max_read_size, ext_names = _parse_supported(data)
+    def _log_extension(self, name: bytes, data: bytes) -> None:
+        """Dump a formatted extension to the debug log"""
 
-                self.logger.debug1('  supported:')
-                self.logger.debug1('    attr_mask: 0x%08x', attr_mask)
-                self.logger.debug1('    attrib_mask: 0x%08x', attrib_mask)
-                self.logger.debug1('    open_flags: 0x%08x', open_flags)
-                self.logger.debug1('    access_mask: 0x%08x', access_mask)
-                self.logger.debug1('    max_read_size: %d', max_read_size)
+        if name == b'acl-supported':
+            capabilities = _parse_acl_supported(data)
 
-                if ext_names:
-                    self.logger.debug1('    extensions:')
+            self.logger.debug1('  acl-supported:')
+            self.logger.debug1('    capabilities: 0x%08x', capabilities)
+        elif name == b'supported':
+            attr_mask, attrib_mask, open_flags, access_mask, \
+                max_read_size, ext_names = _parse_supported(data)
 
-                    for ext_name in ext_names:
-                        self.logger.debug1('      %s', ext_name)
-            elif name == b'supported2':
-                attr_mask, attrib_mask, open_flags, access_mask, \
-                    max_read_size, open_block_vector, block_vector, \
-                    attrib_ext_names, ext_names = _parse_supported2(data)
+            self.logger.debug1('  supported:')
+            self.logger.debug1('    attr_mask: 0x%08x', attr_mask)
+            self.logger.debug1('    attrib_mask: 0x%08x', attrib_mask)
+            self.logger.debug1('    open_flags: 0x%08x', open_flags)
+            self.logger.debug1('    access_mask: 0x%08x', access_mask)
+            self.logger.debug1('    max_read_size: %d', max_read_size)
 
-                self.logger.debug1('  supported2:')
-                self.logger.debug1('    attr_mask: 0x%08x', attr_mask)
-                self.logger.debug1('    attrib_mask: 0x%08x', attrib_mask)
-                self.logger.debug1('    open_flags: 0x%08x', open_flags)
-                self.logger.debug1('    access_mask: 0x%08x', access_mask)
-                self.logger.debug1('    max_read_size: %d', max_read_size)
-                self.logger.debug1('    open_block_vector: 0x%04x',
-                    open_block_vector)
-                self.logger.debug1('    block_vector: 0x%04x', block_vector)
+            if ext_names:
+                self.logger.debug1('    extensions:')
 
-                if attrib_ext_names:
-                    self.logger.debug1('    attrib_extensions:')
+                for ext_name in ext_names:
+                    self.logger.debug1('      %s', ext_name)
+        elif name == b'supported2':
+            attr_mask, attrib_mask, open_flags, access_mask, \
+                max_read_size, open_block_vector, block_vector, \
+                attrib_ext_names, ext_names = _parse_supported2(data)
 
-                    for attrib_ext_name in attrib_ext_names:
-                        self.logger.debug1('      %s', attrib_ext_name)
+            self.logger.debug1('  supported2:')
+            self.logger.debug1('    attr_mask: 0x%08x', attr_mask)
+            self.logger.debug1('    attrib_mask: 0x%08x', attrib_mask)
+            self.logger.debug1('    open_flags: 0x%08x', open_flags)
+            self.logger.debug1('    access_mask: 0x%08x', access_mask)
+            self.logger.debug1('    max_read_size: %d', max_read_size)
+            self.logger.debug1('    open_block_vector: 0x%04x',
+                open_block_vector)
+            self.logger.debug1('    block_vector: 0x%04x', block_vector)
 
-                if ext_names:
-                    self.logger.debug1('    extensions:')
+            if attrib_ext_names:
+                self.logger.debug1('    attrib_extensions:')
 
-                    for ext_name in ext_names:
-                        self.logger.debug1('      %s', ext_name)
-            elif name == b'vendor-id':
-                vendor_name, product_name, product_version, product_build = \
-                    _parse_vendor_id(data)
+                for attrib_ext_name in attrib_ext_names:
+                    self.logger.debug1('      %s', attrib_ext_name)
 
-                self.logger.debug1('  vendor-id:')
-                self.logger.debug1('    vendor_name: %s', vendor_name)
-                self.logger.debug1('    product_name: %s', product_name)
-                self.logger.debug1('    product_version: %s', product_version)
-                self.logger.debug1('    product_build: %d', product_build)
-            else:
-                self.logger.debug1('  %s%s%s', name,
-                                   ': ' if data else '', data)
+            if ext_names:
+                self.logger.debug1('    extensions:')
+
+                for ext_name in ext_names:
+                    self.logger.debug1('      %s', ext_name)
+        elif name == b'vendor-id':
+            vendor_name, product_name, product_version, product_build = \
+                _parse_vendor_id(data)
+
+            self.logger.debug1('  vendor-id:')
+            self.logger.debug1('    vendor_name: %s', vendor_name)
+            self.logger.debug1('    product_name: %s', product_name)
+            self.logger.debug1('    product_version: %s', product_version)
+            self.logger.debug1('    product_build: %d', product_build)
+        else:
+            self.logger.debug1('  %s%s%s', name,
+                               ': ' if data else '', data)
 
     async def _process_packet(self, pkttype: int, pktid: int,
                               packet: SSHPacket) -> None:
@@ -3014,7 +3027,7 @@ class SFTPClientHandler(SFTPHandler):
 
             version = resp.get_uint32()
 
-            if not MIN_SFTP_VERSION <= version <= MAX_SFTP_VERSION:
+            if not MIN_SFTP_VERSION <= version <= self._version:
                 raise SFTPBadMessage(f'Unsupported version: {version}')
 
             rcvd_extensions: List[Tuple[bytes, bytes]] = []
@@ -7288,6 +7301,11 @@ class SFTPServerHandler(SFTPHandler):
                            ', extensions:' if rcvd_extensions else '')
 
         self._log_extensions(rcvd_extensions)
+
+        if version < MIN_SFTP_VERSION:
+            await self._cleanup(
+                SFTPBadMessage(f'Unsupported version: {version}'))
+            return
 
         self._version = min(version, self._version)
 
