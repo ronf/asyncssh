@@ -4842,14 +4842,23 @@ class SFTPClient:
 
         """
 
-        if isinstance(src, (bytes, str, PurePath)):
-            src = await self.open(src, 'rb', block_size=0)
+        opened: List[SFTPClientFile] = []
 
-        if isinstance(dst, (bytes, str, PurePath)):
-            dst = await self.open(dst, 'wb', block_size=0)
+        try:
+            if isinstance(src, (bytes, str, PurePath)):
+                src = await self.open(src, 'rb', block_size=0)
+                opened.append(src)
 
-        await self._handler.copy_data(src.handle, src_offset, src_length,
-                                      dst.handle, dst_offset)
+            if isinstance(dst, (bytes, str, PurePath)):
+                dst = await self.open(dst, 'wb', block_size=0)
+                opened.append(dst)
+
+            await self._handler.copy_data(src.handle, src_offset, src_length,
+                                          dst.handle, dst_offset)
+        finally:
+            # Close any files opened here, in reverse order
+            for file in reversed(opened):
+                await file.close()
 
     @overload
     async def glob(self, patterns: Union[bytes, Sequence[bytes]],

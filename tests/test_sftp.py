@@ -1471,6 +1471,50 @@ class _TestSFTP(_CheckSFTP):
             remove('src dst')
 
     @sftp_test
+    async def test_remote_copy_closes_files(self, sftp):
+        """Test remote copy closing files it opens"""
+
+        async def _record_open(self, *args, **kwargs):
+            """Record files opened"""
+
+            file = await orig_open(self, *args, **kwargs)
+            files.append(file)
+            return file
+
+        async def _failing_copy_data(*args):
+            """Fail a copy"""
+
+            # pylint: disable=unused-argument
+
+            raise SFTPFailure('Copy failed')
+
+        files = []
+        orig_open = asyncssh.SFTPClient.open
+
+        try:
+            self._create_file('src')
+
+            with patch.object(asyncssh.SFTPClient, 'open', _record_open):
+                await sftp.remote_copy('src', 'dst')
+
+                with self.assertRaises(SFTPNoSuchFile):
+                    await sftp.remote_copy('src', 'nodir/dst')
+
+                # pylint: disable=protected-access
+                with patch.object(sftp._handler, 'copy_data',
+                                  _failing_copy_data):
+                    with self.assertRaises(SFTPFailure):
+                        await sftp.remote_copy('src', 'dst')
+
+            self.assertEqual(len(files), 5)
+
+            for file in files:
+                with self.assertRaises(ValueError):
+                    await file.read()
+        finally:
+            remove('src dst')
+
+    @sftp_test
     async def test_remote_copy_closed_file(self, sftp):
         """Test remote copy of a closed file"""
 
