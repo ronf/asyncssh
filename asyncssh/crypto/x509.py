@@ -24,11 +24,13 @@ from datetime import datetime, timezone
 import re
 import sys
 from typing import Iterable, List, Optional, Sequence, Set, Union, cast
+import warnings
 
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.hazmat.primitives.serialization import PublicFormat
 from cryptography import x509
+from cryptography.utils import CryptographyDeprecationWarning
 
 from OpenSSL import crypto
 
@@ -235,7 +237,13 @@ class X509Certificate:
 
         self.subject = X509Name(cert.subject)
         self.issuer = X509Name(cert.issuer)
-        self.key_data = cert.public_key().public_bytes(
+
+        # Loading DSA keys is deprecated in PyCA, but still supported here
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', CryptographyDeprecationWarning)
+            public_key = cert.public_key()
+
+        self.key_data = public_key.public_bytes(
             Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
 
         self.openssl_cert = crypto.X509.from_cryptography(cert)

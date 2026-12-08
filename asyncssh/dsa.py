@@ -23,13 +23,16 @@
 from typing import Optional, Tuple, Union, cast
 
 from .asn1 import ASN1DecodeError, ObjectIdentifier, der_encode, der_decode
-from .crypto import DSAPrivateKey, DSAPublicKey
+from .crypto import dsa_available
 from .misc import all_ints
 from .packet import MPInt, String, SSHPacket
 from .public_key import SSHKey, SSHOpenSSHCertificateV01
 from .public_key import KeyImportError, KeyExportError
 from .public_key import register_public_key_alg, register_certificate_alg
 from .public_key import register_x509_certificate_alg
+
+if dsa_available: # pragma: no branch
+    from .crypto import DSAPrivateKey, DSAPublicKey
 
 
 _PrivateKeyArgs = Tuple[int, int, int, Optional[int], int]
@@ -39,7 +42,7 @@ _PublicKeyArgs = Tuple[int, int, int, int]
 class _DSAKey(SSHKey):
     """Handler for DSA public key encryption"""
 
-    _key: Union[DSAPrivateKey, DSAPublicKey]
+    _key: 'Union[DSAPrivateKey, DSAPublicKey]'
 
     algorithm = b'ssh-dss'
     default_x509_hash = 'sha256'
@@ -67,6 +70,7 @@ class _DSAKey(SSHKey):
 
         # pylint: disable=arguments-differ
 
+        # pylint: disable-next=possibly-used-before-assignment
         return cls(DSAPrivateKey.generate(key_size=1024))
 
     @classmethod
@@ -87,6 +91,7 @@ class _DSAKey(SSHKey):
         p, q, g, y = cast(_PublicKeyArgs, key_params)
 
         try:
+            # pylint: disable-next=possibly-used-before-assignment
             return cls(DSAPublicKey.construct(p, q, g, y))
         except ValueError:
             raise KeyImportError('Invalid DSA public key') from None
@@ -251,10 +256,12 @@ class _DSAKey(SSHKey):
 def register_algorithms() -> None:
     """Register DSA public key and certificate algorithms"""
 
-    register_public_key_alg(b'ssh-dss', _DSAKey, False)
+    if dsa_available: # pragma: no branch
+        register_public_key_alg(b'ssh-dss', _DSAKey, False)
 
-    register_certificate_alg(1, b'ssh-dss', b'ssh-dss-cert-v01@openssh.com',
-                             _DSAKey, SSHOpenSSHCertificateV01, False)
+        register_certificate_alg(1, b'ssh-dss',
+                                 b'ssh-dss-cert-v01@openssh.com',
+                                 _DSAKey, SSHOpenSSHCertificateV01, False)
 
-    for alg in _DSAKey.x509_algorithms:
-        register_x509_certificate_alg(alg, False)
+        for alg in _DSAKey.x509_algorithms:
+            register_x509_certificate_alg(alg, False)

@@ -22,7 +22,12 @@
 
 from .cipher import BasicCipher, GCMCipher, register_cipher, get_cipher_params
 
-from .dsa import DSAPrivateKey, DSAPublicKey
+# Import DSA support if available
+try:
+    from .dsa import DSAPrivateKey, DSAPublicKey
+    dsa_available = True
+except ImportError: # pragma: no cover
+    dsa_available = False
 
 from .dh import DH
 
@@ -64,7 +69,8 @@ __all__ = [
     'ECDSAPublicKey', 'EdDSAPrivateKey', 'EdDSAPublicKey', 'GCMCipher', 'MLKEM',
     'PQClass', 'PyCAKey', 'RSAPrivateKey', 'RSAPublicKey', 'SNTRUP',
     'X509Certificate', 'X509Name', 'X509NamePattern', 'chacha_available',
-    'curve25519_available', 'curve448_available', 'ed25519_available',
+    'curve25519_available', 'curve448_available', 'dsa_available',
+    'ed25519_available',
     'ed448_available', 'generate_x509_certificate', 'get_cipher_params',
     'import_x509_certificate', 'lookup_ec_curve_by_params', 'mlkem_available',
     'pbkdf2_hmac', 'register_cipher', 'sntrup_available', 'umac32', 'umac64',

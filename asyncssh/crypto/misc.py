@@ -20,20 +20,24 @@
 
 """Miscellaneous PyCA utility classes and functions"""
 
-from typing import Callable, Mapping, Union
+from typing import TYPE_CHECKING, Callable, Mapping, Union
 
-from cryptography.hazmat.primitives.asymmetric import dsa, ec, rsa
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.hazmat.primitives.asymmetric import ed25519, ed448
 from cryptography.hazmat.primitives.hashes import HashAlgorithm
 from cryptography.hazmat.primitives.hashes import MD5, SHA1, SHA224
 from cryptography.hazmat.primitives.hashes import SHA256, SHA384, SHA512
 
+if TYPE_CHECKING:
+    # DSA is deprecated in PyCA, so only reference it when type checking
+    from cryptography.hazmat.primitives.asymmetric import dsa
 
-PyCAPrivateKey = Union[dsa.DSAPrivateKey, rsa.RSAPrivateKey,
+
+PyCAPrivateKey = Union['dsa.DSAPrivateKey', rsa.RSAPrivateKey,
                        ec.EllipticCurvePrivateKey,
                        ed25519.Ed25519PrivateKey, ed448.Ed448PrivateKey]
 
-PyCAPublicKey = Union[dsa.DSAPublicKey, rsa.RSAPublicKey,
+PyCAPublicKey = Union['dsa.DSAPublicKey', rsa.RSAPublicKey,
                       ec.EllipticCurvePublicKey,
                       ed25519.Ed25519PublicKey, ed448.Ed448PublicKey]
 
