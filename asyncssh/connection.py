@@ -1349,7 +1349,8 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         self._packet = b''
         self._pktlen = 0
         self._discard_len = 0
-        self._discard_mac_len = 0
+        self._discard_decrypt_len = 0
+        self._discard_mac_lens: Tuple[int, ...] = ()
         self._banner_lines = 0
 
         self._version = options.version
@@ -2173,32 +2174,41 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
             if self._pktlen < 5 or self._pktlen > self._max_recv_pktlen or \
                     (4 + self._pktlen) % self._recv_blocksize:
                 self._packet = b''
-                return self._start_discard(0, 0)
+                return self._start_discard(0, self._recv_blocksize, False)
         elif self._pktlen > self._max_recv_pktlen:
             raise ProtocolError('Max packet size exceeded')
 
         self._recv_handler = self._recv_packet
         return True
 
-    def _start_discard(self, consumed: int, mac_already: int) -> bool:
+    def _start_discard(self, consumed: int, processed: int,
+                       mac_done: bool) -> bool:
         """Start discarding input after receiving a corrupt packet
 
            When the packet length is decrypted before it can be
            authenticated, reporting an error as soon as a bad length
            or MAC is detected can reveal information about the
-           decrypted length. To avoid this, a fixed amount of data is
-           consumed after the first block of a corrupt packet and a
-           MAC is computed over a fixed amount of data before a MAC
-           error is reported, regardless of where the corruption was
-           detected. This parallels the countermeasure in OpenSSH.
+           decrypted length, either directly or through timing. To
+           avoid this, a fixed amount of data is consumed after the
+           first block of a corrupt packet, and the same amount of
+           decryption and the same number and total size of MAC
+           operations are done before a MAC error is reported,
+           regardless of where the corruption was detected.
+
+           The processed argument is the number of bytes already
+           decrypted, and mac_done indicates whether a MAC was
+           already computed over them.
 
         """
 
         max_pktlen = 4 + self._max_recv_pktlen
+        remaining = max_pktlen - processed
 
         self._discard_len = \
             max_pktlen + self._recv_macsize - self._recv_blocksize - consumed
-        self._discard_mac_len = max_pktlen - mac_already
+        self._discard_decrypt_len = remaining
+        self._discard_mac_lens = \
+            (remaining,) if mac_done else (processed, remaining)
 
         self._recv_handler = self._recv_discard
         return self._recv_discard()
@@ -2215,8 +2225,9 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
             return False
 
         assert self._recv_encryption is not None
-        self._recv_encryption.compute_discard_mac(self._recv_seq,
-                                                  self._discard_mac_len)
+        self._recv_encryption.compute_discard(self._recv_seq,
+                                              self._discard_decrypt_len,
+                                              self._discard_mac_lens)
 
         raise MACError('MAC verification failed')
 
@@ -2239,7 +2250,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
                 if self._recv_encryption.length_unauthenticated:
                     self._inpbuf = self._inpbuf[rem:]
                     self._packet = b''
-                    return self._start_discard(rem, 4 + self._pktlen)
+                    return self._start_discard(rem, 4 + self._pktlen, True)
 
                 raise MACError('MAC verification failed')
         else:

@@ -79,8 +79,9 @@ class Encryption:
 
         raise NotImplementedError
 
-    def compute_discard_mac(self, seq: int, datalen: int) -> None:
-        """Compute a MAC over dummy data while discarding a bad packet"""
+    def compute_discard(self, seq: int, decrypt_len: int,
+                        mac_lens: Tuple[int, ...]) -> None:
+        """Do decrypt and MAC work on dummy data for a bad packet"""
 
 
 class BasicEncryption(Encryption):
@@ -133,16 +134,22 @@ class BasicEncryption(Encryption):
         else:
             return None
 
-    def compute_discard_mac(self, seq: int, datalen: int) -> None:
-        """Compute a MAC over dummy data while discarding a bad packet
+    def compute_discard(self, seq: int, decrypt_len: int,
+                        mac_lens: Tuple[int, ...]) -> None:
+        """Do decrypt and MAC work on dummy data for a bad packet
 
-           This keeps the amount of MAC work done before reporting a
+           This keeps the amount of decryption and the number and
+           total size of MAC operations done before reporting a
            corrupt packet independent of where the corruption was
-           detected, matching what OpenSSH does.
+           detected, so its timing doesn't reveal the decrypted
+           packet length.
 
         """
 
-        self._mac.sign(seq, datalen * b'a')
+        self._cipher.decrypt(decrypt_len * b'\0')
+
+        for mac_len in mac_lens:
+            self._mac.sign(seq, mac_len * b'a')
 
 
 class ETMEncryption(BasicEncryption):

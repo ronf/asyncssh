@@ -1658,7 +1658,7 @@ class _TestConnection(ServerTestCase):
                     encryption_algs=['aes128-ctr'],
                     mac_algs=['hmac-sha2-256-etm@openssh.com'])
 
-    async def _check_discard(self, enc_alg, pktlen, mac_already):
+    async def _check_discard(self, enc_alg, pktlen, mac_done):
         """Check that a corrupt packet consumes a fixed amount of data"""
 
         # pylint: disable=protected-access
@@ -1676,17 +1676,39 @@ class _TestConnection(ServerTestCase):
 
             with patch.object(enc, 'decrypt_header',
                               return_value=(header, UInt32(pktlen))), \
-                 patch.object(enc, 'compute_discard_mac',
-                              wraps=enc.compute_discard_mac) as discard_mac:
+                 patch.object(enc, 'compute_discard',
+                              wraps=enc.compute_discard) as discard, \
+                 patch.object(enc._cipher, 'decrypt',
+                              wraps=enc._cipher.decrypt) as decrypt, \
+                 patch.object(enc._mac, 'sign',
+                              wraps=enc._mac.sign) as sign:
                 _feed_packet_data(conn, header)
                 _feed_packet_data(conn, os.urandom(total - blocksize - 1))
-                discard_mac.assert_not_called()
+                discard.assert_not_called()
 
                 with self.assertRaises(asyncssh.MACError):
                     _feed_packet_data(conn, b'\0')
 
-                discard_mac.assert_called_once_with(
-                    conn._recv_seq, 4 + conn._max_recv_pktlen - mac_already)
+                max_pktlen = 4 + conn._max_recv_pktlen
+                processed = 4 + pktlen if mac_done else blocksize
+                remaining = max_pktlen - processed
+                mac_lens = (remaining,) if mac_done else (processed, remaining)
+
+                discard.assert_called_once_with(conn._recv_seq, remaining,
+                                                mac_lens)
+
+                # Decryption and MAC work must total the same fixed
+                # amount, in the same number of MAC operations,
+                # whatever the decrypted packet length was
+
+                decrypted = blocksize + sum(len(call.args[0]) for call in
+                                            decrypt.call_args_list)
+                mac_total = sum(len(call.args[1]) for call in
+                                sign.call_args_list)
+
+                self.assertEqual(decrypted, max_pktlen)
+                self.assertEqual(mac_total, max_pktlen)
+                self.assertEqual(sign.call_count, 2)
 
             conn.abort()
 
@@ -1697,7 +1719,7 @@ class _TestConnection(ServerTestCase):
         for enc_alg in ('aes128-cbc', '3des-cbc', 'aes128-ctr'):
             for pktlen in (0, 4, 29, 0x40001, 0xffffffff):
                 with self.subTest(encryption_alg=enc_alg, pktlen=pktlen):
-                    await self._check_discard(enc_alg, pktlen, 0)
+                    await self._check_discard(enc_alg, pktlen, False)
 
     @asynctest
     async def test_unauthenticated_length_mac_discard(self):
@@ -1706,7 +1728,7 @@ class _TestConnection(ServerTestCase):
         for enc_alg in ('aes128-cbc', '3des-cbc', 'aes128-ctr'):
             for pktlen in (28, 0x3fffc):
                 with self.subTest(encryption_alg=enc_alg, pktlen=pktlen):
-                    await self._check_discard(enc_alg, pktlen, 4 + pktlen)
+                    await self._check_discard(enc_alg, pktlen, True)
 
     @asynctest
     async def test_unauthenticated_length_mac_no_discard(self):
