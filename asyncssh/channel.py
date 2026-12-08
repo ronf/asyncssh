@@ -128,6 +128,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
 
         self._send_state = 'closed'
         self._send_chan: Optional[int] = None
+        self._reserved_send_chan: Optional[int] = None
         self._send_window: int = 0
         self._send_pktsize: int = 0
         self._send_paused = False
@@ -247,12 +248,27 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
                              ': ' + str(exc) if exc else '')
 
             self._conn.detach_x11_listener(self)
+            self._release_send_chan()
 
             assert self._recv_chan is not None
             self._conn.remove_channel(self._recv_chan)
             self._send_chan = None
             self._recv_chan = None
             self._conn = None
+
+    def _reserve_send_chan(self, send_chan: int) -> None:
+        """Reserve the peer's channel number for this channel"""
+
+        assert self._conn is not None
+        self._conn.reserve_send_chan(send_chan)
+        self._reserved_send_chan = send_chan
+
+    def _release_send_chan(self) -> None:
+        """Release the peer's channel number so it can be reused"""
+
+        if self._conn and self._reserved_send_chan is not None:
+            self._conn.release_send_chan(self._reserved_send_chan)
+            self._reserved_send_chan = None
 
     def _close_send(self) -> None:
         """Discard unsent data and close the channel for sending"""
@@ -482,6 +498,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
                      session: MaybeAwait[SSHSession[AnyStr]]) -> None:
         """Process a channel open request"""
 
+        self._reserve_send_chan(send_chan)
         self._send_chan = send_chan
         self._send_window = send_window
         self._send_pktsize = send_pktsize
@@ -535,6 +552,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
                 assert self._send_chan is not None
                 self._conn.send_channel_open_failure(self._send_chan, exc.code,
                                                      exc.reason, exc.lang)
+                self._release_send_chan()
 
             self._loop.call_soon(self._cleanup)
 
@@ -545,6 +563,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         if not self._open_waiter:
             raise ProtocolError('Channel not being opened')
 
+        self._reserve_send_chan(send_chan)
         self._send_chan = send_chan
         self._send_window = send_window
         self._send_pktsize = send_pktsize
@@ -667,6 +686,10 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
 
         self._close_received()
         self._close_send()
+
+        # Close has now been both sent and received, so the peer is
+        # free to reuse its channel number
+        self._release_send_chan()
 
         self._recv_state = 'close_pending'
         self._flush_recv_buf()

@@ -1475,6 +1475,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         self._username = ''
 
         self._channels: Dict[int, SSHChannel] = {}
+        self._send_chans: Set[int] = set()
         self._next_recv_chan = 0
         self._max_recv_pktlen = _DEFAULT_RECV_PKTLEN
 
@@ -2004,6 +2005,19 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         """Remove the channel with the specified channel number"""
 
         del self._channels[recv_chan]
+
+    def reserve_send_chan(self, send_chan: int) -> None:
+        """Reserve a channel number chosen by the peer"""
+
+        if send_chan in self._send_chans:
+            raise ProtocolError('Channel number %d already in use' % send_chan)
+
+        self._send_chans.add(send_chan)
+
+    def release_send_chan(self, send_chan: int) -> None:
+        """Release a channel number chosen by the peer"""
+
+        self._send_chans.discard(send_chan)
 
     def get_gss_context(self) -> GSSBase:
         """Return the GSS context associated with this connection"""
@@ -3435,6 +3449,9 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         if send_pktsize < _MIN_ACCEPTED_MAX_PKTSIZE:
             raise ProtocolError('Invalid maximum packet size')
+
+        if send_chan in self._send_chans:
+            raise ProtocolError('Channel number %d already in use' % send_chan)
 
         try:
             chantype = chantype_bytes.decode('ascii')

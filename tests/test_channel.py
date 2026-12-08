@@ -33,6 +33,7 @@ import asyncssh
 
 from asyncssh.constants import DEFAULT_LANG, MSG_USERAUTH_REQUEST
 from asyncssh.listener import create_unix_forward_listener
+from asyncssh.constants import MSG_CHANNEL_OPEN
 from asyncssh.constants import MSG_CHANNEL_OPEN_CONFIRMATION
 from asyncssh.constants import MSG_CHANNEL_OPEN_FAILURE
 from asyncssh.constants import MSG_CHANNEL_WINDOW_ADJUST
@@ -51,6 +52,29 @@ from .util import asynctest, echo, make_certificate, wait_for_condition
 
 PTY_OP_PARTIAL = 158
 PTY_OP_NO_END = 159
+
+class _DuplicateChanServerConnection(asyncssh.SSHServerConnection):
+    """Test server confirming every channel open with channel number 0"""
+
+    def send_channel_open_confirmation(self, send_chan, recv_chan,
+                                       recv_window, recv_pktsize, *result_args):
+        """Send a channel open confirmation using channel number 0"""
+
+        super().send_channel_open_confirmation(send_chan, 0, recv_window,
+                                               recv_pktsize, *result_args)
+
+
+class _ExcRecordingClient(asyncssh.SSHClient):
+    """Client which records the exception which closed the connection"""
+
+    def __init__(self):
+        self.exc = None
+
+    def connection_lost(self, exc):
+        """Record the exception which closed the connection"""
+
+        self.exc = exc
+
 
 class _ClientChannel(asyncssh.SSHClientChannel):
     """Patched SSH client channel for unit testing"""
@@ -844,6 +868,65 @@ class _TestChannel(ServerTestCase):
         async with self.connect() as conn:
             chan, _ = await _create_session(conn, 'invalid_open_failure')
 
+            await chan.wait_closed()
+
+    @asynctest
+    async def test_duplicate_channel_open(self):
+        """Test channel open reusing a channel number already in use"""
+
+        conn, client = await self.create_connection(_ExcRecordingClient)
+
+        async with conn:
+            chan, _ = await _create_session(conn, 'echo')
+
+            # pylint: disable-next=protected-access
+            recv_chan = chan._recv_chan
+
+            conn.send_packet(MSG_CHANNEL_OPEN, String('session'),
+                             UInt32(recv_chan), UInt32(2048), UInt32(32768))
+
+            await conn.wait_closed()
+
+        self.assertIsInstance(client.exc, asyncssh.ProtocolError)
+        self.assertIn('already in use', client.exc.reason)
+
+    @asynctest
+    async def test_duplicate_channel_open_confirmation(self):
+        """Test open confirmation reusing a channel number already in use"""
+
+        with patch('asyncssh.connection.SSHServerConnection',
+                   _DuplicateChanServerConnection):
+            async with self.connect() as conn:
+                await _create_session(conn, 'echo')
+
+                with self.assertRaises(asyncssh.ChannelOpenError):
+                    await _create_session(conn, 'echo')
+
+                await conn.wait_closed()
+
+    @asynctest
+    async def test_channel_number_reuse(self):
+        """Test reusing a channel number after the channel is closed"""
+
+        async with self.connect() as conn:
+            chan, _ = await _create_session(conn, 'echo')
+
+            # pylint: disable-next=protected-access
+            recv_chan = chan._recv_chan
+
+            chan.close()
+            await chan.wait_closed()
+
+            # pylint: disable-next=protected-access
+            conn._next_recv_chan = recv_chan
+
+            chan, _ = await _create_session(conn, 'echo')
+
+            # pylint: disable-next=protected-access
+            self.assertEqual(chan._recv_chan, recv_chan)
+
+            chan.write('test\n')
+            chan.write_eof()
             await chan.wait_closed()
 
     @asynctest
