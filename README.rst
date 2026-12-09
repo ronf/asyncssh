@@ -132,7 +132,7 @@ Prerequisites
 To use AsyncSSH 2.0 or later, you need the following:
 
 * Python 3.10 or later
-* cryptography (PyCA) 39.0 or later
+* cryptography (PyCA) 48.0.1 or later
 
 Installation
 ------------
