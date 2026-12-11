@@ -25,7 +25,7 @@
 import asyncio
 from contextlib import aclosing
 import errno
-from fnmatch import fnmatch
+from fnmatch import fnmatchcase
 import inspect
 import os
 from os import SEEK_SET, SEEK_CUR, SEEK_END
@@ -2581,7 +2581,7 @@ class SFTPGlob:
             if b'/' in filename or b'\\' in filename:
                 raise SFTPBadMessage('Invalid filename')
 
-            if not pattern or fnmatch(filename, pattern):
+            if not pattern or fnmatchcase(filename, pattern):
                 newpath = posixpath.join(path, filename)
                 attrs = entry.attrs
 

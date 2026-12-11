@@ -599,6 +599,17 @@ class _TestClientConfig(_TestConfig):
 
         self.assertEqual(config.get('HostKeyAlias'), 'alias')
 
+    def test_match_user_case(self):
+        """Test matching user names with regard to case"""
+
+        config = self._parse_config('Match localuser USER\n'
+                                    '  BindAddress addr\n'
+                                    'Match user NEWUSER\n'
+                                    '  Port 2222', user='newuser')
+
+        self.assertIsNone(config.get('BindAddress'))
+        self.assertIsNone(config.get('Port'))
+
     def test_set_and_match_user(self):
         """Test setting and matching user"""
 
@@ -939,6 +950,14 @@ class _TestServerConfig(_TestConfig):
 
         config = self._parse_config('Match user user\nPermitTTY no')
         self.assertEqual(config.get('PermitTTY'), False)
+
+    def test_match_user_case(self):
+        """Test matching on user, without regard to case on Windows"""
+
+        config = self._parse_config('Match user USER\nPermitTTY no')
+
+        expected = False if sys.platform == 'win32' else None
+        self.assertEqual(config.get('PermitTTY'), expected)
 
     def test_match_host_case(self):
         """Test matching on client host without regard to case"""

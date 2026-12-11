@@ -149,6 +149,7 @@ class SSHConfig:
     """Settings from an OpenSSH config file"""
 
     _conditionals = {'match'}
+    _case_insensitive_matches: Set[str] = set()
     _no_split: Set[str] = set()
     _percent_expand = {'AuthorizedKeysFile'}
     _shell_expand: Set[str] = set()
@@ -350,7 +351,7 @@ class SSHConfig:
                                 break
                         else:
                             result = False
-                    elif match in ('host', 'originalhost'):
+                    elif match in self._case_insensitive_matches:
                         wild_pat = WildcardPatternList(arg.lower())
                         result = wild_pat.matches(cast(str, match_val).lower())
                     else:
@@ -696,6 +697,7 @@ class SSHClientConfig(SSHConfig):
     """Settings from an OpenSSH client config file"""
 
     _conditionals = {'host', 'match'}
+    _case_insensitive_matches = {'host', 'originalhost'}
     _no_split = {'proxycommand', 'remotecommand'}
     _percent_expand = {'CertificateFile', 'ForwardAgent', 'IdentityAgent',
                        'IdentityFile', 'ProxyCommand', 'RemoteCommand'}
@@ -904,6 +906,10 @@ class SSHClientConfig(SSHConfig):
 class SSHServerConfig(SSHConfig):
     """Settings from an OpenSSH server config file"""
 
+    # Like OpenSSH on Windows, match user names there without regard
+    # to case, since Windows user names are case-insensitive
+    _case_insensitive_matches = {'host', 'user'} if sys.platform == 'win32' \
+        else {'host'}
     _match_overrides = True
 
     if sys.platform == 'win32': # pragma: cover only win32

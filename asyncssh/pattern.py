@@ -20,7 +20,7 @@
 
 """Pattern matching for principal and host names"""
 
-from fnmatch import fnmatch
+from fnmatch import fnmatchcase
 from typing import Union
 
 from .misc import IPAddress, ip_network
@@ -41,9 +41,15 @@ class _BaseWildcardPattern:
                                 ch for ch in pattern)
 
     def _matches(self, value: str) -> bool:
-        """Return whether a wild card pattern matches a value"""
+        """Return whether a wild card pattern matches a value
 
-        return fnmatch(value, self._pattern)
+           Matching is case-sensitive on all platforms. Callers which
+           want case-insensitive matching should lowercase both the
+           pattern and the value.
+
+        """
+
+        return fnmatchcase(value, self._pattern)
 
 
 class WildcardPattern(_BaseWildcardPattern):

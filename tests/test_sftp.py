@@ -1620,6 +1620,9 @@ class _TestSFTP(_CheckSFTP):
 
             self.assertEqual((await sftp.glob([b'fil*1', 'fil*dir'])),
                              [b'file1', 'filedir'])
+
+            with self.assertRaises(SFTPNoSuchFile):
+                await sftp.glob('FILE*')
         finally:
             remove('file1 filedir')
 

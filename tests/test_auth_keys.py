@@ -132,6 +132,9 @@ class _TestAuthorizedKeys(TempDirTestCase):
             (('principals="cert*,!cert1"',),
              (('Match principal', 0, '1.2.3.4', '1.2.3.4',
                ['cert0'], True),)),
+            (('principals="Cert*"',),
+             (('Principal case', 0, '1.2.3.4', '1.2.3.4',
+               ['cert0'], False),)),
             (('cert-authority,principals="cert*,!cert1"',),
              (('Exclude principal', 1, '1.2.3.4', '1.2.3.4',
                ['cert1'], False),))
