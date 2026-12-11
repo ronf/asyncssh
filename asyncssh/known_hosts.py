@@ -109,9 +109,15 @@ class _HashedHost:
         return hosthash == self._hosthash
 
     def matches(self, host: str, addr: str, _ip: Optional[IPAddress]) -> bool:
-        """Return whether a host or address matches this host hash"""
+        """Return whether a host or address matches this host hash
 
-        return self._match(host) or self._match(addr)
+           The host is checked both as given and in lowercase, since
+           OpenSSH lowercases host names before hashing them.
+
+        """
+
+        return self._match(host) or self._match(host.lower()) or \
+            self._match(addr)
 
 
 class SSHKnownHosts:
@@ -179,7 +185,7 @@ class SSHKnownHosts:
     def _add_exact(self, pattern: str, entry: _HostEntry) -> None:
         """Add an exact match entry"""
 
-        for host_pat in pattern.split(','):
+        for host_pat in pattern.lower().split(','):
             if host_pat not in self._exact_entries:
                 self._exact_entries[host_pat] = []
 
@@ -212,8 +218,8 @@ class SSHKnownHosts:
             addr = f'[{addr}]:{port}' if addr else ''
 
         matches = []
-        matches += self._exact_entries.get(host, [])
-        matches += self._exact_entries.get(addr, [])
+        matches += self._exact_entries.get(host.lower() if host else host, [])
+        matches += self._exact_entries.get(addr.lower() if addr else addr, [])
         matches += (match for (entry, match) in self._pattern_entries
                     if entry.matches(host, addr, ip))
 

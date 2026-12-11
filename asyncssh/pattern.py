@@ -56,13 +56,20 @@ class WildcardPattern(_BaseWildcardPattern):
 
 
 class WildcardHostPattern(_BaseWildcardPattern):
-    """Match a host name or address against a wildcard pattern"""
+    """Match a host name or address against a wildcard pattern
+
+       Host names and addresses are matched without regard to case.
+
+    """
+
+    def __init__(self, pattern: str):
+        super().__init__(pattern.lower())
 
     def matches(self, host: str, addr: str, _ip: IPAddress) -> bool:
         """Return whether a host or address matches a wild card host pattern"""
 
-        return (bool(host) and super()._matches(host)) or \
-               (bool(addr) and super()._matches(addr))
+        return (bool(host) and super()._matches(host.lower())) or \
+               (bool(addr) and super()._matches(addr.lower()))
 
 
 class CIDRHostPattern:

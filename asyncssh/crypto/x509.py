@@ -307,7 +307,8 @@ class X509Certificate:
         if user_principal and user_principal not in self.user_principals:
             raise ValueError('Certificate user principal mismatch')
 
-        if host_principal and host_principal not in self.host_principals:
+        if host_principal and host_principal.lower() not in \
+                (principal.lower() for principal in self.host_principals):
             raise ValueError('Certificate host principal mismatch')
 
         x509_store = crypto.X509Store()

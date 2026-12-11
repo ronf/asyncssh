@@ -2057,6 +2057,17 @@ class _TestPublicKey(TempDirTestCase):
                 cert = asyncssh.import_certificate(cert)
                 self.validate_openssh(cert, cert_type, 'name2')
 
+        with self.subTest('Certificate principal case'):
+            cert = self.make_certificate(cert_type, self.pubkey,
+                                         self.privca, ('Name',))
+            cert = asyncssh.import_certificate(cert)
+
+            if cert_type == CERT_TYPE_HOST:
+                self.validate_openssh(cert, cert_type, 'nAME')
+            else:
+                with self.assertRaises(ValueError):
+                    self.validate_openssh(cert, cert_type, 'name')
+
         for name in ('name', None):
             with self.subTest('Certificate with no principals', name=name):
                 with self.assertRaises(ValueError):

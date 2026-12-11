@@ -562,6 +562,21 @@ class _TestClientConfig(_TestConfig):
         self.assertEqual(config.get('BindAddress'), 'addr')
         self.assertEqual(config.get('Port'), 2222)
 
+    def test_match_hostname_case(self):
+        """Test matching hostname without regard to case"""
+
+        config = self._parse_config('Host HOST\n'
+                                    '  Hostname New%h\n'
+                                    'Match originalhost H*,!HOST\n'
+                                    '  BindAddress addr1\n'
+                                    'Match originalhost HOST\n'
+                                    '  BindAddress addr2\n'
+                                    'Match host NEWHOST\n'
+                                    '  Port 2222', host='Host')
+
+        self.assertEqual(config.get('BindAddress'), 'addr2')
+        self.assertEqual(config.get('Port'), 2222)
+
     def test_match_local_network(self):
         """Test matching against a local network"""
 
@@ -923,6 +938,17 @@ class _TestServerConfig(_TestConfig):
         """Test matching on user"""
 
         config = self._parse_config('Match user user\nPermitTTY no')
+        self.assertEqual(config.get('PermitTTY'), False)
+
+    def test_match_host_case(self):
+        """Test matching on client host without regard to case"""
+
+        config = self._parse_config('Match host *.EXAMPLE.com,!BAD.example.com\n'
+                                    'PermitTTY no', host='bad.example.com')
+        self.assertIsNone(config.get('PermitTTY'))
+
+        config = self._parse_config('Match host *.EXAMPLE.com\nPermitTTY no',
+                                    host='good.example.com')
         self.assertEqual(config.get('PermitTTY'), False)
 
     def test_match_address(self):

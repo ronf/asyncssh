@@ -111,6 +111,7 @@ def patch_getaddrinfo(cls):
 
     hosts = {'testhost.test': '',
              'testcname.test': 'cname.test',
+             'testcasecname.test': 'CName.test',
              'cname.test': ''}
 
     def getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):

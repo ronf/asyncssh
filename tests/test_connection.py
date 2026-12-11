@@ -3989,6 +3989,23 @@ class _TestHostKeyAlias(ServerTestCase):
         async with self.connect('server-with-cert-config'):
             pass
 
+    @asynctest
+    async def test_host_key_alias_case(self):
+        """Test host key and cert match with mixed-case HostKeyAlias"""
+
+        async with self.connect(host_key_alias='FakeHost'):
+            pass
+
+        async with self.connect(host_key_alias='CertifiedFakeHost'):
+            pass
+
+    @asynctest
+    async def test_host_case_config(self):
+        """Test mixed-case host matching Host in config file"""
+
+        async with self.connect('Server-With-Key-Config'):
+            pass
+
 
 class _TestServerInternalError(ServerTestCase):
     """Unit test for server internal error during auth"""
@@ -4702,6 +4719,40 @@ class _TestCanonicalizeHost(ServerTestCase):
                                 canonicalize_permitted_cnames= \
                                     ['*.xxx:*.test']) as conn:
             self.assertEqual(conn.get_extra_info('host'), 'testcname.test')
+
+    @asynctest
+    async def test_canonicalize_case(self):
+        """Test hostname canonicalization of a mixed-case host"""
+
+        async with self.connect('TestHost', known_hosts=None,
+                                canonicalize_hostname=True,
+                                canonical_domains=['test']) as conn:
+            self.assertEqual(conn.get_extra_info('host'), 'testhost.test')
+
+    @asynctest
+    async def test_cname_case(self):
+        """Test hostname canonicalization with a mixed-case cname"""
+
+        async with self.connect('TestCaseCName',
+                                known_hosts=(['skey.pub'], [], []),
+                                canonicalize_hostname=True,
+                                canonical_domains=['test'],
+                                canonicalize_permitted_cnames= \
+                                    [('*.Test', '*.test,!cname.test')]) as conn:
+            self.assertEqual(conn.get_extra_info('host'),
+                             'testcasecname.test')
+
+    @asynctest
+    async def test_cname_pattern_case(self):
+        """Test hostname canonicalization with mixed-case cname patterns"""
+
+        async with self.connect('testcasecname',
+                                known_hosts=(['skey.pub'], [], []),
+                                canonicalize_hostname=True,
+                                canonical_domains=['test'],
+                                canonicalize_permitted_cnames= \
+                                    [('*.TEST', 'CName.TEST')]) as conn:
+            self.assertEqual(conn.get_extra_info('host'), 'cname.test')
 
     @asynctest
     async def test_bad_cname_rules(self):

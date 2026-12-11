@@ -1833,7 +1833,8 @@ class SSHOpenSSHCertificate(SSHCertificate):
 
         if principal is not None:
             if cert_type == CERT_TYPE_HOST:
-                match = any(WildcardPattern(pattern).matches(principal)
+                principal = principal.lower()
+                match = any(WildcardPattern(pattern.lower()).matches(principal)
                             for pattern in self.principals)
             else:
                 match = principal in self.principals

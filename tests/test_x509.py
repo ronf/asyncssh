@@ -317,6 +317,13 @@ class _TestX509(unittest.TestCase):
 
         self.assertIsNone(cert.validate([], [cert], [], None, None, 'host'))
 
+    def test_host_principal_case(self):
+        """Test validation of host principal without regard to case"""
+
+        cert = self.generate_certificate(host_principals='Host')
+
+        self.assertIsNone(cert.validate([], [cert], [], None, None, 'hOST'))
+
     def test_host_principal_mismatch(self):
         """Test failed validation due to host principal mismatch"""
 

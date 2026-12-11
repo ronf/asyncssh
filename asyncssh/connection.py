@@ -539,6 +539,17 @@ def _get_max_rekey_bytes(blocksize: int) -> Optional[int]:
         return None
 
 
+def _lowercase_host(host: str) -> str:
+    """Convert a host name to lowercase, leaving IP addresses unchanged"""
+
+    try:
+        ip_address(host)
+    except ValueError:
+        return host.lower()
+    else:
+        return host
+
+
 async def _canonicalize_host(loop: asyncio.AbstractEventLoop,
                              options: 'SSHConnectionOptions') -> Optional[str]:
     """Canonicalize a host name"""
@@ -563,6 +574,8 @@ async def _canonicalize_host(loop: asyncio.AbstractEventLoop,
 
     logger.debug1('Beginning hostname canonicalization')
 
+    host = host.lower()
+
     for domain in options.canonical_domains:
         logger.debug1('  Checking domain %s', domain)
 
@@ -574,14 +587,15 @@ async def _canonicalize_host(loop: asyncio.AbstractEventLoop,
         except socket.gaierror:
             continue
 
-        cname = addrinfo[0][3]
+        cname = addrinfo[0][3].lower()
 
         if cname and cname != canon_host:
             logger.debug1('  Checking CNAME rules for hostname %s '
                           'with CNAME %s', canon_host, cname)
 
             for patterns in options.canonicalize_permitted_cnames:
-                host_pat, cname_pat = map(WildcardPatternList, patterns)
+                host_pat, cname_pat = (WildcardPatternList(pat.lower())
+                                       for pat in patterns)
 
                 if host_pat.matches(canon_host) and cname_pat.matches(cname):
                     logger.info('Hostname canonicalization to CNAME '
@@ -7116,7 +7130,7 @@ class SSHServerConnection(SSHConnection):
             if not resolved_host:
                 resolved_host = self._peer_addr
 
-            if resolved_host != client_host:
+            if resolved_host != client_host.lower():
                 self.logger.info('Client host mismatch: received %s, '
                                  'resolved %s', client_host, resolved_host)
 
@@ -8656,7 +8670,7 @@ class SSHConnectionOptions(Options, Generic[_Options]):
         self.version = _validate_version(version)
 
         self.orig_host = host
-        self.host = cast(str, config.get('Hostname', host))
+        self.host = _lowercase_host(cast(str, config.get('Hostname', host)))
         self.port = cast(int, port if port != () else
             config.get('Port', DEFAULT_PORT))
 
@@ -9573,9 +9587,10 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
                 self.known_hosts = list(user_known_hosts) + \
                     cast(List[str], config.get('GlobalKnownHostsFile', []))
 
-        self.host_key_alias = \
-            cast(Optional[str], host_key_alias if host_key_alias != () else
-                config.get('HostKeyAlias'))
+        alias = cast(Optional[str], host_key_alias
+            if host_key_alias != () else config.get('HostKeyAlias'))
+
+        self.host_key_alias = alias.lower() if alias else alias
 
         self.server_host_key_algs = server_host_key_algs
 

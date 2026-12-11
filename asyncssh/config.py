@@ -350,6 +350,9 @@ class SSHConfig:
                                 break
                         else:
                             result = False
+                    elif match in ('host', 'originalhost'):
+                        wild_pat = WildcardPatternList(arg.lower())
+                        result = wild_pat.matches(cast(str, match_val).lower())
                     else:
                         wild_pat = WildcardPatternList(arg)
                         result = wild_pat.matches(match_val)
@@ -739,7 +742,8 @@ class SSHClientConfig(SSHConfig):
         # pylint: disable=unused-argument
 
         pattern = ','.join(args)
-        self._matching = WildcardPatternList(pattern).matches(self._orig_host)
+        self._matching = WildcardPatternList(pattern.lower()).matches(
+            self._orig_host.lower())
         args.clear()
 
     def _set_hostname(self, option: str, args: List[str]) -> None:

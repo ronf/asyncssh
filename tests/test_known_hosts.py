@@ -246,6 +246,35 @@ class _TestKnownHosts(TempDirTestCase):
         for patlists in no_match:
             self.check_hosts(patlists, ([], [], [], [], [], [], []))
 
+    def test_host_case(self):
+        """Test host names are matched without regard to case"""
+
+        matches = (
+            ('Exact host', (['HOST'], [], [], [], [], [], []),
+             ([0], [], [], [], [], [], [])),
+            ('Exact host and port', (['[HOST]:2222'], [], [], [], [], [], []),
+             ([0], [], [], [], [], [], [])),
+            ('Wildcard host', (['HOS*'], [], [], [], [], [], []),
+             ([0], [], [], [], [], [], [])),
+            ('Negated host', (['hos*,!HOST'], [], [], [], [], [], []),
+             ([], [], [], [], [], [], [])),
+            ('Hashed host', ([_hash('host')], [], [], [], [], [], []),
+             ([0], [], [], [], [], [], [])),
+            ('Revoked host', (['host'], [], ['HOST'], [], [], [], []),
+             ([0], [], [0], [], [], [], []))
+        )
+
+        self.check_hosts(([_hash('Host')], [], [], [], [], [], []),
+                         ([0], [], [], [], [], [], []), host='Host')
+        self.check_hosts(([_hash('Host')], [], [], [], [], [], []),
+                         ([], [], [], [], [], [], []), host='host')
+
+        for testname, patlists, result in matches:
+            for host in ('host', 'Host'):
+                with self.subTest(testname, host=host):
+                    port = 2222 if 'port' in testname else 22
+                    self.check_hosts(patlists, result, host=host, port=port)
+
     def test_scoped_addr(self):
         """Test match on scoped addresses"""
 
@@ -257,6 +286,8 @@ class _TestKnownHosts(TempDirTestCase):
                          ([], [], [], [], [], [], []), addr='fe80::1%1')
         self.check_hosts((['2001:2::%3/64'], [], [], [], [], [], []),
                          ([0], [], [], [], [], [], []), addr='2001:2::1')
+        self.check_hosts(([_hash('fe80::1%Eth0')], [], [], [], [], [], []),
+                         ([0], [], [], [], [], [], []), addr='fe80::1%Eth0')
 
     def test_missing_key(self):
         """Test for line with missing key data"""
