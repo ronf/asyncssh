@@ -585,7 +585,8 @@ async def _canonicalize_host(loop: asyncio.AbstractEventLoop,
         except socket.gaierror:
             continue
 
-        cname = addrinfo[0][3].lower()
+        canon_host = canon_host.removesuffix('.')
+        cname = addrinfo[0][3].lower().removesuffix('.')
 
         if cname and cname != canon_host:
             logger.debug1('  Checking CNAME rules for hostname %s '
@@ -9835,6 +9836,10 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
            ``rdns_lookup`` is enabled, the hostname is determined by doing
            a verified reverse lookup of the IP address the client
            connected from. Otherwise, the client's IP address is used.
+           When this is set, a client can claim to be any host its key is
+           trusted for. So, if a key is trusted for a wildcard pattern in
+           ``known_client_hosts``, negating or revoking it for individual
+           hosts doesn't prevent it from being used.
        :param authorized_client_keys: (optional)
            A list of authorized user and CA public keys which should be
            trusted for certificate-based client public key authentication.

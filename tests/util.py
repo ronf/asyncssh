@@ -174,6 +174,7 @@ def patch_getaddrinfo(cls):
     hosts = {'testhost.test': '',
              'testcname.test': 'cname.test',
              'testcasecname.test': 'CName.test',
+             'testdotcname.test': 'cname.test.',
              'cname.test': ''}
 
     def getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
@@ -181,7 +182,7 @@ def patch_getaddrinfo(cls):
 
         try:
             return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP,
-                     hosts[host], ('127.0.0.1', port))]
+                     hosts[host.removesuffix('.')], ('127.0.0.1', port))]
         except KeyError:
             return cls.orig_getaddrinfo(host, port, family, type, proto, flags)
 

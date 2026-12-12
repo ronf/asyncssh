@@ -4852,6 +4852,28 @@ class _TestCanonicalizeHost(ServerTestCase):
                     self.assertEqual(conn.get_extra_info('host'), result)
 
     @asynctest
+    async def test_canonicalize_trailing_dot(self):
+        """Test hostname canonicalization with trailing dots"""
+
+        for host, domain, host_pat, cname_pat, result in (
+                ('testhost', 'test.', '*', '*', 'testhost.test'),
+                ('testcname', 'test.', '*.test', '*.test', 'cname.test'),
+                ('testcname', 'test.', '*,!testcname.test', '*',
+                 'testcname.test'),
+                ('testdotcname', 'test', '*', '*.test', 'cname.test'),
+                ('testdotcname', 'test', '*', '*,!cname.test',
+                 'testdotcname.test')):
+            with self.subTest(host=host, domain=domain,
+                              host_pat=host_pat, cname_pat=cname_pat):
+                async with self.connect(host,
+                                        known_hosts=(['skey.pub'], [], []),
+                                        canonicalize_hostname=True,
+                                        canonical_domains=[domain],
+                                        canonicalize_permitted_cnames= \
+                                            [(host_pat, cname_pat)]) as conn:
+                    self.assertEqual(conn.get_extra_info('host'), result)
+
+    @asynctest
     async def test_bad_cname_rules(self):
         """Test hostname canonicalization with bad cname rules"""
 
