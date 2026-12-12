@@ -20,13 +20,12 @@
 
 """Unit tests for AsyncSSH subprocess API"""
 
-import asyncio
 from signal import SIGINT
 
 import asyncssh
 
 from .server import Server, ServerTestCase
-from .util import asynctest, echo
+from .util import asynctest, echo, track_calls, wait_for_condition
 
 class _SubprocessProtocol(asyncssh.SSHSubprocessProtocol):
     """Unit test SSH subprocess protocol"""
@@ -248,8 +247,12 @@ class _TestSubprocess(ServerTestCase):
             stdout = transport.get_pipe_transport(1)
 
             stdout.pause_reading()
-            stdin.write(b'\n')
-            await asyncio.sleep(0.1)
+
+            # Wait for data to arrive on both stdout and stderr
+            with track_calls('asyncssh.channel.SSHClientChannel.'
+                             '_accept_data') as received:
+                stdin.write(b'\n')
+                await wait_for_condition(lambda: len(received) == 2)
 
             for buf in protocol.recv_buf.values():
                 self.assertEqual(b''.join(buf), b'')

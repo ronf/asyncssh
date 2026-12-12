@@ -65,7 +65,7 @@ from .server import Server, ServerTestCase
 from .util import AsyncTestCase, asynctest, patch_extra_kex, patch_getaddrinfo
 from .util import patch_getnameinfo, patch_gss, patch_rdns
 from .util import get_test_key, gss_available, nc_available, retry_connect
-from .util import wait_for_condition
+from .util import sync_with_server, wait_for_condition
 from .util import x509_available
 
 
@@ -2025,7 +2025,7 @@ class _TestConnection(ServerTestCase):
 
         async with self.connect() as conn:
             conn.send_packet(0xff)
-            await asyncio.sleep(0.1)
+            await sync_with_server(conn)
 
     @asynctest
     async def test_client_keepalive(self):
@@ -2104,23 +2104,34 @@ class _TestConnection(ServerTestCase):
             conn = await self.connect(keepalive_interval=0.1)
             await conn.wait_closed()
 
+    async def _check_rekey(self, **kwargs):
+        """Check that sending data triggers re-keying"""
+
+        def _rekeyed():
+            """Send data and return whether new keys are in use"""
+
+            conn.send_debug('test')
+
+            # pylint: disable=protected-access
+            return conn._recv_encryption is not recv_encryption
+
+        async with self.connect(**kwargs) as conn:
+            # pylint: disable=protected-access
+            recv_encryption = conn._recv_encryption
+
+            await wait_for_condition(_rekeyed)
+
     @asynctest
     async def test_rekey_bytes(self):
         """Test SSH re-keying with byte limit"""
 
-        async with self.connect(rekey_bytes=1) as conn:
-            await asyncio.sleep(0.1)
-            conn.send_debug('test')
-            await asyncio.sleep(0.1)
+        await self._check_rekey(rekey_bytes=1)
 
     @asynctest
     async def test_rekey_bytes_string(self):
         """Test SSH re-keying with string byte limit"""
 
-        async with self.connect(rekey_bytes='1') as conn:
-            await asyncio.sleep(0.1)
-            conn.send_debug('test')
-            await asyncio.sleep(0.1)
+        await self._check_rekey(rekey_bytes='1')
 
     @asynctest
     async def test_rekey_bytes_received(self):
@@ -2583,19 +2594,13 @@ class _TestConnection(ServerTestCase):
     async def test_rekey_seconds(self):
         """Test SSH re-keying with time limit"""
 
-        async with self.connect(rekey_seconds=0.1) as conn:
-            await asyncio.sleep(0.1)
-            conn.send_debug('test')
-            await asyncio.sleep(0.1)
+        await self._check_rekey(rekey_seconds=0.1)
 
     @asynctest
     async def test_rekey_seconds_string(self):
         """Test SSH re-keying with string time limit"""
 
-        async with self.connect(rekey_seconds='0m0.1s') as conn:
-            await asyncio.sleep(0.1)
-            conn.send_debug('test')
-            await asyncio.sleep(0.1)
+        await self._check_rekey(rekey_seconds='0m0.1s')
 
     @asynctest
     async def test_rekey_time_disabled(self):
@@ -2801,7 +2806,7 @@ class _TestConnection(ServerTestCase):
         async with self.connect() as conn:
             conn.send_packet(MSG_USERAUTH_REQUEST, String('guest'),
                              String('ssh-connection'), String('none'))
-            await asyncio.sleep(0.1)
+            await sync_with_server(conn)
 
     @asynctest
     async def test_late_userauth_request(self):
@@ -3075,7 +3080,7 @@ class _TestConnectionHostKeysHandler(ServerTestCase):
                                   known_hosts=known_hosts)
 
         if expected is None:
-            await asyncio.sleep(0.1)
+            await sync_with_server(conn)
             conn.close()
 
         await conn.wait_closed()
@@ -3093,8 +3098,8 @@ class _TestConnectionHostKeysHandler(ServerTestCase):
         """Test server host keys handler being disabled"""
 
         async with self.connect(known_hosts=(['skey.pub', 'skey_ecdsa.pub'],
-                                             [], [])):
-            await asyncio.sleep(0.1)
+                                             [], [])) as conn:
+            await sync_with_server(conn)
 
     @asynctest
     async def test_host_key_added(self):
@@ -3255,7 +3260,10 @@ class _TestConnectionHostKeysHandler(ServerTestCase):
                 patch.object(server_conn, 'mode', mode, create=True):
             async with self.connect(server_host_keys_handler=host_keys_handler,
                                     known_hosts=([['skey'], [], []])) as conn:
-                await asyncio.sleep(0.1)
+                # Sync once for the message listing the host keys and again
+                # for the response to any request to prove ownership of them
+                await sync_with_server(conn)
+                await sync_with_server(conn)
 
                 self.assertFalse(called)
                 self.assertFalse(conn.is_closed())

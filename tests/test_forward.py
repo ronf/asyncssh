@@ -23,6 +23,7 @@
 
 import asyncio
 import codecs
+import contextlib
 import errno
 import os
 import socket
@@ -42,7 +43,8 @@ from asyncssh.socks import SOCKS4_OK_RESPONSE, SOCKS5_OK_RESPONSE_HDR
 
 from .server import Server, ServerTestCase
 from .util import add_async_tests, also_async, asynctest, echo
-from .util import make_certificate, try_remove, wait_for_condition
+from .util import make_certificate, track_calls, try_remove
+from .util import wait_for_condition
 
 
 def _echo_non_async(stdin, stdout, stderr=None):
@@ -77,9 +79,11 @@ def _unix_listener_non_async():
 
 
 async def _pause(reader, writer):
-    """Sleep to allow buffered data to build up and trigger a pause"""
+    """Allow buffered data to build up and trigger a pause"""
 
-    await asyncio.sleep(0.1)
+    with track_calls('asyncssh.forward.SSHForwarder.pause_writing') as paused:
+        await wait_for_condition(lambda: paused)
+
     await reader.read()
     writer.close()
     await maybe_wait_closed(writer)
@@ -99,6 +103,19 @@ class _ClientConn(asyncssh.SSHClientConnection):
         return await self._make_global_request(request, *args)
 
 
+async def _sync_with_client(conn):
+    """Wait for a client to process everything a server has sent so far
+
+       This opens a connection which the client will reject. Everything
+       the client sent prior to receiving this request will have also been
+       received by the time this returns.
+
+    """
+
+    with contextlib.suppress(asyncssh.ChannelOpenError):
+        await conn.open_connection('unknown', 65535)
+
+
 class _EchoPortListener(asyncssh.SSHListener):
     """A TCP listener which opens a connection that echoes data"""
 
@@ -112,7 +129,8 @@ class _EchoPortListener(asyncssh.SSHListener):
     async def _open_connection(self):
         """Open a forwarded connection that echoes data"""
 
-        await asyncio.sleep(0.1)
+        # Make sure the client has set up the listener
+        await _sync_with_client(self._conn)
         reader, writer = await self._conn.open_connection('open', 65535)
         await echo(reader, writer)
 
@@ -136,7 +154,8 @@ class _EchoPathListener(asyncssh.SSHListener):
     async def _open_connection(self):
         """Open a forwarded connection that echoes data"""
 
-        await asyncio.sleep(0.1)
+        # Make sure the client has set up the listener
+        await _sync_with_client(self._conn)
         reader, writer = await self._conn.open_unix_connection('open')
         await echo(reader, writer)
 
@@ -183,7 +202,8 @@ class _TCPAsyncConnectionServer(_TCPConnectionServer):
         """Handle a request to create a new socket listener"""
 
         if listen_host == 'delay':
-            await asyncio.sleep(0.1)
+            # Wait for the client to queue more requests behind this one
+            await _sync_with_client(self._conn)
             return False
         elif listen_host == 'open':
             return _EchoPortListener(self._conn)
@@ -259,27 +279,24 @@ class _UpstreamForwardingServer(Server):
 class _CheckForwarding(ServerTestCase):
     """Utility functions for AsyncSSH forwarding unit tests"""
 
-    async def _check_echo_line(self, reader, writer,
-                               delay=False, encoded=False):
-        """Check if an input line is properly echoed back"""
-
-        if delay:
-            await asyncio.sleep(delay)
+    async def _check_echo_line(self, reader, writer, encoded=False):
+        """Check if input lines are properly echoed back"""
 
         line = str(id(self)) + '\n'
 
         if not encoded:
             line = line.encode('utf-8')
 
-        writer.write(line)
-        await writer.drain()
+        # The first line may be sent before a forwarded connection is fully
+        # open, but the second is always sent after that
+        for _ in range(2):
+            writer.write(line)
+            await writer.drain()
 
-        result = await reader.readline()
+            self.assertEqual((await reader.readline()), line)
 
         writer.close()
         await maybe_wait_closed(writer)
-
-        self.assertEqual(line, result)
 
     async def _check_echo_block(self, reader, writer):
         """Check if a block of data is properly echoed back"""
@@ -297,13 +314,13 @@ class _CheckForwarding(ServerTestCase):
 
         self.assertEqual(b''.join(data), result)
 
-    async def _check_local_connection(self, listen_port, delay=None):
+    async def _check_local_connection(self, listen_port):
         """Open a local connection and test if an input line is echoed back"""
 
         reader, writer = await asyncio.open_connection('127.0.0.1',
                                                        listen_port)
 
-        await self._check_echo_line(reader, writer, delay=delay)
+        await self._check_echo_line(reader, writer)
 
     async def _check_local_unix_connection(self, listen_path):
         """Open a local connection and test if an input line is echoed back"""
@@ -754,8 +771,7 @@ class _TestTCPForwarding(_CheckForwarding):
 
         async with self.connect() as conn:
             async with conn.forward_local_port('', 0, '', 7) as listener:
-                await self._check_local_connection(listener.get_port(),
-                                                   delay=0.1)
+                await self._check_local_connection(listener.get_port())
 
     @asynctest
     async def test_forward_local_port_dynamic_retry(self):
@@ -843,8 +859,7 @@ class _TestTCPForwarding(_CheckForwarding):
         async with self.connect() as conn:
             async with conn.forward_local_port('', 0, '', 7,
                                                accept_handler) as listener:
-                await self._check_local_connection(listener.get_port(),
-                                                   delay=0.1)
+                await self._check_local_connection(listener.get_port())
 
     @asynctest
     async def test_forward_local_port_accept_handler_denial(self):
@@ -1002,12 +1017,14 @@ class _TestTCPForwarding(_CheckForwarding):
             async with conn.forward_local_port('', 0, '', 7) as listener:
                 listen_port = listener.get_port()
 
-                _, writer = await asyncio.open_connection('127.0.0.1',
-                                                          listen_port)
+                with track_calls('asyncssh.forward.SSHForwarder.'
+                                 'connection_lost') as closed:
+                    _, writer = await asyncio.open_connection('127.0.0.1',
+                                                              listen_port)
 
-                writer.close()
-                await maybe_wait_closed(writer)
-                await asyncio.sleep(0.1)
+                    writer.close()
+                    await maybe_wait_closed(writer)
+                    await wait_for_condition(lambda: closed)
 
     @also_async
     @asynctest
@@ -1510,8 +1527,7 @@ class _TestUNIXForwarding(_CheckForwarding):
         async with self.connect() as conn:
             async with conn.forward_local_port_to_path(
                     '', 0, '/echo', accept_handler) as listener:
-                await self._check_local_connection(listener.get_port(),
-                                                   delay=0.1)
+                await self._check_local_connection(listener.get_port())
 
     @asynctest
     async def test_forward_local_port_to_path_accept_handler_denial(self):
@@ -1540,8 +1556,7 @@ class _TestUNIXForwarding(_CheckForwarding):
         async with self.connect() as conn:
             async with conn.forward_local_port_to_path('', 0,
                                                        '/echo') as listener:
-                await self._check_local_connection(listener.get_port(),
-                                                   delay=0.1)
+                await self._check_local_connection(listener.get_port())
 
     @asynctest
     async def test_forward_specific_local_port_to_path(self):
@@ -1555,8 +1570,7 @@ class _TestUNIXForwarding(_CheckForwarding):
         async with self.connect() as conn:
             async with conn.forward_local_port_to_path(
                     '', listen_port, '/echo') as listener:
-                await self._check_local_connection(listener.get_port(),
-                                                   delay=0.1)
+                await self._check_local_connection(listener.get_port())
 
     @also_async
     @asynctest
@@ -1704,8 +1718,39 @@ class _TestAsyncUNIXForwarding(_CheckForwarding):
             authorized_client_keys='authorized_keys')
 
 
-class _TestSOCKSParseErrors(unittest.TestCase):
-    """Unit tests for SOCKS parsing stopping after an error"""
+class _TestSOCKSParsing(unittest.TestCase):
+    """Unit tests for parsing of SOCKS requests"""
+
+    def test_partial_messages(self):
+        """Test parsing requests which arrive one byte at a time"""
+
+        for msg, data, host, port in (
+                ('SOCKSv4 IPv4', '040100077f00000100', '127.0.0.1', 7),
+                ('SOCKSv4 hostname', '0401000700000001006c6f63616c686f737400',
+                 'localhost', 7),
+                ('SOCKSv5 IPv4', '050100050100017f0000010007',
+                 '127.0.0.1', 7),
+                ('SOCKSv5 hostname',
+                 '05010005010003096c6f63616c686f73740007', 'localhost', 7),
+                ('SOCKSv5 IPv6', '05010005010004' + 15*'00' + '010007',
+                 '::1', 7)):
+            with self.subTest(msg=msg):
+                transport = Mock()
+                transport.get_extra_info.side_effect = \
+                    {'peername': ('127.0.0.1', 1234)}.get
+
+                forwarder = SSHSOCKSForwarder(Mock(), Mock())
+                forwarder.connection_made(transport)
+
+                with patch.object(forwarder, 'forward') as forward:
+                    data = codecs.decode(data, 'hex')
+
+                    for i in range(len(data)):
+                        forward.assert_not_called()
+                        forwarder.data_received(data[i:i+1])
+
+                    forward.assert_called_once_with(host, port,
+                                                    '127.0.0.1', 1234)
 
     def test_parse_errors(self):
         """Test that no more data is parsed after a SOCKS error"""
@@ -1792,9 +1837,7 @@ class _TestSOCKSForwarding(_CheckForwarding):
         self.assertEqual((await reader.readexactly(2)),
                          bytes((SOCKS5, SOCKS5_AUTH_NONE)))
 
-        writer.write(data[:20])
-        await asyncio.sleep(0.1)
-        writer.write(data[20:])
+        writer.write(data)
 
         expected = SOCKS5_OK_RESPONSE_HDR + bytes((addrtype,)) + \
                    (addrlen + 2) * b'\0'

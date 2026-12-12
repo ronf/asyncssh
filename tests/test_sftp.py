@@ -85,6 +85,7 @@ from asyncssh.sftp import LocalFile, SFTPHandler, SFTPLimits, SFTPServerHandler
 
 from .server import ServerTestCase
 from .util import add_async_tests, also_async, asynctest
+from .util import sync_with_server, track_calls, wait_for_condition
 
 
 def _getpwuid_error(uid):
@@ -6242,20 +6243,20 @@ class _TestSFTPEndlessCopy(_CheckSFTP):
             self._create_file('src')
             _EndlessSFTPServer.reads = 0
 
-            async with self.connect() as conn:
-                sftp = await conn.start_sftp_client()
-                task = asyncio.ensure_future(sftp.remote_copy('src', 'dst'))
+            with track_calls('asyncssh.sftp.SFTPServerHandler.'
+                             '_cleanup') as cleanups:
+                async with self.connect() as conn:
+                    sftp = await conn.start_sftp_client()
+                    task = asyncio.ensure_future(
+                        sftp.remote_copy('src', 'dst'))
 
-                while _EndlessSFTPServer.reads < 10:
-                    await asyncio.sleep(0.01)
+                    await wait_for_condition(
+                        lambda: _EndlessSFTPServer.reads >= 10)
 
-            await asyncio.gather(task, return_exceptions=True)
-            await asyncio.sleep(0.1)
+                await asyncio.gather(task, return_exceptions=True)
 
-            reads = _EndlessSFTPServer.reads
-            await asyncio.sleep(0.1)
-
-            self.assertEqual(_EndlessSFTPServer.reads, reads)
+                # The server can only clean up after the copy has stopped
+                await wait_for_condition(lambda: cleanups)
         finally:
             remove('src dst')
 
@@ -6305,11 +6306,19 @@ class _TestSFTPReadBackpressure(_CheckSFTP):
 
                 reader.channel.pause_reading()
 
-                for i in range(32):
-                    send(FXP_READ, UInt32(i + 1), String(handle),
-                         UInt64(0), UInt32(1024*1024))
+                with track_calls('asyncssh.stream.SSHStreamSession.'
+                                 'pause_writing') as paused:
+                    for i in range(32):
+                        send(FXP_READ, UInt32(i + 1), String(handle),
+                             UInt64(0), UInt32(1024*1024))
 
-                await asyncio.sleep(0.5)
+                    await sync_with_server(conn)
+                    await wait_for_condition(lambda: paused)
+
+                # Give the server a chance to do more reads than it should
+                for _ in range(100):
+                    await asyncio.sleep(0)
+
                 self.assertLess(_CountReadSFTPServer.reads, 32)
 
                 reader.channel.resume_reading()

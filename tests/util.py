@@ -22,9 +22,11 @@
 
 import asyncio
 import binascii
+import contextlib
 import errno
 import functools
 import os
+import pkgutil
 import shutil
 import signal
 import socket
@@ -38,7 +40,7 @@ from unittest.mock import patch
 from asyncssh import set_default_skip_rsa_key_validation
 from asyncssh.gss import gss_available
 from asyncssh.logging import logger
-from asyncssh.misc import ConnectionLost, SignalReceived
+from asyncssh.misc import ChannelListenError, ConnectionLost, SignalReceived
 from asyncssh.packet import Byte, String, UInt32, UInt64
 from asyncssh.public_key import generate_private_key
 
@@ -295,6 +297,42 @@ async def wait_for_condition(condition, timeout=5):
             await asyncio.sleep(0.01)
 
     await asyncio.wait_for(_poll(), timeout)
+
+
+@contextlib.contextmanager
+def track_calls(target):
+    """Return a list of the objects a method has been called on
+
+       This can be used with wait_for_condition to wait for something
+       to happen inside of AsyncSSH, rather than sleeping.
+
+    """
+
+    def _tracked(obj, *args, **kwargs):
+        """Call the original method and record that it was called"""
+
+        result = method(obj, *args, **kwargs)
+        calls.append(obj)
+        return result
+
+    method = pkgutil.resolve_name(target)
+    calls = []
+
+    with patch(target, _tracked):
+        yield calls
+
+
+async def sync_with_server(conn):
+    """Wait for a server to process everything a client has sent so far
+
+       This requests a listener which the server will refuse to open.
+       Everything the server sent prior to receiving this request will
+       have also been received by the time this returns.
+
+    """
+
+    with contextlib.suppress(ChannelListenError):
+        await conn.start_unix_server(lambda: None, 'fail')
 
 
 async def echo(stdin, stdout, stderr=None):

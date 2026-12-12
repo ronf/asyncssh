@@ -20,7 +20,6 @@
 
 """Unit tests for AsyncSSH line editor"""
 
-import asyncio
 import asyncssh
 
 from .server import ServerTestCase
@@ -580,11 +579,12 @@ class _TestEditorLineEcho(_CheckEditor):
             process = await conn.create_process(term_type='ansi')
 
             process.stdin.write('abc\rdef\r')
-            await asyncio.sleep(0.1)
+            output = await process.stdout.readuntil('> def\r\n> ')
             process.stdin.write('ghi\r')
-            await asyncio.sleep(0.1)
+            output += await process.stdout.readuntil('ghi\r\n> ')
             process.stdin.write_eof()
+            output += await process.stdout.read()
 
-            self.assertEqual((await process.stdout.read()),
+            self.assertEqual(output,
                              '> abc\x1b[3D   \x1b[3Ddef\x1b[3D   \x1b[3D'
                              'abc\r\n> def\r\n> ghi\r\n> ')

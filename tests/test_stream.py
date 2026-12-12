@@ -26,7 +26,7 @@ import re
 import asyncssh
 
 from .server import Server, ServerTestCase
-from .util import asynctest, echo
+from .util import asynctest, echo, track_calls, wait_for_condition
 
 
 class _StreamServer(Server):
@@ -43,6 +43,10 @@ class _StreamServer(Server):
             await echo(stdin, stdout)
         elif action == 'echo_stderr':
             await echo(stdin, stdout, stderr)
+        elif action == 'split':
+            # Send each piece of the input in a separate message
+            for piece in (await stdin.read()).split('|'):
+                stdout.write(piece)
         elif action == 'close':
             await stdin.read(1)
             stdout.write('\n')
@@ -369,30 +373,26 @@ class _TestStream(ServerTestCase):
         """Test pause reading"""
 
         async with self.connect() as conn:
-            stdin, stdout, _ = await conn.open_session()
+            with track_calls('asyncssh.channel.SSHClientChannel.'
+                             'pause_reading') as paused:
+                stdin, stdout, _ = await conn.open_session()
 
-            stdin.write(6*1024*1024*'\0')
+                stdin.write(6*1024*1024*'\0')
 
-            await asyncio.sleep(0.01)
-            await stdout.read(1)
-
-            await asyncio.sleep(0.01)
-            await stdout.read(1)
+                # Reading resumes after each read and then pauses again
+                for count in (1, 2):
+                    await wait_for_condition(
+                        lambda count=count: len(paused) >= count)
+                    await stdout.read(1)
 
     @asynctest
     async def test_readuntil(self):
         """Test readuntil with multi-character separator"""
 
         async with self.connect() as conn:
-            stdin, stdout, _ = await conn.open_session()
+            stdin, stdout, _ = await conn.open_session('split')
 
-            stdin.write('abc\r')
-            await asyncio.sleep(0.01)
-            stdin.write('\ndef')
-            await asyncio.sleep(0.01)
-            stdin.write('\r\n')
-            await asyncio.sleep(0.01)
-            stdin.write('ghi')
+            stdin.write('abc\r|\ndef|\r\n|ghi')
             stdin.write_eof()
 
             self.assertEqual((await stdout.readuntil('\r\n')), 'abc\r\n')
@@ -412,17 +412,9 @@ class _TestStream(ServerTestCase):
         seps = ('+', '-', '\r\n')
 
         async with self.connect() as conn:
-            stdin, stdout, _ = await conn.open_session()
+            stdin, stdout, _ = await conn.open_session('split')
 
-            stdin.write('ab')
-            await asyncio.sleep(0.01)
-            stdin.write('c+d')
-            await asyncio.sleep(0.01)
-            stdin.write('ef-gh')
-            await asyncio.sleep(0.01)
-            stdin.write('i\r')
-            await asyncio.sleep(0.01)
-            stdin.write('\n')
+            stdin.write('ab|c+d|ef-gh|i\r|\n')
             stdin.write_eof()
 
             self.assertEqual((await stdout.readuntil(seps)), 'abc+')
