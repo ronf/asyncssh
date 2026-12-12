@@ -22,6 +22,7 @@
 
 import asyncio
 from copy import copy
+import errno
 import os
 from pathlib import Path
 import socket
@@ -63,7 +64,7 @@ from .server import Server, ServerTestCase
 
 from .util import AsyncTestCase, asynctest, patch_extra_kex, patch_getaddrinfo
 from .util import patch_getnameinfo, patch_gss, patch_rdns
-from .util import get_test_key, gss_available, nc_available
+from .util import get_test_key, gss_available, nc_available, retry_connect
 from .util import wait_for_condition
 from .util import x509_available
 
@@ -4610,6 +4611,60 @@ class _TestResolvePeerHost(AsyncTestCase):
 
         conn = _StubServerConnection('')
         self.assertEqual(await conn._resolve_peer_host(), '')
+
+
+class _TestRetryConnect(AsyncTestCase):
+    """Unit tests for retrying test connections which time out"""
+
+    async def _check_retry(self, *results):
+        """Return the result and number of attempts made to connect"""
+
+        with patch('asyncio.open_connection', side_effect=results) as connect:
+            try:
+                result = await retry_connect(connect, 'host', port=22)
+            except OSError as exc:
+                result = exc.errno
+
+        connect.assert_called_with('host', port=22)
+        return result, connect.call_count
+
+    @asynctest
+    async def test_retry(self):
+        """Test a connection which succeeds after timing out"""
+
+        timeout = OSError(errno.ETIMEDOUT, 'Connect call failed')
+
+        self.assertEqual(await self._check_retry(timeout, 'conn'),
+                         ('conn', 2))
+
+    @asynctest
+    async def test_retry_multiple_addresses(self):
+        """Test a timeout when multiple addresses are tried"""
+
+        refused = OSError(errno.ECONNREFUSED, 'Connect call failed')
+        timeout = OSError(errno.ETIMEDOUT, 'Connect call failed')
+        combined = OSError(f'Multiple exceptions: {refused}, {timeout}')
+
+        self.assertEqual(await self._check_retry(combined, 'conn'),
+                         ('conn', 2))
+
+    @asynctest
+    async def test_retries_exhausted(self):
+        """Test a connection which always times out"""
+
+        timeout = OSError(errno.ETIMEDOUT, 'Connect call failed')
+
+        self.assertEqual(await self._check_retry(*(4*[timeout])),
+                         (errno.ETIMEDOUT, 4))
+
+    @asynctest
+    async def test_other_error(self):
+        """Test that other connection errors aren't retried"""
+
+        refused = OSError(errno.ECONNREFUSED, 'Connect call failed')
+
+        self.assertEqual(await self._check_retry(refused),
+                         (errno.ECONNREFUSED, 1))
 
 
 class _TestListenerContextManager(ServerTestCase):

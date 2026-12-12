@@ -22,6 +22,7 @@
 
 import asyncio
 import binascii
+import errno
 import functools
 import os
 import shutil
@@ -85,6 +86,9 @@ else: # pragma: no cover
 # pylint: enable=no-member
 
 
+# Number of times to retry connections which time out on macOS
+_CONNECT_RETRIES = 3
+
 _test_keys = {}
 
 set_default_skip_rsa_key_validation(True)
@@ -100,6 +104,28 @@ def asynctest(coro):
         return self.loop.run_until_complete(coro(self, *args, **kwargs))
 
     return async_wrapper
+
+
+async def retry_connect(connect, *args, **kwargs):
+    """Make a connection, retrying if the attempt to connect times out
+
+       On macOS, the kernel can begin dropping requests to open loopback
+       connections for a few seconds after a large number of them are
+       opened, such as when running tests on multiple versions of
+       Python in parallel.
+
+    """
+
+    for _ in range(_CONNECT_RETRIES):
+        try:
+            return await connect(*args, **kwargs)
+        except OSError as exc:
+            # When multiple addresses are tried, asyncio combines the errors
+            # into a single exception which only reports them in its message
+            if f'[Errno {errno.ETIMEDOUT}]' not in str(exc):
+                raise
+
+    return await connect(*args, **kwargs)
 
 
 def also_async(func):
@@ -576,7 +602,18 @@ class AsyncTestCase(TempDirTestCase):
         if uvloop_available and os.environ.get('USE_UVLOOP'): # pragma: no cover
             cls.loop = uvloop.new_event_loop()
         else:
-            cls.loop = asyncio.new_event_loop()
+            cls.loop = loop = asyncio.new_event_loop()
+
+            if sys.platform == 'darwin':
+                def create_connection(*args, **kwargs):
+                    """Retry connections which time out"""
+
+                    # Look this up on each call so tests can patch it
+                    connect = type(loop).create_connection
+
+                    return retry_connect(connect, loop, *args, **kwargs)
+
+                loop.create_connection = create_connection
 
         try:
             cls.loop.run_until_complete(cls.asyncSetUpClass())
