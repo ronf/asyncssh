@@ -659,7 +659,9 @@ class OptionsParser:
             if escaped:
                 option += ch
                 escaped = False
-            elif ch == '\\':
+            elif ch == '\\' and line.startswith('"', idx + 1):
+                # As in OpenSSH, only a backslash followed by a double
+                # quote is an escape. Any other backslash is literal.
                 escaped = True
             elif ch == '"':
                 if quoted:
@@ -684,8 +686,6 @@ class OptionsParser:
 
         if quoted:
             raise ValueError('Unbalanced quote in options')
-        elif escaped:
-            raise ValueError('Unbalanced backslash in options')
 
         return line[idx:].strip()
 
