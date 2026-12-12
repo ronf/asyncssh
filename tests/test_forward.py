@@ -29,7 +29,7 @@ import socket
 import sys
 import unittest
 
-from unittest.mock import DEFAULT, Mock, patch
+from unittest.mock import Mock, patch
 
 import asyncssh
 from asyncssh.forward import SSHLocalForwarder
@@ -761,17 +761,27 @@ class _TestTCPForwarding(_CheckForwarding):
     async def test_forward_local_port_dynamic_retry(self):
         """Test retrying when a dynamic port is only partially available"""
 
-        error = OSError(errno.EADDRINUSE, 'Address already in use')
+        listen_ports = []
+
+        async def _bind(conn, loop, protocol_factory, addrinfo, listen_port):
+            """Report a port collision on the first attempt to bind"""
+
+            listen_ports.append(listen_port)
+
+            if len(listen_ports) == 1:
+                raise OSError(errno.EADDRINUSE, 'Address already in use')
+
+            return await _bind_tcp_local_listeners(
+                conn, loop, protocol_factory, addrinfo, listen_port)
 
         async with self.connect() as conn:
-            with patch('asyncssh.listener._bind_tcp_local_listeners',
-                       side_effect=[error, DEFAULT],
-                       wraps=_bind_tcp_local_listeners) as mock_bind:
+            with patch('asyncssh.listener._bind_tcp_local_listeners', _bind):
                 async with conn.forward_local_port('', 0, '', 7) as listener:
                     await self._check_local_connection(listener.get_port())
 
-        self.assertEqual([call.args[-1] for call in mock_bind.call_args_list],
-                         [0, 0])
+        # There may be more than one retry if a real port collision occurs
+        self.assertGreaterEqual(len(listen_ports), 2)
+        self.assertEqual(set(listen_ports), {0})
 
     @asynctest
     async def test_forward_local_port_dynamic_retry_exhausted(self):
