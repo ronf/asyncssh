@@ -2996,8 +2996,6 @@ def register_public_key_alg(algorithm: bytes, handler: Type[SSHKey],
                             default: bool,
                             sig_algorithms: Optional[Sequence[bytes]] = \
                                 None,
-                            default_cert_sig_algorithms: \
-                                Optional[Sequence[bytes]] = None,
                             default_sig_algorithms: \
                                 Optional[Sequence[bytes]] = None) -> None:
     """Register a new public key algorithm
@@ -3008,8 +3006,8 @@ def register_public_key_alg(algorithm: bytes, handler: Type[SSHKey],
        The signature algorithms allowed when this type of key signs
        certificates are taken from the handler's cert_sig_algorithms,
        falling back to its signature algorithms. The defaults among
-       these are taken from default_cert_sig_algorithms if passed
-       here or set on the handler, falling back to all of them.
+       these are taken from the handler's default_cert_sig_algorithms,
+       falling back to all of them.
 
     """
 
@@ -3026,8 +3024,7 @@ def register_public_key_alg(algorithm: bytes, handler: Type[SSHKey],
     _ca_sig_algs.extend(ca_sig_algorithms)
 
     if default:
-        _default_ca_sig_algs.extend(default_cert_sig_algorithms or
-                                    handler.default_cert_sig_algorithms or
+        _default_ca_sig_algs.extend(handler.default_cert_sig_algorithms or
                                     ca_sig_algorithms)
 
     _public_key_alg_map[algorithm] = handler
@@ -3057,6 +3054,24 @@ def register_certificate_alg(version: int, algorithm: bytes,
 
     _certificate_version_map[algorithm, version] = \
         (cert_algorithm, cert_handler)
+
+
+def register_signature_only_certificate_alg(algorithm: bytes,
+                                            cert_algorithm: bytes,
+                                            default: bool) -> None:
+    """Register a certificate algorithm which only selects a signature type
+
+       These algorithms can be negotiated or requested during auth,
+       but never appear as the type of an encoded certificate.
+
+    """
+
+    _certificate_algs.append(cert_algorithm)
+
+    if default: # pragma: no branch
+        _default_certificate_algs.append(cert_algorithm)
+
+    _certificate_sig_alg_map[cert_algorithm] = algorithm
 
 
 def register_x509_certificate_alg(cert_algorithm: bytes, default: bool) -> None:

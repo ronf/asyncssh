@@ -20,14 +20,39 @@
 
 """Unit tests for AsyncSSH security key support"""
 
+from base64 import urlsafe_b64encode
+from hashlib import sha256
 import unittest
+from unittest.mock import patch
 
 import asyncssh
+from asyncssh.connection import _verify_auth_sig
+from asyncssh.packet import Byte, String, UInt32, SSHPacket
 
 from .server import ServerTestCase
 from .sk_stub import sk_available, stub_sk, unstub_sk, patch_sk, sk_error
 from .sk_stub import sk_user_verified
-from .util import asynctest, get_test_key
+from .util import TempDirTestCase, asynctest, get_test_key
+
+
+_SK_ECDSA_ALG = b'sk-ecdsa-sha2-nistp256@openssh.com'
+_SK_ECDSA_CERT_ALG = b'sk-ecdsa-sha2-nistp256-cert-v01@openssh.com'
+_WEBAUTHN_ALG = b'webauthn-' + _SK_ECDSA_ALG
+_WEBAUTHN_CERT_ALG = b'webauthn-' + _SK_ECDSA_CERT_ALG
+
+
+class _WebAuthnCertClientConnection(asyncssh.SSHClientConnection):
+    """Test sending the WebAuthn certificate algorithm"""
+
+    async def public_key_auth_requested(self):
+        """Return a client key to authenticate with"""
+
+        key = await super().public_key_auth_requested()
+
+        key.set_sig_algorithm(_WEBAUTHN_ALG)
+        key.algorithm = _WEBAUTHN_CERT_ALG
+
+        return key
 
 
 class _CheckSKAuth(ServerTestCase):
@@ -312,6 +337,148 @@ class _TestSKAuthTouchNotRequired(_CheckSKAuth):
 
         async with self.connect(username='ckey', client_keys=[self._privkey]):
             pass
+
+
+@unittest.skipUnless(sk_available, 'security key support not available')
+class _TestSKCertAuthWebAuthn(_CheckSKAuth):
+    """Unit tests for WebAuthn certificate authentication"""
+
+    _sk_alg = 'sk-ecdsa-sha2-nistp256@openssh.com'
+    _sk_cert = True
+
+    async def _check_auth(self, **kwargs):
+        """Authenticate using the WebAuthn certificate algorithm"""
+
+        cert = self._privkey.generate_user_certificate(
+            self._privkey, 'name', principals='ckey', **kwargs)
+
+        with patch('asyncssh.connection.SSHClientConnection',
+                   _WebAuthnCertClientConnection):
+            async with self.connect(username='ckey',
+                                    client_keys=[(self._privkey, cert)]):
+                pass
+
+    @asynctest
+    async def test_cert_auth(self):
+        """Test authenticating with the WebAuthn certificate algorithm"""
+
+        await self._check_auth()
+
+    @asynctest
+    async def test_cert_auth_webauthn_ca_signature(self):
+        """Test a certificate with a WebAuthn CA signature"""
+
+        await self._check_auth(sig_alg=_WEBAUTHN_ALG.decode())
+
+
+@unittest.skipUnless(sk_available, 'security key support not available')
+class _TestWebAuthnVerify(TempDirTestCase):
+    """Unit tests for verifying WebAuthn signatures"""
+
+    _data = b'data'
+    _app = 'example.com'
+    _origin = b'https://example.com'
+
+    @classmethod
+    def setUpClass(cls):
+        """Create a software key to make WebAuthn signatures with"""
+
+        super().setUpClass()
+
+        cls._privkey = asyncssh.generate_private_key('ecdsa-sha2-nistp256')
+
+        packet = SSHPacket(cls._privkey.public_data)
+        packet.get_string()
+
+        cls._pubkey = asyncssh.public_key.decode_ssh_public_key(
+            String(_SK_ECDSA_ALG) + packet.get_remaining_payload() +
+            String(cls._app))
+
+    def _sign(self, origin=_origin, sent_origin=None, flags=1,
+              extensions=b'', sent_extensions=None, alg=_WEBAUTHN_ALG):
+        """Return a WebAuthn signature"""
+
+        if sent_origin is None:
+            sent_origin = origin
+
+        if sent_extensions is None:
+            sent_extensions = extensions
+
+        client_data = b'{"type":"webauthn.get","challenge":"' + \
+            urlsafe_b64encode(self._data).rstrip(b'=') + b'","origin":"' + \
+            origin + b'","crossOrigin":false}'
+
+        sig = SSHPacket(self._privkey.sign(
+            sha256(self._app.encode()).digest() + Byte(flags) + UInt32(1) +
+            extensions + sha256(client_data).digest(),
+            b'ecdsa-sha2-nistp256'))
+        sig.get_string()
+
+        return String(alg) + String(sig.get_string()) + Byte(flags) + \
+            UInt32(1) + String(sent_origin) + String(client_data) + \
+            String(sent_extensions)
+
+    def _verify(self, **kwargs):
+        """Return whether a WebAuthn signature is valid"""
+
+        return self._pubkey.verify(self._data, self._sign(**kwargs))
+
+    def test_origin(self):
+        """Test origin which differs from the application"""
+
+        self.assertTrue(self._verify())
+        self.assertTrue(self._verify(origin=self._app.encode()))
+
+    def test_origin_mismatch(self):
+        """Test origin which doesn't match the client data"""
+
+        self.assertFalse(self._verify(sent_origin=b'https://example.org'))
+
+    def test_origin_with_quote(self):
+        """Test origin containing a quote"""
+
+        self.assertFalse(self._verify(origin=b'x","y":"z'))
+
+    def test_extensions(self):
+        """Test signature with extension data"""
+
+        self.assertTrue(self._verify(flags=0x81, extensions=b'ext'))
+
+    def test_extensions_modified(self):
+        """Test extension data which doesn't match what was signed"""
+
+        self.assertFalse(self._verify(flags=0x81, extensions=b'ext',
+                                      sent_extensions=b'xxx'))
+
+    def test_extensions_flag_mismatch(self):
+        """Test extension data flag which doesn't match the extensions"""
+
+        self.assertFalse(self._verify(extensions=b'ext'))
+        self.assertFalse(self._verify(flags=0x81))
+
+    def test_attested_credential_data(self):
+        """Test attested credential data flag, which isn't allowed"""
+
+        self.assertFalse(self._verify(flags=0x41))
+
+    def test_cert_signature_label(self):
+        """Test signature labeled with the WebAuthn certificate algorithm"""
+
+        sig = self._sign(alg=_WEBAUTHN_CERT_ALG)
+
+        for alg, result in ((_WEBAUTHN_CERT_ALG, True),
+                            (_SK_ECDSA_CERT_ALG, False),
+                            (_WEBAUTHN_ALG, False)):
+            with self.subTest(alg=alg):
+                self.assertEqual(_verify_auth_sig(
+                    self._pubkey, alg, [alg], self._data, sig), result)
+
+    def test_cert_algorithm_signature_only(self):
+        """Test WebAuthn algorithm isn't accepted as a certificate type"""
+
+        with self.assertRaises(asyncssh.KeyImportError):
+            asyncssh.public_key.decode_ssh_certificate(
+                String(_WEBAUTHN_CERT_ALG))
 
 
 @unittest.skipUnless(sk_available, 'security key support not available')

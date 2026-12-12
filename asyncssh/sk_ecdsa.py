@@ -29,9 +29,11 @@ from .packet import Byte, MPInt, String, UInt32, SSHPacket
 from .public_key import KeyExportError, KeyImportError
 from .public_key import SSHKey, SSHOpenSSHCertificateV01
 from .public_key import register_public_key_alg, register_certificate_alg
+from .public_key import register_signature_only_certificate_alg
 from .public_key import register_sk_alg
 from .sk import SSH_SK_ECDSA, SSH_SK_USER_PRESENCE_REQD
 from .sk import SSH_SK_USER_VERIFICATION_REQD
+from .sk import SSH_SK_ATTESTED_CRED_DATA, SSH_SK_EXTENSION_DATA
 from .sk import sk_enroll, sk_sign, sk_webauthn_prefix, sk_use_webauthn
 
 
@@ -53,7 +55,17 @@ class _SKECDSAKey(SSHKey):
 
         self.algorithm = b'sk-ecdsa-sha2-' + curve_id + b'@openssh.com'
         self.sig_algorithms = (self.algorithm, b'webauthn-' + self.algorithm)
-        self.all_sig_algorithms = set(self.sig_algorithms)
+
+        cert_algorithm = b'sk-ecdsa-sha2-' + curve_id + \
+            b'-cert-v01@openssh.com'
+        webauthn_cert_algorithm = b'webauthn-' + cert_algorithm
+
+        self.cert_algorithms = (cert_algorithm, webauthn_cert_algorithm)
+
+        # OpenSSH also accepts WebAuthn signatures labeled with the
+        # certificate algorithm
+        self.all_sig_algorithms = {*self.sig_algorithms,
+                                   webauthn_cert_algorithm}
 
         self.use_webauthn = sk_use_webauthn
 
@@ -199,15 +211,20 @@ class _SKECDSAKey(SSHKey):
         sig = packet.get_string()
         flags = packet.get_byte()
         counter = packet.get_uint32()
+        extensions = b''
 
         if is_webauthn:
-            _ = packet.get_string()            # origin
+            origin = packet.get_string()
             client_data = packet.get_string()
-            _ = packet.get_string()            # extensions
+            extensions = packet.get_string()
 
-            prefix = sk_webauthn_prefix(data, self._application)
+            # Make sure the origin can't alter the structure of the client
+            # data and that the flags match the data which was provided
+            if (b'"' in origin or flags & SSH_SK_ATTESTED_CRED_DATA or
+                    bool(flags & SSH_SK_EXTENSION_DATA) != bool(extensions)):
+                return False
 
-            if not client_data.startswith(prefix):
+            if not client_data.startswith(sk_webauthn_prefix(data, origin)):
                 return False
 
             data = client_data
@@ -229,8 +246,8 @@ class _SKECDSAKey(SSHKey):
         sig = der_encode((r, s))
 
         return self._key.verify(self._app_hash + Byte(flags) +
-                                UInt32(counter) + sha256(data).digest(),
-                                sig, 'sha256')
+                                UInt32(counter) + extensions +
+                                sha256(data).digest(), sig, 'sha256')
 
 
 def register_algorithms() -> None:
@@ -242,8 +259,11 @@ def register_algorithms() -> None:
     register_sk_alg(SSH_SK_ECDSA, _SKECDSAKey, b'nistp256')
 
     register_public_key_alg(algorithm, _SKECDSAKey, True,
-                            (algorithm, b'webauthn-' + algorithm),
-                            default_cert_sig_algorithms=(algorithm,))
+                            (algorithm, b'webauthn-' + algorithm))
 
     register_certificate_alg(1, algorithm, cert_algorithm,
                              _SKECDSAKey, SSHOpenSSHCertificateV01, True)
+
+    register_signature_only_certificate_alg(b'webauthn-' + algorithm,
+                                            b'webauthn-' + cert_algorithm,
+                                            True)

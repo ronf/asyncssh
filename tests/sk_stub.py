@@ -313,7 +313,7 @@ class WindowsClient(_CtapStub):
 
         app_hash = sha256(application.encode()).digest()
 
-        data = sk_webauthn_prefix(challenge, application) + b'}'
+        data = sk_webauthn_prefix(challenge, application.encode()) + b'}'
         message_hash = sha256(data).digest()
 
         flags, counter, sig = self._sign(message_hash, app_hash,

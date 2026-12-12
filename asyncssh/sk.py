@@ -40,6 +40,8 @@ _dummy_hash = 32 * b'\0'
 # Flags
 SSH_SK_USER_PRESENCE_REQD = 0x01
 SSH_SK_USER_VERIFICATION_REQD = 0x04
+SSH_SK_ATTESTED_CRED_DATA = 0x40
+SSH_SK_EXTENSION_DATA = 0x80
 
 # Algorithms
 SSH_SK_ECDSA = -7
@@ -208,12 +210,12 @@ def _win_sign(data: bytes, application: str,
            response.signature, bytes(response.client_data)
 
 
-def sk_webauthn_prefix(data: bytes, application: str) -> bytes:
+def sk_webauthn_prefix(data: bytes, origin: bytes) -> bytes:
     """Calculate a WebAuthn request prefix"""
 
     return b'{"type":"webauthn.get","challenge":"' + \
            urlsafe_b64encode(data).rstrip(b'=') + b'","origin":"' + \
-           application.encode('utf-8') + b'"'
+           origin + b'"'
 
 
 def sk_enroll(alg: int, application: str, user: str, pin: Optional[str],
@@ -256,7 +258,7 @@ def sk_sign(data: bytes, application: str, key_handle: bytes, flags: int,
         return _win_sign(data, application, key_handle)
 
     if is_webauthn:
-        data = sk_webauthn_prefix(data, application) + b'}'
+        data = sk_webauthn_prefix(data, application.encode('utf-8')) + b'}'
 
     message_hash = sha256(data).digest()
 

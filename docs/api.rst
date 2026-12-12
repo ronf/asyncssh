@@ -2414,6 +2414,7 @@ authority is allowed to use when signing OpenSSH certificates:
 
   | sk-ssh-ed25519\@openssh.com
   | sk-ecdsa-sha2-nistp256\@openssh.com
+  | webauthn-sk-ecdsa-sha2-nistp256\@openssh.com
   | ssh-ed25519
   | ssh-ed448
   | ecdsa-sha2-nistp521
@@ -2426,7 +2427,6 @@ authority is allowed to use when signing OpenSSH certificates:
 The following CA signature algorithms are supported by AsyncSSH, but
 disabled by default:
 
-  | webauthn-sk-ecdsa-sha2-nistp256\@openssh.com
   | ssh-rsa
   | ssh-dss
 
@@ -2473,6 +2473,7 @@ currently supported by AsyncSSH:
   | x509v3-rsa2048-sha256
   | sk-ssh-ed25519-cert-v01\@openssh.com
   | sk-ecdsa-sha2-nistp256-cert-v01\@openssh.com
+  | webauthn-sk-ecdsa-sha2-nistp256-cert-v01\@openssh.com
   | ssh-ed25519-cert-v01\@openssh.com
   | ssh-ed448-cert-v01\@openssh.com
   | ecdsa-sha2-nistp521-cert-v01\@openssh.com

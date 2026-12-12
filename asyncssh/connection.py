@@ -1079,7 +1079,9 @@ def _verify_auth_sig(key: SSHKey, alg: bytes, allowed_algs: Sequence[bytes],
        The signature algorithm must match the public key algorithm in
        the request, except that a WebAuthn signature is allowed with
        a security key algorithm and an allowed RSA SHA-2 signature
-       algorithm is allowed with ssh-rsa-cert-v01@openssh.com.
+       algorithm is allowed with ssh-rsa-cert-v01@openssh.com. Also,
+       like OpenSSH, a WebAuthn signature made with a certificate can
+       be labeled with the WebAuthn certificate algorithm.
 
     """
 
@@ -1096,6 +1098,8 @@ def _verify_auth_sig(key: SSHKey, alg: bytes, allowed_algs: Sequence[bytes],
 
         if webauthn_alg in key.sig_algorithms:
             sig_algs.append(webauthn_alg)
+        elif alg.startswith(b'webauthn-'):
+            sig_algs.append(alg)
 
     return sig_alg in sig_algs and key.verify(data, sig)
 
