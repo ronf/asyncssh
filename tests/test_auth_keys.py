@@ -182,7 +182,15 @@ class _TestAuthorizedKeys(TempDirTestCase):
             ('Permission granted then revoked', 'pty,no-pty', {'no-pty': True}),
             ('Unknown option', 'foo=abc,foo=def', {'foo': ['abc', 'def']}),
             ('Escaped value', 'environment="FOO=\\"xxx\\""',
-             {'environment': {'FOO': '"xxx"'}})
+             {'environment': {'FOO': '"xxx"'}}),
+            ('Backslash not before quote',
+             r'command="printf a\nb C:\tools\\run"',
+             {'command': r'printf a\nb C:\tools\\run'}),
+            ('Backslash in environment value',
+             r'environment="PATH=C:\bin;D:\x"',
+             {'environment': {'PATH': r'C:\bin;D:\x'}}),
+            ('Backslashes before escaped quote', r'command="echo \\\"x\""',
+             {'command': r'echo \\"x"'})
         )
 
         for msg, options, expected in tests:
@@ -269,7 +277,7 @@ class _TestAuthorizedKeys(TempDirTestCase):
         tests = (
             ('Bad key', 'xxx\n'),
             ('Unbalanced quote', 'xxx"\n'),
-            ('Unbalanced backslash', 'xxx\\\n'),
+            ('Trailing backslash', 'xxx\\\n'),
             ('Missing option name', '=xxx\n'),
             ('Environment missing equals', 'environment="FOO"\n'),
             ('Environment missing variable name', 'environment="=xxx"\n'),

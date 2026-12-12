@@ -205,7 +205,7 @@ class _TestSSHSIG(TempDirTestCase):
             ('Missing key', '*\n'),
             ('Bad key', '* xxx\n'),
             ('Unbalanced quote', '* xxx"\n'),
-            ('Unbalanced backslash', '* xxx\\\n'),
+            ('Trailing backslash', '* xxx\\\n'),
             ('Missing option name', '* =xxx\n')
         )
 
