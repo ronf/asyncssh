@@ -711,7 +711,8 @@ class _TestX11(ServerTestCase):
         with open('.Xauthority-c', 'w'):
             pass
 
-        await self._check_x11('connect l', exc=asyncssh.ChannelOpenError)
+        with patch('asyncssh.x11.XAUTH_LOCK_DELAY', 0.01):
+            await self._check_x11('connect l', exc=asyncssh.ChannelOpenError)
 
         os.unlink('.Xauthority-c')
 

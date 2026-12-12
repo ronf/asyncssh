@@ -84,7 +84,7 @@ from asyncssh.sftp import SAFE_SFTP_READ_LEN, SAFE_SFTP_WRITE_LEN
 from asyncssh.sftp import LocalFile, SFTPHandler, SFTPLimits, SFTPServerHandler
 
 from .server import ServerTestCase
-from .util import asynctest
+from .util import add_async_tests, also_async, asynctest
 
 
 def _getpwuid_error(uid):
@@ -936,6 +936,7 @@ class _TestSFTP(_CheckSFTP):
 
         self.assertEqual(sftp.version, 6)
 
+    @also_async
     @sftp_test
     async def test_copy(self, sftp):
         """Test copying a file over SFTP"""
@@ -1022,8 +1023,9 @@ class _TestSFTP(_CheckSFTP):
             for src in ('src', b'src', Path('src')):
                 with self.subTest(method=method, src=type(src)):
                     try:
-                        self._create_file('src', 16*1024*1024*'\0')
+                        self._create_file('src', 1024*1024*'\0')
                         await getattr(sftp, method)(src, 'dst',
+                                                    block_size=16384,
                                                     max_requests=4)
                         self._check_file('src', 'dst')
                     finally:
@@ -1049,6 +1051,7 @@ class _TestSFTP(_CheckSFTP):
             # pylint: disable=no-value-for-parameter
             _test_copy_non_remote(self)
 
+    @also_async
     def test_copy_remote_only(self):
         """Test copying while allowing only remote copy"""
 
@@ -1099,6 +1102,7 @@ class _TestSFTP(_CheckSFTP):
                     finally:
                         remove('src dst')
 
+    @also_async
     @sftp_test
     async def test_copy_preserve(self, sftp):
         """Test copying a file with preserved attributes over SFTP"""
@@ -1152,6 +1156,7 @@ class _TestSFTP(_CheckSFTP):
             # pylint: disable=no-value-for-parameter
             _lsetstat_unsupported(self)
 
+    @also_async
     @sftp_test
     async def test_copy_recurse(self, sftp):
         """Test recursively copying a directory over SFTP"""
@@ -1493,6 +1498,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('src dst')
 
+    @also_async
     @sftp_test
     async def test_remote_copy_closes_files(self, sftp):
         """Test remote copy closing files it opens"""
@@ -1675,6 +1681,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('file2')
 
+    @also_async
     @sftp_test
     async def test_stat(self, sftp):
         """Test getting attributes on a file"""
@@ -1726,6 +1733,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('dir file badlink dirlink filelink')
 
+    @also_async
     @sftp_test
     async def test_lstat(self, sftp):
         """Test getting attributes on a link"""
@@ -1779,6 +1787,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('link')
 
+    @also_async
     @sftp_test
     async def test_setstat(self, sftp):
         """Test setting attributes on a file"""
@@ -1833,6 +1842,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('file')
 
+    @also_async
     @unittest.skipIf(sys.platform == 'win32', 'skip lsetstat tests on Windows')
     @sftp_test
     async def test_lsetstat(self, sftp):
@@ -1890,6 +1900,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('link')
 
+    @also_async
     @unittest.skipIf(sys.platform == 'win32', 'skip statvfs tests on Windows')
     @sftp_test
     async def test_statvfs(self, sftp):
@@ -1994,6 +2005,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('file')
 
+    @also_async
     @unittest.skipIf(sys.platform == 'win32', 'skip chmod tests on Windows')
     @sftp_test
     async def test_chmod(self, sftp):
@@ -2129,6 +2141,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('file')
 
+    @also_async
     @sftp_test
     async def test_exists(self, sftp):
         """Test checking whether a file exists"""
@@ -2156,6 +2169,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('link1')
 
+    @also_async
     @sftp_test
     async def test_remove(self, sftp):
         """Test removing a file"""
@@ -2188,6 +2202,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('file')
 
+    @also_async
     @sftp_test
     async def test_rename(self, sftp):
         """Test renaming a file"""
@@ -2234,6 +2249,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('file1 file2 file3')
 
+    @also_async
     @sftp_test
     async def test_posix_rename(self, sftp):
         """Test renaming a file that replaces a target file"""
@@ -2264,6 +2280,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('file1 file2')
 
+    @also_async
     @sftp_test
     async def test_listdir(self, sftp):
         """Test listing files in a directory"""
@@ -2277,6 +2294,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('dir')
 
+    @also_async
     @sftp_test_v4
     async def test_listdir_v4(self, sftp):
         """Test listing files in a directory with SFTPv4"""
@@ -2351,6 +2369,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('dir')
 
+    @also_async
     @sftp_test
     async def test_mkdir(self, sftp):
         """Test creating a directory"""
@@ -2361,6 +2380,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('dir')
 
+    @also_async
     @sftp_test
     async def test_rmdir(self, sftp):
         """Test removing a directory"""
@@ -2523,6 +2543,7 @@ class _TestSFTP(_CheckSFTP):
             os.chmod('dir', 0o755)
             remove('dir')
 
+    @also_async
     @sftp_test
     async def test_readlink(self, sftp):
         """Test reading a symlink"""
@@ -2567,6 +2588,7 @@ class _TestSFTP(_CheckSFTP):
             with self.assertRaises(SFTPBadMessage):
                 await sftp.readlink('link')
 
+    @also_async
     @sftp_test
     async def test_symlink(self, sftp):
         """Test creating a symlink"""
@@ -2670,6 +2692,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('file link')
 
+    @also_async
     @sftp_test_v6
     async def test_symlink_v6(self, sftp):
         """Test creating a symlink with SFTPv6"""
@@ -2710,6 +2733,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('file link')
 
+    @also_async
     @sftp_test
     async def test_link(self, sftp):
         """Test creating a hard link"""
@@ -2721,6 +2745,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('file1 file2')
 
+    @also_async
     @sftp_test_v6
     async def test_link_v6(self, sftp):
         """Test creating a hard link with SFTPv6"""
@@ -2732,6 +2757,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('file1 file2')
 
+    @also_async
     @sftp_test
     async def test_open_read(self, sftp):
         """Test reading data from a file"""
@@ -2821,6 +2847,7 @@ class _TestSFTP(_CheckSFTP):
 
             remove('file')
 
+    @also_async
     @sftp_test
     async def test_open_read_parallel(self, sftp):
         """Test reading data from a file using parallel I/O"""
@@ -2878,6 +2905,7 @@ class _TestSFTP(_CheckSFTP):
             # pylint: disable=no-value-for-parameter
             _test_read_out_of_order(self)
 
+    @also_async
     @sftp_test
     async def test_open_read_nonexistent(self, sftp):
         """Test reading data from a nonexistent file"""
@@ -2891,6 +2919,7 @@ class _TestSFTP(_CheckSFTP):
             if f: # pragma: no cover
                 await f.close()
 
+    @also_async
     @unittest.skipIf(sys.platform == 'win32',
                      'skip permission tests on Windows')
     @sftp_test
@@ -2910,6 +2939,7 @@ class _TestSFTP(_CheckSFTP):
 
             remove('file')
 
+    @also_async
     @sftp_test
     async def test_open_write(self, sftp):
         """Test writing data to a file"""
@@ -2948,6 +2978,7 @@ class _TestSFTP(_CheckSFTP):
 
             remove('file')
 
+    @also_async
     @sftp_test_v6
     async def test_open_write_v6(self, sftp):
         """Test writing bytes to a file with SFTPv6 open"""
@@ -3186,6 +3217,7 @@ class _TestSFTP(_CheckSFTP):
 
             remove('file')
 
+    @also_async
     @sftp_test
     async def test_open_exclusive_create_existing(self, sftp):
         """Test exclusive create of an existing file"""
@@ -3417,6 +3449,7 @@ class _TestSFTP(_CheckSFTP):
 
             remove('file')
 
+    @also_async
     @sftp_test
     async def test_file_stat(self, sftp):
         """Test getting attributes on an open file"""
@@ -3462,6 +3495,7 @@ class _TestSFTP(_CheckSFTP):
 
             remove('file')
 
+    @also_async
     @sftp_test
     async def test_file_setstat(self, sftp):
         """Test setting attributes on an open file"""
@@ -3651,6 +3685,7 @@ class _TestSFTP(_CheckSFTP):
 
             remove('file')
 
+    @also_async
     @unittest.skipIf(sys.platform == 'win32', 'skip statvfs tests on Windows')
     @sftp_test
     async def test_file_statvfs(self, sftp):
@@ -3674,6 +3709,7 @@ class _TestSFTP(_CheckSFTP):
 
             remove('file')
 
+    @also_async
     @sftp_test
     async def test_file_lock(self, sftp):
         """Test file lock against earlier version SFTP server"""
@@ -3694,6 +3730,7 @@ class _TestSFTP(_CheckSFTP):
 
             remove('file')
 
+    @also_async
     @sftp_test_v6
     async def test_file_lock_v6(self, sftp):
         """Test file lock"""
@@ -3714,6 +3751,7 @@ class _TestSFTP(_CheckSFTP):
 
             remove('file')
 
+    @also_async
     @sftp_test
     async def test_file_sync(self, sftp):
         """Test file sync"""
@@ -3745,6 +3783,7 @@ class _TestSFTP(_CheckSFTP):
             if f: # pragma: no cover
                 await f.close()
 
+    @also_async
     @sftp_test
     async def test_cleanup_open_files(self, sftp):
         """Test cleanup of open file handles on exit"""
@@ -4549,6 +4588,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('file')
 
+    @also_async
     @sftp_test_v5
     async def test_lock_conflict_v5(self, sftp):
         """Test lock conflict error in SFTPv5"""
@@ -6496,6 +6536,18 @@ class _TestSFTPChown(_CheckSFTP):
 class _TestSFTPAttrs(unittest.TestCase):
     """Unit test for SFTPAttrs object"""
 
+    def test_socket_type(self):
+        """Test encoding of socket file type, which was added in SFTPv5"""
+
+        attrs = SFTPAttrs(type=FILEXFER_TYPE_SOCKET)
+
+        for version, filetype in ((4, FILEXFER_TYPE_SPECIAL),
+                                  (5, FILEXFER_TYPE_SOCKET)):
+            with self.subTest(version=version):
+                packet = SSHPacket(attrs.encode(version))
+                self.assertEqual(SFTPAttrs.decode(packet, version).type,
+                                 filetype)
+
     def test_attrs(self):
         """Test encoding and decoding of SFTP attributes"""
 
@@ -6645,7 +6697,8 @@ class _TestSFTPNonstandardSymlink(_CheckSFTP):
             remove('file link')
 
 
-class _TestSFTPAsync(_TestSFTP):
+@add_async_tests(_TestSFTP)
+class _TestSFTPAsync(_CheckSFTP):
     """Unit test for an async SFTPServer"""
 
     @classmethod
@@ -6789,6 +6842,7 @@ class _CheckSCP(_CheckSFTP):
 class _TestSCP(_CheckSCP):
     """Unit tests for AsyncSSH SCP client and server"""
 
+    @also_async
     @asynctest
     async def test_get(self):
         """Test getting a file over SCP"""
@@ -6810,6 +6864,7 @@ class _TestSCP(_CheckSCP):
 
         await self._check_cancel((self._scp_server, 'src'), 'dst')
 
+    @also_async
     @asynctest
     async def test_get_preserve(self):
         """Test getting a file with preserved attributes over SCP"""
@@ -6821,6 +6876,7 @@ class _TestSCP(_CheckSCP):
         finally:
             remove('src dst')
 
+    @also_async
     @asynctest
     async def test_get_recurse(self):
         """Test recursively getting a directory over SCP"""
@@ -6872,6 +6928,7 @@ class _TestSCP(_CheckSCP):
         finally:
             remove('src dst')
 
+    @also_async
     @unittest.skipIf(sys.platform == 'win32',
                      'skip permission tests on Windows')
     @asynctest
@@ -6924,6 +6981,7 @@ class _TestSCP(_CheckSCP):
         finally:
             remove('src dst')
 
+    @also_async
     @asynctest
     async def test_put(self):
         """Test putting a file over SCP"""
@@ -6945,6 +7003,7 @@ class _TestSCP(_CheckSCP):
 
         await self._check_cancel('src', (self._scp_server, 'dst'))
 
+    @also_async
     @asynctest
     async def test_put_preserve(self):
         """Test putting a file with preserved attributes over SCP"""
@@ -6956,6 +7015,7 @@ class _TestSCP(_CheckSCP):
         finally:
             remove('src dst')
 
+    @also_async
     @asynctest
     async def test_put_recurse(self):
         """Test recursively putting a directory over SCP"""
@@ -6985,6 +7045,7 @@ class _TestSCP(_CheckSCP):
         finally:
             remove('src dst')
 
+    @also_async
     @asynctest
     async def test_put_must_be_dir(self):
         """Test putting multiple files to a non-directory over SCP"""
@@ -7083,6 +7144,7 @@ class _TestSCP(_CheckSCP):
         finally:
             remove('src dst')
 
+    @also_async
     @asynctest
     async def test_copy(self):
         """Test copying a file between remote hosts over SCP"""
@@ -7323,6 +7385,7 @@ class _TestSCP(_CheckSCP):
         finally:
             remove('src file1')
 
+    @also_async
     @asynctest
     async def test_missing_path(self):
         """Test running SCP with missing path"""
@@ -7369,7 +7432,8 @@ class _TestSCP(_CheckSCP):
             self.assertEqual(result.stdout, '\0\x01scp: Invalid time request\n')
 
 
-class _TestSCPAsync(_TestSCP):
+@add_async_tests(_TestSCP)
+class _TestSCPAsync(_CheckSCP):
     """Unit test for AsyncSSH SCP using an async SFTPServer"""
 
     @classmethod
@@ -7380,7 +7444,8 @@ class _TestSCPAsync(_TestSCP):
                                        allow_scp=True)
 
 
-class _TestSCPCoroutine(_TestSCP):
+@add_async_tests(_TestSCP)
+class _TestSCPCoroutine(_CheckSCP):
     """Unit test for AsyncSSH SCP with the SFTP factory being a coroutine"""
 
     @classmethod

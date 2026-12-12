@@ -22,6 +22,7 @@
 
 from contextlib import contextmanager
 from hashlib import sha256
+from unittest.mock import patch
 
 import asyncssh
 from asyncssh.asn1 import der_encode, der_decode
@@ -419,12 +420,17 @@ def stub_sk(devices, use_webauthn=False):
     asyncssh.sk.PinProtocolV1 = PinProtocolV1
     asyncssh.sk.CtapHidDevice.list_devices = lambda: iter(devices)
 
+    poll_patch = patch('asyncssh.sk._CTAP1_POLL_INTERVAL', 0.001)
+    poll_patch.start()
+
     return old_ctap1, old_ctap2, old_windows_client, old_use_webauthn, \
-        old_client_pin, old_cred_mgmt, old_pin_proto, old_list_devices
+        old_client_pin, old_cred_mgmt, old_pin_proto, old_list_devices, \
+        poll_patch
 
 
 def unstub_sk(old_ctap1, old_ctap2, old_windows_client, old_use_webauthn,
-              old_client_pin, old_cred_mgmt, old_pin_proto, old_list_devices):
+              old_client_pin, old_cred_mgmt, old_pin_proto, old_list_devices,
+              poll_patch):
     """Restore security key module functions"""
 
     asyncssh.sk.Ctap1 = old_ctap1
@@ -436,6 +442,9 @@ def unstub_sk(old_ctap1, old_ctap2, old_windows_client, old_use_webauthn,
     asyncssh.sk.CredentialManagement = old_cred_mgmt
     asyncssh.sk.PinProtocolV1 = old_pin_proto
     asyncssh.sk.CtapHidDevice.list_devices = old_list_devices
+
+    poll_patch.stop()
+
 
 @contextmanager
 def patch_sk(devices):

@@ -102,6 +102,40 @@ def asynctest(coro):
     return async_wrapper
 
 
+def also_async(func):
+    """Decorator for tests which should also be run on an async server
+
+       Tests marked with this are added to other test classes using
+       the :func:`add_async_tests` decorator.
+
+    """
+
+    func.also_async = True
+    return func
+
+
+def add_async_tests(base_cls):
+    """Decorator to add the tests marked with also_async in another class
+
+       This allows tests to be repeated against a server with async
+       callbacks without repeating tests which don't depend on that.
+       Only the marked tests are added. Decorators on the other class,
+       such as those to skip tests, are not.
+
+    """
+
+    def decorator(cls):
+        """Add marked tests to a class"""
+
+        for name, func in vars(base_cls).items():
+            if getattr(func, 'also_async', False):
+                setattr(cls, name, func)
+
+        return cls
+
+    return decorator
+
+
 def patch_getaddrinfo(cls):
     """Decorator for patching socket.getaddrinfo"""
 
@@ -315,8 +349,10 @@ def make_certificate(cert_version, cert_type, key, signing_key, principals,
                      binascii.b2a_base64(data)))
 
 
-def start_ssh_agent():
-    """Start an ssh-agent listening on 'agent' in the current directory
+def start_ssh_agent(agent_dir=None):
+    """Start an ssh-agent listening on 'agent' in the specified directory
+
+       If no directory is specified, the current directory is used.
 
        The agent is started running a command which waits for this
        process to exit, so that the agent also exits if a test run is
@@ -329,7 +365,7 @@ def start_ssh_agent():
         proc = subprocess.Popen(['ssh-agent', '-a', 'agent', 'sh', '-c',
                                  'echo $SSH_AGENT_PID; exec cat >/dev/null'],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL)
+                                stderr=subprocess.DEVNULL, cwd=agent_dir)
     except OSError: # pragma: no cover
         return None
 

@@ -341,10 +341,14 @@ class _TestAgent(AsyncTestCase):
         await agent.add_keys([key], lifetime=1)
         agent_keys = await agent.get_keys()
         self.assertEqual(len(agent_keys), 1)
-        await asyncio.sleep(2)
 
-        agent_keys = await agent.get_keys()
-        self.assertEqual(len(agent_keys), 0)
+        async def _wait_for_expiry():
+            """Wait for the agent to remove the key"""
+
+            while await agent.get_keys():
+                await asyncio.sleep(0.05)
+
+        await asyncio.wait_for(_wait_for_expiry(), 5)
 
     @agent_test
     async def test_add_nonlocal(self, agent):

@@ -39,7 +39,8 @@ from asyncssh.public_key import CERT_TYPE_USER, CERT_TYPE_HOST
 
 from .keysign_stub import create_subprocess_exec_stub
 from .server import Server, ServerTestCase
-from .util import asynctest, gss_available, patch_getnameinfo
+from .util import add_async_tests, also_async, asynctest
+from .util import gss_available, patch_getnameinfo
 from .util import patch_getnameinfo_error, patch_gss, patch_rdns
 from .util import make_certificate, nc_available, x509_available
 
@@ -224,15 +225,21 @@ class _ChangingClientHostConnection(asyncssh.connection.SSHClientConnection):
 class _PublicKeyClient(asyncssh.SSHClient):
     """Test client public key authentication"""
 
-    def __init__(self, keylist, delay=0):
+    def __init__(self, keylist, wait_closed=False):
         self._keylist = keylist
-        self._delay = delay
+        self._wait_closed = wait_closed
+        self._closed = asyncio.Event()
+
+    def connection_lost(self, exc):
+        """Called when a connection is closed"""
+
+        self._closed.set()
 
     async def public_key_auth_requested(self):
         """Return a public key to authenticate with"""
 
-        if self._delay:
-            await asyncio.sleep(self._delay)
+        if self._wait_closed:
+            await self._closed.wait()
 
         return self._keylist.pop(0) if self._keylist else None
 
@@ -249,17 +256,24 @@ class _AsyncPublicKeyClient(_PublicKeyClient):
 class _PublicKeyServer(Server):
     """Server for testing public key authentication"""
 
-    def __init__(self, client_keys=(), authorized_keys=None, delay=0):
+    def __init__(self, client_keys=(), authorized_keys=None,
+                 wait_closed=False):
         super().__init__()
         self._client_keys = client_keys
         self._authorized_keys = authorized_keys
-        self._delay = delay
+        self._wait_closed = wait_closed
+        self._closed = asyncio.Event()
 
     def connection_made(self, conn):
         """Called when a connection is made"""
 
         super().connection_made(conn)
         conn.send_auth_banner('auth banner')
+
+    def connection_lost(self, exc):
+        """Called when a connection is closed"""
+
+        self._closed.set()
 
     async def begin_auth(self, username):
         """Handle client authentication request"""
@@ -269,8 +283,8 @@ class _PublicKeyServer(Server):
         else:
             self._client_keys = asyncssh.load_public_keys(self._client_keys)
 
-        if self._delay:
-            await asyncio.sleep(self._delay)
+        if self._wait_closed:
+            await self._closed.wait()
 
         return True
 
@@ -1568,6 +1582,7 @@ class _TestPublicKeyAuth(ServerTestCase):
 
         return conn
 
+    @also_async
     @asynctest
     async def test_get_server_auth_methods(self):
         """Test getting auth methods from the test server"""
@@ -1650,6 +1665,7 @@ class _TestPublicKeyAuth(ServerTestCase):
         with self.assertRaises(asyncssh.KeyImportError):
             await self.connect(username='ckey', client_keys='ckey_encrypted')
 
+    @also_async
     @asynctest
     async def test_client_certs(self):
         """Test trusted client certificate via client_certs"""
@@ -1754,6 +1770,7 @@ class _TestPublicKeyAuth(ServerTestCase):
         self.assertFalse(_verify_auth_sig(
             key, b'rsa-sha2-256', [b'rsa-sha2-256'], b'', b''))
 
+    @also_async
     @asynctest
     async def test_agent_auth(self):
         """Test connecting with ssh-agent authentication"""
@@ -1884,6 +1901,7 @@ class _TestPublicKeyAuth(ServerTestCase):
                 await self.connect(username='ckey',
                                    known_hosts='.ssh/known_hosts')
 
+    @also_async
     @asynctest
     async def test_public_key_auth(self):
         """Test connecting with public key authentication"""
@@ -2104,6 +2122,7 @@ class _TestPublicKeyAuth(ServerTestCase):
                                     client_keys=[(ckey, 'ckey-cert.pub')]):
                 pass
 
+    @also_async
     @asynctest
     async def test_untrusted_client_key(self):
         """Test untrusted client key"""
@@ -2112,6 +2131,7 @@ class _TestPublicKeyAuth(ServerTestCase):
             await self.connect(username='ckey', client_keys='skey',
                                agent_path=None)
 
+    @also_async
     @asynctest
     async def test_missing_cert(self):
         """Test missing client certificate"""
@@ -2119,6 +2139,7 @@ class _TestPublicKeyAuth(ServerTestCase):
         with self.assertRaises(OSError):
             await self.connect(username='ckey', client_keys=[('ckey', 'xxx')])
 
+    @also_async
     @asynctest
     async def test_expired_cert(self):
         """Test expired certificate"""
@@ -2164,6 +2185,7 @@ class _TestPublicKeyAuth(ServerTestCase):
             await self.connect(username='ckey', client_keys=[(skey, cert)],
                                agent_path=None)
 
+    @also_async
     @asynctest
     async def test_untrusted_ca(self):
         """Test untrusted CA"""
@@ -2177,6 +2199,7 @@ class _TestPublicKeyAuth(ServerTestCase):
             await self.connect(username='ckey', client_keys=[(skey, cert)],
                                agent_path=None)
 
+    @also_async
     @asynctest
     async def test_mismatched_ca(self):
         """Test mismatched CA"""
@@ -2217,6 +2240,7 @@ class _TestPublicKeyAuth(ServerTestCase):
         with self.assertRaises(asyncssh.PermissionDenied):
             await self._connect_publickey(['skey'])
 
+    @also_async
     @asynctest
     async def test_unknown_auth(self):
         """Test server returning an unknown auth method before public key"""
@@ -2227,6 +2251,7 @@ class _TestPublicKeyAuth(ServerTestCase):
                                     agent_path=None):
                 pass
 
+    @also_async
     @asynctest
     async def test_disabled_trivial_public_key_auth(self):
         """Test disabling trivial auth with public key authentication"""
@@ -2236,7 +2261,8 @@ class _TestPublicKeyAuth(ServerTestCase):
             pass
 
 
-class _TestPublicKeyAsyncServerAuth(_TestPublicKeyAuth):
+@add_async_tests(_TestPublicKeyAuth)
+class _TestPublicKeyAsyncServerAuth(ServerTestCase):
     """Unit tests for public key authentication with async server callbacks"""
 
     @classmethod
@@ -3396,9 +3422,9 @@ class _TestClientLoginTimeout(ServerTestCase):
         """Start an SSH server which supports public key authentication"""
 
         def server_factory():
-            """Return an SSHServer that delays before starting auth"""
+            """Return an SSHServer that never starts auth"""
 
-            return _PublicKeyServer(delay=2)
+            return _PublicKeyServer(wait_closed=True)
 
         return await cls.create_server(
             server_factory, authorized_client_keys='authorized_keys')
@@ -3409,7 +3435,7 @@ class _TestClientLoginTimeout(ServerTestCase):
 
         with self.assertRaises(asyncssh.ConnectionLost):
             await self.connect(username='ckey', client_keys='ckey',
-                               login_timeout=1)
+                               login_timeout=0.2)
 
     @asynctest
     async def test_client_login_timeout_exceeded_string(self):
@@ -3417,7 +3443,7 @@ class _TestClientLoginTimeout(ServerTestCase):
 
         with self.assertRaises(asyncssh.ConnectionLost):
             await self.connect(username='ckey', client_keys='ckey',
-                               login_timeout='0m1s')
+                               login_timeout='0m0.2s')
 
     @asynctest
     async def test_invalid_client_login_timeout(self):
@@ -3432,20 +3458,20 @@ class _TestServerLoginTimeoutExceeded(ServerTestCase):
 
     @classmethod
     async def start_server(cls):
-        """Start an SSH server with a 1 second login timeout"""
+        """Start an SSH server with a short login timeout"""
 
         return await cls.create_server(
             _PublicKeyServer, authorized_client_keys='authorized_keys',
-            login_timeout=1)
+            login_timeout=0.2)
 
     @asynctest
     async def test_server_login_timeout_exceeded(self):
         """Test server login timeout exceeded"""
 
         def client_factory():
-            """Return an SSHClient that delays before providing a key"""
+            """Return an SSHClient that never provides a key"""
 
-            return _PublicKeyClient(['ckey'], 2)
+            return _PublicKeyClient(['ckey'], wait_closed=True)
 
         with self.assertRaises(asyncssh.ConnectionLost):
             await self.create_connection(client_factory, username='ckey',

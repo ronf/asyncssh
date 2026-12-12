@@ -41,8 +41,8 @@ from asyncssh.socks import SOCKS5, SOCKS5_AUTH_NONE, SSHSOCKSForwarder
 from asyncssh.socks import SOCKS4_OK_RESPONSE, SOCKS5_OK_RESPONSE_HDR
 
 from .server import Server, ServerTestCase
-from .util import asynctest, echo, make_certificate, try_remove
-from .util import wait_for_condition
+from .util import add_async_tests, also_async, asynctest, echo
+from .util import make_certificate, try_remove, wait_for_condition
 
 
 def _echo_non_async(stdin, stdout, stderr=None):
@@ -684,6 +684,7 @@ class _TestTCPForwarding(_CheckForwarding):
             with self.assertRaises(asyncssh.ChannelOpenError):
                 await conn.open_connection(b'\xff', 0)
 
+    @also_async
     @asynctest
     async def test_server(self):
         """Test creating a remote listener"""
@@ -704,6 +705,7 @@ class _TestTCPForwarding(_CheckForwarding):
             async with conn.start_server(_listener, '', 0) as listener:
                 await self._check_local_connection(listener.get_port())
 
+    @also_async
     @asynctest
     async def test_server_open(self):
         """Test creating a remote listener which uses open_connection"""
@@ -737,6 +739,7 @@ class _TestTCPForwarding(_CheckForwarding):
                                          '', 0) as listener:
                 await self._check_local_connection(listener.get_port())
 
+    @also_async
     @asynctest
     async def test_server_failure(self):
         """Test failure in creating a remote listener"""
@@ -996,6 +999,7 @@ class _TestTCPForwarding(_CheckForwarding):
                 await maybe_wait_closed(writer)
                 await asyncio.sleep(0.1)
 
+    @also_async
     @asynctest
     async def test_forward_remote_port(self):
         """Test forwarding of a remote port"""
@@ -1012,6 +1016,7 @@ class _TestTCPForwarding(_CheckForwarding):
         server.close()
         await server.wait_closed()
 
+    @also_async
     @unittest.skipIf(sys.platform == 'win32',
                      'skip UNIX domain socket tests on Windows')
     @asynctest
@@ -1030,6 +1035,7 @@ class _TestTCPForwarding(_CheckForwarding):
 
         try_remove('local')
 
+    @also_async
     @asynctest
     async def test_forward_remote_specific_port(self):
         """Test forwarding of a specific remote port"""
@@ -1051,6 +1057,7 @@ class _TestTCPForwarding(_CheckForwarding):
         server.close()
         await server.wait_closed()
 
+    @also_async
     @asynctest
     async def test_forward_remote_port_failure(self):
         """Test failure of forwarding a remote port"""
@@ -1193,7 +1200,8 @@ class _TestTCPForwardingAcceptHandler(_CheckForwarding):
         await server.wait_closed()
 
 
-class _TestAsyncTCPForwarding(_TestTCPForwarding):
+@add_async_tests(_TestTCPForwarding)
+class _TestAsyncTCPForwarding(_CheckForwarding):
     """Unit tests for AsyncSSH TCP connection forwarding with async return"""
 
     @classmethod
@@ -1412,6 +1420,7 @@ class _TestUNIXForwarding(_CheckForwarding):
             with self.assertRaises(asyncssh.ChannelOpenError):
                 await conn.open_unix_connection(b'\xff')
 
+    @also_async
     @asynctest
     async def test_unix_server(self):
         """Test creating a remote UNIX listener"""
@@ -1428,6 +1437,7 @@ class _TestUNIXForwarding(_CheckForwarding):
 
         try_remove('echo')
 
+    @also_async
     @asynctest
     async def test_unix_server_open(self):
         """Test creating a UNIX listener which uses open_unix_connection"""
@@ -1461,6 +1471,7 @@ class _TestUNIXForwarding(_CheckForwarding):
 
         try_remove('echo')
 
+    @also_async
     @asynctest
     async def test_unix_server_failure(self):
         """Test failure in creating a remote UNIX listener"""
@@ -1537,6 +1548,7 @@ class _TestUNIXForwarding(_CheckForwarding):
                 await self._check_local_connection(listener.get_port(),
                                                    delay=0.1)
 
+    @also_async
     @asynctest
     async def test_forward_remote_path(self):
         """Test forwarding of a remote UNIX domain path"""
@@ -1555,6 +1567,7 @@ class _TestUNIXForwarding(_CheckForwarding):
         try_remove('echo')
         try_remove('local')
 
+    @also_async
     @asynctest
     async def test_forward_remote_path_to_port(self):
         """Test forwarding of a remote UNIX domain path to a local TCP port"""
@@ -1575,6 +1588,7 @@ class _TestUNIXForwarding(_CheckForwarding):
 
         try_remove('echo')
 
+    @also_async
     @asynctest
     async def test_forward_remote_path_failure(self):
         """Test failure of forwarding a remote UNIX domain path"""
@@ -1665,7 +1679,10 @@ class _TestUNIXForwarding(_CheckForwarding):
             upstream_listener.close()
 
 
-class _TestAsyncUNIXForwarding(_TestUNIXForwarding):
+@unittest.skipIf(sys.platform == 'win32',
+                 'skip UNIX domain socket tests on Windows')
+@add_async_tests(_TestUNIXForwarding)
+class _TestAsyncUNIXForwarding(_CheckForwarding):
     """Unit tests for AsyncSSH UNIX connection forwarding with async return"""
 
     @classmethod

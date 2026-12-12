@@ -441,15 +441,20 @@ class _AbortServer(Server):
 class _CloseDuringAuthServer(Server):
     """Server for testing connection close during long auth callback"""
 
+    def __init__(self, auth_started):
+        super().__init__()
+        self._auth_started = auth_started
+
     def password_auth_supported(self):
         """Return that password auth is supported"""
 
         return True
 
     async def validate_password(self, username, password):
-        """Delay validating password"""
+        """Wait for the client to close the connection"""
 
-        await asyncio.sleep(1)
+        self._auth_started.set()
+        await asyncio.Event().wait()
         return False # pragma: no cover - closed before we get here
 
 
@@ -833,7 +838,7 @@ class _TestConnection(ServerTestCase):
         with self.assertRaises(asyncio.TimeoutError):
             with patch('asyncio.BaseEventLoop.create_connection',
                        _slow_connect):
-                await asyncssh.connect('', connect_timeout=1)
+                await asyncssh.connect('', connect_timeout=0.1)
 
     @asynctest
     async def test_connect_timeout_exceeded_string(self):
@@ -842,7 +847,7 @@ class _TestConnection(ServerTestCase):
         with self.assertRaises(asyncio.TimeoutError):
             with patch('asyncio.BaseEventLoop.create_connection',
                        _slow_connect):
-                await asyncssh.connect('', connect_timeout='0m1s')
+                await asyncssh.connect('', connect_timeout='0m0.1s')
 
     @asynctest
     async def test_connect_timeout_exceeded_tunnel(self):
@@ -852,7 +857,7 @@ class _TestConnection(ServerTestCase):
             with patch('asyncio.BaseEventLoop.create_connection',
                        _slow_connect):
                 await asyncssh.listen(server_host_keys=['skey'],
-                                      tunnel='', connect_timeout=1)
+                                      tunnel='', connect_timeout=0.1)
 
     @asynctest
     async def test_invalid_connect_timeout(self):
@@ -3583,19 +3588,33 @@ class _TestConnectionAbort(ServerTestCase):
 class _TestDuringAuth(ServerTestCase):
     """Unit test for operations during auth"""
 
+    _auth_started = None
+
     @classmethod
     async def start_server(cls):
         """Start an SSH server which aborts connections during auth"""
 
-        return await cls.create_server(_CloseDuringAuthServer)
+        cls._auth_started = asyncio.Event()
+
+        def server_factory():
+            """Return an SSH server which never completes auth"""
+
+            return _CloseDuringAuthServer(cls._auth_started)
+
+        return await cls.create_server(server_factory)
 
     @asynctest
     async def test_close_during_auth(self):
         """Test connection close during long auth callback"""
 
-        with self.assertRaises(asyncio.TimeoutError):
-            await asyncio.wait_for(self.connect(username='user',
-                                                password=''), 0.5)
+        task = asyncio.ensure_future(self.connect(username='user',
+                                                  password=''))
+
+        await asyncio.wait_for(self._auth_started.wait(), 30)
+        task.cancel()
+
+        with self.assertRaises(asyncio.CancelledError):
+            await task
 
     @asynctest
     async def test_request_during_auth(self):

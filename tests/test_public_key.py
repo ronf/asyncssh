@@ -162,6 +162,8 @@ openssh_ciphers = (
 if chacha_available: # pragma: no branch
     openssh_ciphers += (('chacha20-poly1305@openssh.com', _openssh_available),)
 
+_fp_hashes = ('md5', 'sha1', 'sha256', 'sha384', 'sha512')
+
 
 def select_passphrase(cipher, pbe_version=0):
     """Randomize between string and bytes version of passphrase"""
@@ -204,6 +206,8 @@ class _TestPublicKey(TempDirTestCase):
         self.userx509 = None
         self.hostx509 = None
         self.otherx509 = None
+        self.keygen_fps = {}
+        self.first_key = True
 
     def make_certificate(self, *args, **kwargs):
         """Construct an SSH certificate"""
@@ -398,12 +402,11 @@ class _TestPublicKey(TempDirTestCase):
         self.assertEqual(keylist[0], newkey)
         self.assertEqual(keylist[1], newkey)
 
-        for hash_name in ('md5', 'sha1', 'sha256', 'sha384', 'sha512'):
+        for hash_name in _fp_hashes:
             fp = newkey.get_fingerprint(hash_name)
 
             if self.use_openssh: # pragma: no branch
-                keygen_fp = run(f'ssh-keygen -l -E {hash_name} -f sshpub')
-                self.assertEqual(fp, keygen_fp.decode('ascii').split()[1])
+                self.assertEqual(fp, self.keygen_fps[hash_name])
 
         with self.assertRaises(ValueError):
             newkey.get_fingerprint('xxx')
@@ -1189,14 +1192,14 @@ class _TestPublicKey(TempDirTestCase):
              b'-----BEGIN OPENSSH PRIVATE KEY-----\n' +
              binascii.b2a_base64(b''.join(
                  (b'openssh-key-v1\0', String('aes256-cbc'), String('bcrypt'),
-                  String(b''.join((String(16*b'\0'), UInt32(128)))), UInt32(1),
+                  String(b''.join((String(16*b'\0'), UInt32(1)))), UInt32(1),
                   String(''), String('')))) +
              b'-----END OPENSSH PRIVATE KEY-----'),
             ('Unexpected OpenSSH trailing data',
              b'-----BEGIN OPENSSH PRIVATE KEY-----\n' +
              binascii.b2a_base64(b''.join(
                  (b'openssh-key-v1\0', String('aes256-cbc'), String('bcrypt'),
-                  String(b''.join((String(16*b'\0'), UInt32(128)))), UInt32(1),
+                  String(b''.join((String(16*b'\0'), UInt32(1)))), UInt32(1),
                   String(''), String(''), String('xxx')))) +
              b'-----END OPENSSH PRIVATE KEY-----')
         ]
@@ -1681,6 +1684,9 @@ class _TestPublicKey(TempDirTestCase):
 
             with self.subTest(f'Export PKCS#1 PEM private ({cipher})'):
                 self.export_pkcs1_private('pem', cipher, legacy_args)
+
+            if not self.first_key:
+                break
 
     def check_pkcs1_public(self):
         """Check PKCS#1 public key format"""
@@ -2200,11 +2206,19 @@ class _TestPublicKey(TempDirTestCase):
                     alg_name, comment='comment', **kwargs)
                 self.privkey.write_private_key('priv', self.base_format)
 
+                self.first_key = (alg_name, kwargs) == self.generate_args[0]
+
                 self.pubkey = self.privkey.convert_to_public()
                 self.pubkey.set_comment('pub_comment')
 
                 self.pubkey.write_public_key('pub', self.base_format)
                 self.pubkey.write_public_key('sshpub', 'openssh')
+
+                if self.use_openssh: # pragma: no branch
+                    self.keygen_fps = {
+                        hash_name: run(f'ssh-keygen -l -E {hash_name} '
+                                       '-f sshpub').decode('ascii').split()[1]
+                        for hash_name in _fp_hashes}
 
                 self.privca = get_test_key(alg_name, 1, **kwargs)
                 self.privca.write_private_key('privca', self.base_format)
@@ -2257,13 +2271,27 @@ class _TestPublicKey(TempDirTestCase):
 
                     self.otherx509.write_certificate('otherx509')
 
-                self.check_encode_errors()
-                self.check_decode_errors()
-                self.check_sshkey_base_errors()
+                # Error handling, comments, and certificate options don't
+                # depend on the key size, exponent, or curve, so they only
+                # need to be checked once for each type of key
+
+                if self.first_key:
+                    self.check_encode_errors()
+                    self.check_decode_errors()
+                    self.check_sshkey_base_errors()
+                    self.check_comment()
+                    self.check_comment_line_breaks()
+                    self.check_certificate_options()
+
+                    for cert_type in (CERT_TYPE_USER, CERT_TYPE_HOST):
+                        self.check_certificate_errors(cert_type)
+
+                    if self.x509_supported:
+                        self.check_x509_certificate_errors()
+                        self.check_x509_certificate_subject()
+
                 self.check_sign_and_verify()
                 self.check_set_certificate()
-                self.check_comment()
-                self.check_comment_line_breaks()
 
                 if 'pkcs1' in self.private_formats:
                     self.check_pkcs1_private()
@@ -2284,17 +2312,10 @@ class _TestPublicKey(TempDirTestCase):
                 self.check_rfc4716_public()
                 self.check_rfc4716_certificate()
 
-                self.check_certificate_options()
-
-                for cert_type in (CERT_TYPE_USER, CERT_TYPE_HOST):
-                    self.check_certificate_errors(cert_type)
-
                 if self.x509_supported:
                     self.check_der_x509_certificate()
                     self.check_pem_x509_certificate()
                     self.check_openssh_x509_certificate()
-                    self.check_x509_certificate_errors()
-                    self.check_x509_certificate_subject()
 
 
 class TestDSA(_TestPublicKey):
