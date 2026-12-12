@@ -200,6 +200,18 @@ class _TestAuthorizedKeys(TempDirTestCase):
                                             '1.2.3.4', None, False)
                 self.assertEqual(result, expected)
 
+    def test_escaped_quotes_before_restriction(self):
+        """Test options after a value with an escaped quote are enforced"""
+
+        auth_keys = self.build_keys([r'command="a\\"b",from="1.2.3.4",'
+                                     r'environment="X=c\\"d"'])
+
+        for client_addr, match in (('1.2.3.4', True), ('1.2.3.5', False)):
+            with self.subTest(client_addr=client_addr):
+                result = auth_keys.validate(self.imported_keylist[0],
+                                            client_addr, client_addr)
+                self.assertEqual(result is not None, match)
+
     def test_file(self):
         """Test reading authorized keys from file"""
 
@@ -234,6 +246,19 @@ class _TestAuthorizedKeys(TempDirTestCase):
         result, _ = auth_keys.validate_x509(
             self.imported_certlist[0], '1.2.3.4', '1.2.3.4')
         self.assertIsNone(result)
+
+    @unittest.skipUnless(x509_available, 'X.509 not available')
+    def test_subject_option_escaped_comma(self):
+        """Test match on X.509 subject in options with an escaped comma"""
+
+        subject = r'O=Foo\, Inc,CN=cert'
+        key = get_test_key('ssh-rsa')
+        cert = key.generate_x509_user_certificate(key, subject)
+
+        auth_keys = asyncssh.import_authorized_keys(
+            f'subject="{subject}" ' + cert.export_certificate().decode('ascii'))
+        result, _ = auth_keys.validate_x509(cert, '1.2.3.4', '1.2.3.4')
+        self.assertIsNotNone(result)
 
     @unittest.skipUnless(x509_available, 'X.509 not available')
     def test_cert_authority_with_subject(self):
@@ -301,7 +326,10 @@ class _TestAuthorizedKeys(TempDirTestCase):
             ('Quote in unquoted value', 'command=a"b"'),
             ('Quote after quoted value', 'command="a""b"'),
             ('Data after quoted value', 'command="a"b,from="1.2.3.4"'),
-            ('Backslash after quoted value', 'command="a"\\"b"')
+            ('Backslash after quoted value', 'command="a"\\"b"'),
+            ('Backslash before end quote', r'command="C:\\"'),
+            ('Backslash before multiple end quotes',
+             r'environment="A=C:\\",from="1.2.3.4",command="b\\"')
         )
 
         for msg, options in tests:
