@@ -363,6 +363,7 @@ class SSHServer:
                by the client. Otherwise, it is the verified hostname of
                the client's IP address if ``rdns_lookup`` is set and such
                a hostname is available, or the client's IP address.
+               Hostnames are always passed in lowercase.
            :param client_username:
                The username of the user on the client host
            :type username: `str`

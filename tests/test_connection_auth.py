@@ -1342,6 +1342,14 @@ class _TestHostBasedAuthTrustedHostChange(ServerTestCase):
             pass
 
     @asynctest
+    async def test_trusted_host_case(self):
+        """Test a mixed-case trusted client host is lowercased"""
+
+        async with self.connect(username='user', client_host_keys='ckey',
+                                client_host='Host2', client_username='user'):
+            pass
+
+    @asynctest
     async def test_trusted_host_change(self):
         """Test trust in one host's key not carrying over to another host"""
 

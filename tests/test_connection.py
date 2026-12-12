@@ -4837,6 +4837,21 @@ class _TestCanonicalizeHost(ServerTestCase):
             self.assertEqual(conn.get_extra_info('host'), 'cname.test')
 
     @asynctest
+    async def test_canonical_domain_case(self):
+        """Test hostname canonicalization with a mixed-case domain"""
+
+        for host_pat, result in (('*.Test', 'cname.test'),
+                                 ('*,!testcname.test', 'testcname.test')):
+            with self.subTest(host_pat=host_pat):
+                async with self.connect('testcname',
+                                        known_hosts=(['skey.pub'], [], []),
+                                        canonicalize_hostname=True,
+                                        canonical_domains=['Test'],
+                                        canonicalize_permitted_cnames= \
+                                            [(host_pat, '*.test')]) as conn:
+                    self.assertEqual(conn.get_extra_info('host'), result)
+
+    @asynctest
     async def test_bad_cname_rules(self):
         """Test hostname canonicalization with bad cname rules"""
 

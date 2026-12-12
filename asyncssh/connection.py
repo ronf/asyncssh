@@ -574,12 +574,10 @@ async def _canonicalize_host(loop: asyncio.AbstractEventLoop,
 
     logger.debug1('Beginning hostname canonicalization')
 
-    host = host.lower()
-
     for domain in options.canonical_domains:
         logger.debug1('  Checking domain %s', domain)
 
-        canon_host = f'{host}.{domain}'
+        canon_host = f'{host}.{domain}'.lower()
 
         try:
             addrinfo = await loop.getaddrinfo(
@@ -7120,7 +7118,7 @@ class SSHServerConnection(SSHConnection):
             client_host = client_host[:-1]
 
         if self._trust_client_host:
-            resolved_host = client_host
+            resolved_host = _lowercase_host(client_host)
         else:
             if self._rdns_lookup:
                 resolved_host = await self._resolve_peer_host()
