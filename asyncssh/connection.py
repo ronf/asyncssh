@@ -121,8 +121,8 @@ from .misc import ProtocolNotSupported, ServiceNotAvailable
 from .misc import TermModesArg, TermSizeArg
 from .misc import async_context_manager, construct_disc_error, encode_env
 from .misc import encode_env_patterns, get_symbol_names, ip_address
-from .misc import lookup_env, map_handler_name, parse_byte_count
-from .misc import parse_time_interval, split_args
+from .misc import lookup_env, lowercase_host, map_handler_name
+from .misc import parse_byte_count, parse_time_interval, split_args
 
 from .packet import Boolean, Byte, NameList, String, UInt32, PacketDecodeError
 from .packet import SSHPacket, SSHPacketHandler, SSHPacketLogger
@@ -537,17 +537,6 @@ def _get_max_rekey_bytes(blocksize: int) -> Optional[int]:
         return _MAX_SMALL_BLOCK_REKEY_BYTES
     else:
         return None
-
-
-def _lowercase_host(host: str) -> str:
-    """Convert a host name to lowercase, leaving IP addresses unchanged"""
-
-    try:
-        ip_address(host)
-    except ValueError:
-        return host.lower()
-    else:
-        return host
 
 
 async def _canonicalize_host(loop: asyncio.AbstractEventLoop,
@@ -7119,7 +7108,7 @@ class SSHServerConnection(SSHConnection):
             client_host = client_host[:-1]
 
         if self._trust_client_host:
-            resolved_host = _lowercase_host(client_host)
+            resolved_host = lowercase_host(client_host)
         else:
             if self._rdns_lookup:
                 resolved_host = await self._resolve_peer_host()
@@ -8669,7 +8658,7 @@ class SSHConnectionOptions(Options, Generic[_Options]):
         self.version = _validate_version(version)
 
         self.orig_host = host
-        self.host = _lowercase_host(cast(str, config.get('Hostname', host)))
+        self.host = lowercase_host(cast(str, config.get('Hostname', host)))
         self.port = cast(int, port if port != () else
             config.get('Port', DEFAULT_PORT))
 

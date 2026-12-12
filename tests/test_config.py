@@ -688,6 +688,25 @@ class _TestClientConfig(_TestConfig):
                          '/home/user newhost thishost thishost.local '
                          'host 2222 newuser user')
 
+    def test_percent_expansion_host_case(self):
+        """Test host names other than the original host are lowercased"""
+
+        for config_data, host, result in (
+                ('', 'Host', 'host Host'),
+                ('Hostname New%h\n', 'Host', 'newhost Host'),
+                ('', 'FE80::1%Eth0', 'FE80::1%Eth0 FE80::1%Eth0')):
+            with self.subTest(config_data=config_data, host=host):
+                config = self._parse_config(
+                    config_data + 'RemoteCommand %h %n', host=host)
+
+                self.assertEqual(config.get('RemoteCommand'), result)
+
+        conn_hash = self._parse_config('RemoteCommand %C', host='host')
+        config = self._parse_config('RemoteCommand %C', host='Host')
+
+        self.assertEqual(config.get('RemoteCommand'),
+                         conn_hash.get('RemoteCommand'))
+
     @unittest.skipUnless(hasattr(os, 'getuid'), 'UID not available')
     def test_uid_percent_expansion(self):
         """Test UID token percent expansion where available"""
@@ -770,7 +789,7 @@ class _TestClientConfig(_TestConfig):
         finally:
             del os.environ['ASYNCSSH_TEST_TOKEN']
 
-        self.assertEqual(config.get('IdentityAgent'), '${HOME}%p%h')
+        self.assertEqual(config.get('IdentityAgent'), '${home}%p%h')
 
     def test_multiple_files_not_reexpanded(self):
         """Test values aren't expanded again when loading multiple files"""
@@ -797,7 +816,7 @@ class _TestClientConfig(_TestConfig):
                     config = self._load_config(config_paths, host=host)
 
                     self.assertEqual(config.get('ProxyCommand'),
-                                     ['prog', host, 'newuser'])
+                                     ['prog', host.lower(), 'newuser'])
                     self.assertEqual(config.get('IdentityFile'), ['id_%h'])
 
     def test_last_config_not_reexpanded(self):
@@ -812,7 +831,7 @@ class _TestClientConfig(_TestConfig):
         config = self._load_config('config2', last_config=last_config,
                                    host='x${HOME}y')
 
-        self.assertEqual(config.get('ProxyCommand'), ['prog', 'x${HOME}y'])
+        self.assertEqual(config.get('ProxyCommand'), ['prog', 'x${home}y'])
         self.assertEqual(config.get('Port'), 2222)
 
     def test_remote_command_unsafe_tokens(self):

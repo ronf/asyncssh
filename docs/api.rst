@@ -1714,11 +1714,11 @@ The following client config token expansions are currently supported:
   %%    Literal '%'
   %C    SHA-1 Hash of connection info (local host, host, port, user)
   %d    Local user's home directory
-  %h    Remote host
+  %h    Remote host (in lowercase, unless it is an IP address)
   %i    Local uid (UNIX-only)
   %L    Short local hostname (without the domain)
   %l    Local hostname (including the domain)
-  %n    Original remote host
+  %n    Original remote host, as specified
   %p    Remote port
   %r    Remote username
   %u    Local username

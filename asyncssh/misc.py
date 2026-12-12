@@ -325,6 +325,17 @@ def ip_network(addr: str) -> IPNetwork:
     return ipaddress.ip_network(_normalize_scoped_ip(addr) + mask)
 
 
+def lowercase_host(host: str) -> str:
+    """Convert a host name to lowercase, leaving IP addresses unchanged"""
+
+    try:
+        ip_address(host)
+    except ValueError:
+        return host.lower()
+    else:
+        return host
+
+
 def open_file(filename: FilePath, mode: str, buffering: int = -1,
               opener: Optional[Callable[[str, int], int]] = None) -> IO[bytes]:
     """Open a file with home directory expansion"""

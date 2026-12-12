@@ -37,7 +37,7 @@ from typing import Sequence, Set, Tuple, Union, cast
 from .constants import DEFAULT_PORT
 from .logging import logger
 from .misc import DefTuple, FilePath, IllegalUserName, ip_address
-from .misc import split_args
+from .misc import lowercase_host, split_args
 from .pattern import HostPatternList, WildcardPatternList
 
 try:
@@ -821,7 +821,8 @@ class SSHClientConfig(SSHConfig):
         idx = local_host.find('.')
         short_local_host = local_host if idx < 0 else local_host[:idx]
 
-        host = cast(str, self._options.get('Hostname', self._orig_host))
+        host = lowercase_host(cast(str, self._options.get('Hostname',
+                                                          self._orig_host)))
         port = str(self._options.get('Port', DEFAULT_PORT))
         user = cast(str, self._options.get('User') or self._local_user)
         home = os.path.expanduser('~')
