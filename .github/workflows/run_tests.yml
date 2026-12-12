@@ -7,6 +7,7 @@ permissions:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       matrix:
         python-version: ["3.10"]
@@ -22,12 +23,29 @@ jobs:
       - name: Run bandit
         run: uvx tox -e bandit
 
+  static-checks:
+    name: Run ${{ matrix.check }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [mypy, pylint]
+    steps:
+      - name: Checkout asyncssh
+        uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+      - name: Install Kerberos headers
+        run: |
+          sudo apt update
+          sudo apt install -y --no-install-recommends libkrb5-dev
+      - name: Run ${{ matrix.check }}
+        run: uvx --python 3.15 tox -e ${{ matrix.check }}
+
   run-tests:
     needs: lint
     name: Run tests
-    permissions:
-      contents: read
-      actions: write
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -36,7 +54,8 @@ jobs:
 
     runs-on: ${{ matrix.os }}
     env:
-      liboqs_version: '0.10.1'
+      liboqs_version: '0.17.0'
+      liboqs_algs: KEM_ml_kem_768;KEM_ml_kem_1024;KEM_ntruprime_sntrup761
       nettle_version: nettle_3.10.1_release_20241230
       nettle4_version: '4.0'
       nettle4_sha256: 3addbc00da01846b232fb3bc453538ea5468da43033f21bb345cb1e9073f5094
@@ -77,10 +96,11 @@ jobs:
           openssl list -provider default -provider legacy -providers
 
       - name: Set up ccache for liboqs (Linux)
-        uses: hendrikmuhs/ccache-action@v1.2.25
+        uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         if: ${{ runner.os == 'Linux' }}
         with:
-          key: liboqs-cache-${{ matrix.os }}
+          key: liboqs-${{ env.liboqs_version }}-${{ matrix.os }}
+          append-timestamp: false
 
       - name: Install Linux dependencies
         if: ${{ runner.os == 'Linux' }}
@@ -135,7 +155,7 @@ jobs:
         if: ${{ runner.os == 'Linux' }}
         working-directory: liboqs
         run: |
-          cmake -GNinja -Bbuild . -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_SHARED_LIBS=ON -DOQS_BUILD_ONLY_LIB=ON -DOQS_DIST_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          cmake -GNinja -Bbuild . -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_SHARED_LIBS=ON -DOQS_BUILD_ONLY_LIB=ON -DOQS_DIST_BUILD=ON "-DOQS_MINIMAL_BUILD=${{ env.liboqs_algs }}" -DCMAKE_C_COMPILER_LAUNCHER=ccache
           cmake --build build
           sudo cmake --install build
 
@@ -161,7 +181,7 @@ jobs:
         shell: pwsh
         working-directory: liboqs
         run: |
-          cmake -GNinja -Bbuild . -DBUILD_SHARED_LIBS=ON -DOQS_BUILD_ONLY_LIB=ON -DOQS_DIST_BUILD=ON
+          cmake -GNinja -Bbuild . -DBUILD_SHARED_LIBS=ON -DOQS_BUILD_ONLY_LIB=ON -DOQS_DIST_BUILD=ON "-DOQS_MINIMAL_BUILD=${{ env.liboqs_algs }}"
           cmake --build build
           cp build\bin\oqs.dll "$env:Python_ROOT_DIR"
 
@@ -176,6 +196,24 @@ jobs:
       - name: Install Python dependencies
         run: pip install tox
 
+      - name: Check nettle version
+        shell: python
+        working-directory: asyncssh
+        run: |
+          import sys, platform, subprocess
+          V = sys.version_info
+          p = platform.system().lower()
+          env = f'py{V.major}{V.minor}-{p}'
+          expected = 4 if V >= (3, 15) else 3
+          check = (
+              'import sys; from asyncssh.crypto import umac; '
+              'found = umac._nettle_version if umac._nettle else None; '
+              'print("Loaded nettle version", found, "from", umac._nettle); '
+              f'sys.exit(found != {expected})')
+          subprocess.run(['tox', 'run', '-e', env, '--notest'], check=True)
+          subprocess.run(['tox', 'exec', '-e', env, '--',
+                          'python', '-c', check], check=True)
+
       - name: Run tests
         shell: python
         working-directory: asyncssh
@@ -188,6 +226,7 @@ jobs:
               check=True)
 
       - name: Upload coverage data
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: coverage-${{ matrix.os }}-${{ matrix.python-version }}
@@ -197,10 +236,10 @@ jobs:
 
   merge-coverage:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     needs: run-tests
     if: ${{ always() }}
-    permissions:
-      actions: write
+    permissions: {}
     steps:
       - name: Merge coverage
         uses: actions/upload-artifact/merge@v7
@@ -212,6 +251,7 @@ jobs:
   report-coverage:
     name: Report coverage
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     needs: merge-coverage
     if: ${{ always() }}
     permissions:
@@ -220,6 +260,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
       - uses: actions/download-artifact@v8
         with:
           name: coverage
@@ -234,7 +276,7 @@ jobs:
             sqlite3 "$f" "update file set path = replace(path, '\\', '/');"
           done
           tox -e report
-      - uses: codecov/codecov-action@v7
+      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           files: coverage.xml
           token: ${{ secrets.CODECOV_TOKEN }}

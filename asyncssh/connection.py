@@ -2017,7 +2017,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         """Reserve a channel number chosen by the peer"""
 
         if send_chan in self._send_chans:
-            raise ProtocolError('Channel number %d already in use' % send_chan)
+            raise ProtocolError(f'Channel number {send_chan} already in use')
 
         self._send_chans.add(send_chan)
 
@@ -3468,7 +3468,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
             raise ProtocolError('Invalid maximum packet size')
 
         if send_chan in self._send_chans:
-            raise ProtocolError('Channel number %d already in use' % send_chan)
+            raise ProtocolError(f'Channel number {send_chan} already in use')
 
         try:
             chantype = chantype_bytes.decode('ascii')
