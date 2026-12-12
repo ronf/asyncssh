@@ -325,10 +325,12 @@ def ip_network(addr: str) -> IPNetwork:
     return ipaddress.ip_network(_normalize_scoped_ip(addr) + mask)
 
 
-def open_file(filename: FilePath, mode: str, buffering: int = -1) -> IO[bytes]:
+def open_file(filename: FilePath, mode: str, buffering: int = -1,
+              opener: Optional[Callable[[str, int], int]] = None) -> IO[bytes]:
     """Open a file with home directory expansion"""
 
-    return open(Path(filename).expanduser(), mode, buffering=buffering)
+    return open(Path(filename).expanduser(), mode,
+                buffering=buffering, opener=opener)
 
 
 @overload
@@ -350,10 +352,21 @@ def read_file(filename, mode = 'rb'):
         return f.read()
 
 
-def write_file(filename: FilePath, data: bytes, mode: str = 'wb') -> int:
-    """Write or append to a file with home directory expansion"""
+def write_file(filename: FilePath, data: bytes, mode: str = 'wb',
+               perms: int = 0o666) -> int:
+    """Write or append to a file with home directory expansion
 
-    with open_file(filename, mode) as f:
+       Permissions are only applied when a new file is created, and
+       are further restricted by the process umask.
+
+    """
+
+    def opener(path: str, flags: int) -> int:
+        """Open a file, setting permissions if it is created"""
+
+        return os.open(path, flags, perms)
+
+    with open_file(filename, mode, opener=opener) as f:
         return f.write(data)
 
 

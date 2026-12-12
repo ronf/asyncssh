@@ -1321,6 +1321,10 @@ class SSHKey:
            This method is a simple wrapper around :meth:`export_private_key`
            which writes the exported key data to a file.
 
+           If the file doesn't already exist, it is created with
+           permissions which only allow access by its owner. The
+           permissions on an existing file are left unchanged.
+
            :param filename:
                The filename to write the private key to.
            :param \\*args,\\ \\*\\*kwargs:
@@ -1330,7 +1334,8 @@ class SSHKey:
 
         """
 
-        write_file(filename, self.export_private_key(*args, **kwargs))
+        write_file(filename, self.export_private_key(*args, **kwargs),
+                   perms=0o600)
 
     def write_public_key(self, filename: FilePath, *args, **kwargs) -> None:
         """Write a public key to a file in the requested format
@@ -1355,6 +1360,10 @@ class SSHKey:
            This method is a simple wrapper around :meth:`export_private_key`
            which appends the exported key data to an existing file.
 
+           If the file doesn't already exist, it is created with
+           permissions which only allow access by its owner. The
+           permissions on an existing file are left unchanged.
+
            :param filename:
                The filename to append the private key to.
            :param \\*args,\\ \\*\\*kwargs:
@@ -1364,7 +1373,8 @@ class SSHKey:
 
         """
 
-        write_file(filename, self.export_private_key(*args, **kwargs), 'ab')
+        write_file(filename, self.export_private_key(*args, **kwargs), 'ab',
+                   perms=0o600)
 
     def append_public_key(self, filename: FilePath, *args, **kwargs) -> None:
         """Append a public key to a file in the requested format

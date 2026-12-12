@@ -32,6 +32,7 @@ from datetime import datetime
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import unittest
@@ -2469,6 +2470,33 @@ def _openssh_private(alg, key_data):
 
 class _TestPublicKeyTopLevel(TempDirTestCase):
     """Top-level public key module tests"""
+
+    @unittest.skipIf(sys.platform == 'win32', 'skip permission tests on Windows')
+    def test_key_file_permissions(self):
+        """Test permissions on newly created and existing key files"""
+
+        def check_perms(write, perms):
+            """Check permissions on a file after writing to it"""
+
+            write('key')
+            self.assertEqual(stat.S_IMODE(os.stat('key').st_mode), perms)
+
+        key = asyncssh.generate_private_key('ecdsa-sha2-nistp256')
+
+        self.addCleanup(os.umask, os.umask(0o022))
+
+        for write, perms in ((key.write_private_key, 0o600),
+                             (key.append_private_key, 0o600),
+                             (key.write_public_key, 0o644),
+                             (key.append_public_key, 0o644)):
+            with self.subTest('New file', method=write.__name__):
+                check_perms(write, perms)
+
+            with self.subTest('Existing file', method=write.__name__):
+                os.chmod('key', 0o640)
+                check_perms(write, 0o640)
+
+            os.remove('key')
 
     def test_public_key(self):
         """Test public key top-level functions"""
