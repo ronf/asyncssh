@@ -789,10 +789,10 @@ def register_algorithms() -> None:
             register_kex_alg(b'mlkem768x25519-sha256', _KexHybridECDH,
                              sha256, (MLKEM, b'mlkem768', Curve25519DH), True)
 
-        register_kex_alg(b'mlkem768nistp256-sha256', _KexHybridECDH, sha256,
-                         (MLKEM, b'mlkem768', ECDH, b'nistp256'), True)
         register_kex_alg(b'mlkem1024nistp384-sha384', _KexHybridECDH, sha384,
                          (MLKEM, b'mlkem1024', ECDH, b'nistp384'), True)
+        register_kex_alg(b'mlkem768nistp256-sha256', _KexHybridECDH, sha256,
+                         (MLKEM, b'mlkem768', ECDH, b'nistp256'), True)
 
     if curve25519_available: # pragma: no branch
         if sntrup_available: # pragma: no branch
