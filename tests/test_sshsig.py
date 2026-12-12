@@ -202,6 +202,8 @@ class _TestSSHSIG(TempDirTestCase):
 
         tests = (
             ('No valid entries', '\n'),
+            ('Missing end quote', '* xxx="a\n'),
+            ('Data after quoted value', '* xxx="a"b\n'),
             ('Missing key', '*\n'),
             ('Bad key', '* xxx\n'),
             ('Unbalanced quote', '* xxx"\n'),

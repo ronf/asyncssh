@@ -274,10 +274,29 @@ class _TestAuthorizedKeys(TempDirTestCase):
             ('Environment missing equals', 'environment="FOO"\n'),
             ('Environment missing variable name', 'environment="=xxx"\n'),
             ('PermitOpen missing colon', 'permitopen="xxx"\n'),
-            ('PermitOpen non-integer port', 'permitopen="xxx:yyy"\n')
+            ('PermitOpen non-integer port', 'permitopen="xxx:yyy"\n'),
+            ('Missing end quote', 'command="xxx\n')
         )
 
         for msg, data in tests:
             with self.subTest(msg):
                 with self.assertRaises(ValueError):
                     asyncssh.import_authorized_keys(data)
+
+    def test_misplaced_quotes(self):
+        """Test misplaced quotes in options before a valid key"""
+
+        tests = (
+            ('Quote before option name', '"pty"'),
+            ('Quote in option name', 'fr"om"="1.2.3.4"'),
+            ('Quote after flag', 'pty""'),
+            ('Quote in unquoted value', 'command=a"b"'),
+            ('Quote after quoted value', 'command="a""b"'),
+            ('Data after quoted value', 'command="a"b,from="1.2.3.4"'),
+            ('Backslash after quoted value', 'command="a"\\"b"')
+        )
+
+        for msg, options in tests:
+            with self.subTest(msg):
+                with self.assertRaisesRegex(ValueError, 'quote in options'):
+                    self.build_keys([options])

@@ -638,20 +638,35 @@ class OptionsParser:
             self._set_flag(option.lower())
 
     def _parse_options(self, line: str) -> str:
-        """Parse options in this entry"""
+        """Parse options in this entry
+
+           As in OpenSSH, quotes are only allowed around an entire
+           option value. Otherwise, a misplaced quote could cause
+           later options to be treated as part of an earlier value.
+
+        """
 
         idx = 0
         quoted = False
+        closed = False
         escaped = False
         option = ''
 
         for idx, ch in enumerate(line):
+            if closed and ch not in ', \t':
+                raise ValueError('Unexpected data after quote in options')
+
             if escaped:
                 option += ch
                 escaped = False
             elif ch == '\\':
                 escaped = True
             elif ch == '"':
+                if quoted:
+                    closed = True
+                elif option.partition('=')[1:] != ('=', ''):
+                    raise ValueError('Unexpected quote in options')
+
                 quoted = not quoted
             elif quoted:
                 option += ch
@@ -660,6 +675,7 @@ class OptionsParser:
             elif ch == ',':
                 self._add_option(option)
                 option = ''
+                closed = False
             else:
                 option += ch
 
