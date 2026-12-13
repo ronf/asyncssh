@@ -3393,13 +3393,9 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         msg_bytes = packet.get_string()
         lang_bytes = packet.get_string()
 
-        # Work around an extra NUL byte appearing in the user
-        # auth banner message in some versions of cryptlib
-        if b'cryptlib' in self._server_version and \
-                packet.get_remaining_payload() == b'\0': # pragma: no cover
-            packet.get_byte()
-
-        packet.check_end()
+        # Like OpenSSH, ignore any data after the language tag. Some
+        # servers add extra bytes there (such as a NUL byte in some
+        # versions of cryptlib), and the banner is informational only.
 
         try:
             msg = self._decode_utf8(msg_bytes)

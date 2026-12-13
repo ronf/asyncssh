@@ -478,6 +478,27 @@ class _InvalidAuthBannerServer(Server):
         return False
 
 
+class _TrailingDataAuthBannerServer(Server):
+    """Server for testing auth banner with data after the language tag"""
+
+    def begin_auth(self, username):
+        """Send an auth banner with extra data after the language tag"""
+
+        self._conn.send_packet(MSG_USERAUTH_BANNER, String('banner'),
+                               String('en'), b'\x00extra')
+        return False
+
+
+class _TruncatedAuthBannerServer(Server):
+    """Server for testing auth banner without a language tag"""
+
+    def begin_auth(self, username):
+        """Send an auth banner which ends before the language tag"""
+
+        self._conn.send_packet(MSG_USERAUTH_BANNER, String('banner'))
+        return False
+
+
 class _AuthBannerRecordingClient(asyncssh.SSHClient):
     """Client which records auth banner"""
 
@@ -4084,6 +4105,41 @@ class _TestInvalidAuthBanner(ServerTestCase):
                 self.assertEqual(client.auth_banner,
                                  b'\xff'.decode('utf-8', errors))
 
+
+class _TestTrailingDataAuthBanner(ServerTestCase):
+    """Unit test for auth banner with data after the language tag"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which sends an auth banner with extra data"""
+
+        return await cls.create_server(_TrailingDataAuthBannerServer)
+
+    @asynctest
+    async def test_trailing_data_auth_banner(self):
+        """Test server sending data after the language tag in auth banner"""
+
+        conn, client = await self.create_connection(_AuthBannerRecordingClient)
+
+        async with conn:
+            self.assertEqual(client.auth_banner, 'banner')
+
+
+class _TestTruncatedAuthBanner(ServerTestCase):
+    """Unit test for auth banner without a language tag"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which sends a truncated auth banner"""
+
+        return await cls.create_server(_TruncatedAuthBannerServer)
+
+    @asynctest
+    async def test_truncated_auth_banner(self):
+        """Test server sending an auth banner without a language tag"""
+
+        with self.assertRaises(asyncssh.ProtocolError):
+            await self.connect()
 
 
 class _TestExpiredServerHostCertificate(ServerTestCase):
