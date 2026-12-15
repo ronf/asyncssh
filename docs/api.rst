@@ -2058,6 +2058,9 @@ Supported options are:
     An indicator that this entry's key is only valid before the specified
     time. See :ref:`SpecifyingTimeValues` for allowed time specifications.
 
+As in OpenSSH, an unknown option or an option which is specified more than
+once on the same line is an error and results in a :exc:`ValueError`.
+
 SSHSIG classes/functions
 ------------------------
 

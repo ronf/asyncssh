@@ -55,6 +55,8 @@ class SSHAllowedSignersEntry(OptionsParser):
     def __init__(self, line: str):
         super().__init__()
 
+        self._bad_option: Optional[str] = None
+
         try:
             principals, line = line.split(None, 1)
         except ValueError:
@@ -71,6 +73,11 @@ class SSHAllowedSignersEntry(OptionsParser):
         line = self._parse_options(line)
         self.key = import_public_key(line)
 
+        # Report a bad option only after the key imports, so that a line
+        # with a key type which isn't supported is still skipped
+        if self._bad_option:
+            raise ValueError(self._bad_option)
+
     def _set_pattern(self, option: str, value: str) -> None:
         """Set an option with a wildcard pattern value"""
 
@@ -86,6 +93,29 @@ class SSHAllowedSignersEntry(OptionsParser):
         'valid-after':  _set_time,
         'valid-before': _set_time
     }
+
+    def _add_option(self, option: str) -> None:
+        """Add an option, noting any which OpenSSH would reject
+
+           Unlike authorized_keys, the set of allowed_signers options is
+           closed. As in OpenSSH, an unknown option, an option with the
+           wrong form, or an option which is repeated is an error, so a
+           misspelled restriction can't silently leave a key unrestricted.
+
+        """
+
+        name, equals, _ = option.partition('=')
+        name = name.lower()
+
+        if name and not self._bad_option:
+            if name == 'cert-authority' and not equals:
+                pass
+            elif name not in self._handlers or not equals:
+                self._bad_option = f'Invalid allowed_signers option: {name}'
+            elif name in self.options:
+                self._bad_option = f'Duplicate allowed_signers option: {name}'
+
+        super()._add_option(option)
 
     def match_options(self, principal: str, namespace: str):
         """Match options in entry"""
