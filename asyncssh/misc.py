@@ -628,10 +628,6 @@ class OptionsParser:
             option, value = option.split('=', 1)
             option = option.lower()
 
-            if self.options.get(option) is True:
-                raise ValueError(f'Option {option} specified both with '
-                                 'and without a value')
-
             handler = self._handlers.get(option)
             if handler:
                 handler(self, option, value)
