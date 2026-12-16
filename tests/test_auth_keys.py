@@ -288,6 +288,25 @@ class _TestAuthorizedKeys(TempDirTestCase):
                 with self.assertRaises(ValueError):
                     self.build_keys((options,))
 
+    def test_missing_option_values(self):
+        """Test error on options missing a required value"""
+
+        for option in ('command', 'environment', 'expiry-time', 'from',
+                       'permitlisten', 'permitopen', 'principals', 'subject',
+                       'From', 'from="1.2.3.4",from', 'from,from="1.2.3.4"'):
+            with self.subTest(option=option):
+                with self.assertRaisesRegex(ValueError, 'Missing value'):
+                    self.build_keys((option,))
+
+    def test_mixed_option_values(self):
+        """Test error on options specified with and without a value"""
+
+        for options in ('xxx,xxx="a"', 'xxx="a",xxx', 'XXX="a",xxx',
+                        'restrict,no-pty="a"'):
+            with self.subTest(options=options):
+                with self.assertRaisesRegex(ValueError, 'both with'):
+                    self.build_keys((options,))
+
     def test_invalid_from_cidr(self):
         """Test error on invalid CIDR pattern in from option"""
 

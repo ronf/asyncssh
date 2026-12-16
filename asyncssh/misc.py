@@ -617,7 +617,9 @@ class OptionsParser:
         """Add an option value
 
            As in OpenSSH, option names are case-insensitive. They
-           are stored in lowercase.
+           are stored in lowercase. Options which have a handler
+           must have a value. Other options can be specified either
+           with or without a value, but not both.
 
         """
 
@@ -631,11 +633,22 @@ class OptionsParser:
             handler = self._handlers.get(option)
             if handler:
                 handler(self, option, value)
+            elif self.options.get(option) is True:
+                raise ValueError(f'Option {option} specified both with '
+                                 'and without a value')
             else:
                 values = cast(List[str], self.options.setdefault(option, []))
                 values.append(value)
         else:
-            self._set_flag(option.lower())
+            option = option.lower()
+
+            if option in self._handlers:
+                raise ValueError(f'Missing value for option {option}')
+            elif isinstance(self.options.get(option), list):
+                raise ValueError(f'Option {option} specified both with '
+                                 'and without a value')
+
+            self._set_flag(option)
 
     def _parse_options(self, line: str) -> str:
         """Parse options in this entry
