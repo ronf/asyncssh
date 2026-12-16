@@ -3393,9 +3393,9 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         msg_bytes = packet.get_string()
         lang_bytes = packet.get_string()
 
-        # Like OpenSSH, ignore any data after the language tag. Some
-        # servers add extra bytes there (such as a NUL byte in some
-        # versions of cryptlib), and the banner is informational only.
+        # Ignore any data after the language tag, like OpenSSH does.
+        # Some servers add extra bytes there (such as a NUL byte in
+        # some versions of cryptlib), and the banner is informational.
 
         try:
             msg = self._decode_utf8(msg_bytes)
