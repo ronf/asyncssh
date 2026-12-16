@@ -224,6 +224,7 @@ class _TestSSHSIG(TempDirTestCase):
             ('Misspelled valid-before', 'valid_before=29990101Z'),
             ('Unknown option', 'xxx="a"'),
             ('Unknown flag', 'xxx'),
+            ('Unknown flag then value', 'xxx,xxx="a"'),
             ('Namespaces without value', 'namespaces'),
             ('Valid-after without value', 'valid-after'),
             ('Cert-authority with value', 'cert-authority="a"'),
@@ -259,7 +260,9 @@ class _TestSSHSIG(TempDirTestCase):
                 ('Option and unknown key type',
                  '* namespaces="file" ssh-xxx AAAAB3NzaC1\n'),
                 ('Bad option and unknown key type',
-                 '* xxx="a" ssh-xxx AAAAB3NzaC1\n')):
+                 '* xxx="a" ssh-xxx AAAAB3NzaC1\n'),
+                ('Bad flag then value and unknown key type',
+                 '* xxx,xxx="a" ssh-xxx AAAAB3NzaC1\n')):
             with self.subTest(msg):
                 signers = asyncssh.import_allowed_signers(line + good)
 

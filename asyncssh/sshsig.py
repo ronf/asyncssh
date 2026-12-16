@@ -115,7 +115,8 @@ class SSHAllowedSignersEntry(OptionsParser):
             elif name in self.options:
                 self._bad_option = f'Duplicate allowed_signers option: {name}'
 
-        super()._add_option(option)
+        if not self._bad_option:
+            super()._add_option(option)
 
     def match_options(self, principal: str, namespace: str):
         """Match options in entry"""

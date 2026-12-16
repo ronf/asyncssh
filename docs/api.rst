@@ -2058,8 +2058,10 @@ Supported options are:
     An indicator that this entry's key is only valid before the specified
     time. See :ref:`SpecifyingTimeValues` for allowed time specifications.
 
-As in OpenSSH, an unknown option or an option which is specified more than
-once on the same line is an error and results in a :exc:`ValueError`.
+As in OpenSSH, an unknown option or an option other than **cert-authority**
+which is specified more than once on the same line is an error. If any line
+contains such an error, a :exc:`ValueError` is raised and none of the allowed
+signers are loaded.
 
 SSHSIG classes/functions
 ------------------------
