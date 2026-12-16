@@ -165,7 +165,7 @@ class _TestSSHSIG(TempDirTestCase):
                'principal', 'file', True),
               ('Exclude namespace', self._rsa_keypair,
                'principal', 'file1', False))),
-            ((('*', 'valid-after=19700101Z,valid_before=29990101Z',
+            ((('*', 'valid-after=19700101Z,valid-before=29990101Z',
                self._rsa_keypair),),
              (('Match valid before/after', self._rsa_keypair,
                'principal', 'file', True),)),
@@ -215,6 +215,60 @@ class _TestSSHSIG(TempDirTestCase):
             with self.subTest(msg):
                 with self.assertRaises(ValueError):
                     asyncssh.import_allowed_signers(data)
+
+    def test_allowed_signers_bad_options(self):
+        """Test allowed signers options which OpenSSH rejects"""
+
+        tests = (
+            ('Misspelled namespaces', 'namespace="file"'),
+            ('Misspelled valid-before', 'valid_before=29990101Z'),
+            ('Unknown option', 'xxx="a"'),
+            ('Unknown flag', 'xxx'),
+            ('Unknown flag then value', 'xxx,xxx="a"'),
+            ('Namespaces without value', 'namespaces'),
+            ('Valid-after without value', 'valid-after'),
+            ('Cert-authority with value', 'cert-authority="a"'),
+            ('Duplicate namespaces', 'namespaces="file",namespaces="git"'),
+            ('Duplicate valid-before',
+             'valid-before=29990101Z,valid-before=19700101Z'),
+            ('Duplicate option with different case',
+             'valid-after=19700101Z,VALID-AFTER=29990101Z'),
+            ('Bad option after good ones',
+             'cert-authority,namespaces="file",valid_after=19700101Z')
+        )
+
+        for msg, options in tests:
+            with self.subTest(msg):
+                with self.assertRaises(ValueError):
+                    asyncssh.import_allowed_signers(self._build_signers(
+                        [('*', options, self._rsa_keypair)]))
+
+        signers = self._build_signers(
+            [('*', 'cert-authority,CERT-AUTHORITY,Namespaces="file"',
+              self._good_cert_keypair)])
+
+        self.assertIsNotNone(asyncssh.import_allowed_signers(signers))
+
+    def test_allowed_signers_skip_unsupported_key(self):
+        """Test allowed signers lines with an unsupported key are skipped"""
+
+        good = self._build_signers([('*', '', self._rsa_keypair)])
+
+        for msg, line in (
+                ('Unknown key type', '* ssh-xxx AAAAB3NzaC1\n'),
+                ('Bad key data', '* ssh-rsa !!!\n'),
+                ('Option and unknown key type',
+                 '* namespaces="file" ssh-xxx AAAAB3NzaC1\n'),
+                ('Bad option and unknown key type',
+                 '* xxx="a" ssh-xxx AAAAB3NzaC1\n'),
+                ('Bad flag then value and unknown key type',
+                 '* xxx,xxx="a" ssh-xxx AAAAB3NzaC1\n')):
+            with self.subTest(msg):
+                signers = asyncssh.import_allowed_signers(line + good)
+
+                self.assertTrue(signers.validate(
+                    self._rsa_keypair.convert_to_public(),
+                    'principal', 'file'))
 
     def test_sshsig_create_errors(self):
         """Test SSHSIG create errors"""
