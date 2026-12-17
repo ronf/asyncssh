@@ -2193,7 +2193,7 @@ class _TestConnection(ServerTestCase):
 
                     asyncssh.connection.SSHConnection.send_newkeys(self, k, h)
 
-                    if first_kex:
+                    if first_kex: # pragma: no branch
                         self._send_kexinit()
                         self._kexinit_sent = True
 
@@ -2202,7 +2202,7 @@ class _TestConnection(ServerTestCase):
                     with self.assertRaises((ConnectionError,
                                             asyncssh.ProtocolError)):
                         async with self.connect():
-                            pass
+                            pass # pragma: no cover
 
     @asynctest
     async def test_rekey_packets(self):
