@@ -193,6 +193,10 @@ MAX_SFTP_PACKET_LEN = MAX_SFTP_WRITE_LEN + 1024
 
 _COPY_DATA_BLOCK_SIZE = 256*1024                    # 256 KiB
 
+# Limit on nested directories in recursive copies, to avoid running out
+# of stack space when a server returns endlessly nested directories
+_MAX_COPY_DIR_DEPTH = 128
+
 _MAX_SFTP_REQUESTS = 128
 _MAX_READDIR_NAMES = 128
 _MAX_SPARSE_RANGES = 128
@@ -4200,7 +4204,7 @@ class SFTPClient:
                     sparse: bool, block_size: int, max_requests: int,
                     progress_handler: SFTPProgressHandler,
                     error_handler: SFTPErrorHandler,
-                    remote_only: bool) -> None:
+                    remote_only: bool, depth: int = 0) -> None:
         """Copy a file, directory, or symbolic link"""
 
         try:
@@ -4217,6 +4221,11 @@ class SFTPClient:
 
                     raise exc(srcpath.decode('utf-8', 'backslashreplace') +
                               ' is a directory')
+
+                if depth >= _MAX_COPY_DIR_DEPTH:
+                    raise SFTPFailure(
+                        srcpath.decode('utf-8', 'backslashreplace') +
+                        ' exceeds maximum directory depth')
 
                 self.logger.info('  Starting copy of directory %s to %s',
                                  srcpath, dstpath)
@@ -4252,7 +4261,7 @@ class SFTPClient:
                                      srcname.attrs, preserve, recurse,
                                      follow_symlinks, sparse, block_size,
                                      max_requests, progress_handler,
-                                     error_handler, remote_only)
+                                     error_handler, remote_only, depth + 1)
 
                 self.logger.info('  Finished copy of directory %s to %s',
                                  srcpath, dstpath)
@@ -4437,7 +4446,7 @@ class SFTPClient:
 
            If recurse is `True` and the remote path points at a
            directory, the entire subtree under that directory is
-           downloaded.
+           downloaded, up to a limit of 128 levels of directories.
 
            If follow_symlinks is set to `True`, symbolic links found
            on the remote system will have the contents of their target
@@ -4551,7 +4560,7 @@ class SFTPClient:
 
            If recurse is `True` and the local path points at a
            directory, the entire subtree under that directory is
-           uploaded.
+           uploaded, up to a limit of 128 levels of directories.
 
            If follow_symlinks is set to `True`, symbolic links found
            on the local system will have the contents of their target
@@ -4663,7 +4672,7 @@ class SFTPClient:
 
            If recurse is `True` and the source path points at a
            directory, the entire subtree under that directory is
-           copied.
+           copied, up to a limit of 128 levels of directories.
 
            If follow_symlinks is set to `True`, symbolic links found
            in the source will have the contents of their target copied

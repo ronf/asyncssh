@@ -1252,6 +1252,68 @@ class _TestSFTP(_CheckSFTP):
                     await getattr(sftp, method)(b'\xff')
 
     @sftp_test
+    async def test_copy_recurse_depth_limit(self, sftp):
+        """Test a reduced limit on nested directories in a recursive copy"""
+
+        sftp_module = sys.modules['asyncssh.sftp']
+
+        for method in ('get', 'put', 'copy', 'mget', 'mput', 'mcopy'):
+            with self.subTest(method=method):
+                errors = []
+
+                try:
+                    os.makedirs('src/d/d/d')
+                    self._create_file('src/d/d/file')
+                    self._create_file('src/file')
+
+                    with patch.object(sftp_module, '_MAX_COPY_DIR_DEPTH', 4):
+                        await getattr(sftp, method)('src', 'dst1',
+                                                    recurse=True)
+
+                    self.assertTrue(os.path.isdir('dst1/d/d/d'))
+
+                    with patch.object(sftp_module, '_MAX_COPY_DIR_DEPTH', 3):
+                        with self.assertRaises(SFTPFailure):
+                            await getattr(sftp, method)('src', 'dst2',
+                                                        recurse=True)
+
+                        await getattr(sftp, method)(
+                            'src', 'dst3', recurse=True,
+                            error_handler=errors.append)
+
+                    self.assertEqual([exc.srcpath for exc in errors],
+                                     [b'src/d/d/d'])
+                    self.assertFalse(os.path.exists('dst3/d/d/d'))
+                    self._check_file('src/d/d/file', 'dst3/d/d/file')
+                    self._check_file('src/file', 'dst3/file')
+                finally:
+                    remove('src dst1 dst2 dst3')
+
+    @unittest.skipIf(sys.platform == 'win32',
+                     'skip deep directory test on Windows')
+    @sftp_test
+    async def test_copy_recurse_default_depth_limit(self, sftp):
+        """Test the default limit on nested directories in a recursive copy"""
+
+        for method in ('get', 'put', 'copy'):
+            with self.subTest(method=method):
+                try:
+                    os.makedirs('src' + 127*'/d')
+
+                    await getattr(sftp, method)('src', 'dst1', recurse=True)
+                    self.assertTrue(os.path.isdir('dst1' + 127*'/d'))
+
+                    os.mkdir('src' + 128*'/d')
+
+                    with self.assertRaises(SFTPFailure):
+                        await getattr(sftp, method)('src', 'dst2',
+                                                    recurse=True)
+
+                    self.assertFalse(os.path.exists('dst2' + 128*'/d'))
+                finally:
+                    remove('src dst1 dst2')
+
+    @sftp_test
     async def test_copy_directory_no_recurse(self, sftp):
         """Test copying a directory over SFTP without recurse option"""
 
