@@ -298,11 +298,25 @@ class _TestAuthorizedKeys(TempDirTestCase):
                 with self.assertRaisesRegex(ValueError, 'Missing value'):
                     self.build_keys((option,))
 
+    def test_unexpected_option_values(self):
+        """Test error on flag options specified with a value"""
+
+        for option in ('cert-authority', 'restrict', 'agent-forwarding',
+                       'port-forwarding', 'pty', 'user-rc', 'X11-forwarding',
+                       'touch-required', 'verify-required',
+                       'no-agent-forwarding', 'no-port-forwarding', 'no-pty',
+                       'no-user-rc', 'no-X11-forwarding', 'no-touch-required',
+                       'no-verify-required', 'restrict,no-pty'):
+            for value in ('', '""', '"a"'):
+                with self.subTest(option=option, value=value):
+                    with self.assertRaisesRegex(ValueError,
+                                                'Unexpected value'):
+                        self.build_keys((f'{option}={value}',))
+
     def test_mixed_option_values(self):
         """Test error on options specified with and without a value"""
 
-        for options in ('xxx,xxx="a"', 'xxx="a",xxx', 'XXX="a",xxx',
-                        'restrict,no-pty="a"'):
+        for options in ('xxx,xxx="a"', 'xxx="a",xxx', 'XXX="a",xxx'):
             with self.subTest(options=options):
                 with self.assertRaisesRegex(ValueError, 'both with'):
                     self.build_keys((options,))

@@ -49,6 +49,11 @@ _EntryOptions = Mapping[str, object]
 _restrict_permissions = ('agent-forwarding', 'port-forwarding', 'pty',
                          'user-rc', 'x11-forwarding')
 
+# Permissions and requirements which can be set by an option of the
+# same name or cleared by an option with a "no-" prefix
+_negatable_flags = _restrict_permissions + ('touch-required',
+                                            'verify-required')
+
 
 def _parse_host_port(option: str, value: str,
                      allow_bare_port: bool) -> Tuple[str, Optional[int]]:
@@ -78,6 +83,9 @@ def _parse_host_port(option: str, value: str,
 
 class _SSHAuthorizedKeyEntry(OptionsParser):
     """An entry in an SSH authorized_keys list"""
+
+    _flags = ('cert-authority', 'restrict') + _negatable_flags + \
+             tuple('no-' + flag for flag in _negatable_flags)
 
     def __init__(self, line: str):
         super().__init__()

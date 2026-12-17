@@ -606,6 +606,7 @@ class OptionsParser:
     def __init__(self) -> None:
         self.options: Dict[str, object] = {}
 
+    _flags: Sequence[str] = ()
     _handlers: Mapping[str, Callable[[Any, str, str], None]] = {}
 
     def _set_flag(self, option: str) -> None:
@@ -618,8 +619,9 @@ class OptionsParser:
 
            As in OpenSSH, option names are case-insensitive. They
            are stored in lowercase. Options which have a handler
-           must have a value. Other options can be specified either
-           with or without a value, but not both.
+           must have a value and options listed as flags must not.
+           Other options can be specified either with or without a
+           value, but not both.
 
         """
 
@@ -633,6 +635,8 @@ class OptionsParser:
             handler = self._handlers.get(option)
             if handler:
                 handler(self, option, value)
+            elif option in self._flags:
+                raise ValueError(f'Unexpected value for option {option}')
             elif self.options.get(option) is True:
                 raise ValueError(f'Option {option} specified both with '
                                  'and without a value')
