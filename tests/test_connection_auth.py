@@ -23,6 +23,7 @@
 import asyncio
 import os
 import shutil
+import socket
 import sys
 import unittest
 
@@ -1336,6 +1337,36 @@ class _TestHostBasedAuthRDNSDisabled(ServerTestCase):
             await self.connect(username='user',
                                client_host_keys=[('skey', None)],
                                client_host='localhost', client_username='user')
+
+    async def _check_client_host_lookups(self, client_host_keys,
+                                         expected, error=None):
+        """Check the number of client host lookups when auth fails"""
+
+        with patch('socket.getnameinfo', side_effect=error,
+                   return_value=('localhost', '0')) as getnameinfo:
+            with self.assertRaises(asyncssh.PermissionDenied):
+                await self.connect(username='user', client_username='user',
+                                   client_host_keys=client_host_keys)
+
+        self.assertEqual(getnameinfo.call_count, expected)
+
+    @asynctest
+    async def test_client_host_lookup_once(self):
+        """Test client host lookup not being repeated for each attempt"""
+
+        await self._check_client_host_lookups('ckey', 1)
+
+    @asynctest
+    async def test_client_host_lookup_failed_once(self):
+        """Test failed client host lookup not being repeated"""
+
+        await self._check_client_host_lookups('ckey', 1, socket.gaierror())
+
+    @asynctest
+    async def test_client_host_lookup_no_keys(self):
+        """Test client host lookup not being done without a host key"""
+
+        await self._check_client_host_lookups([], 0)
 
 
 @patch_getnameinfo
@@ -3173,6 +3204,7 @@ class _TestX509Untrusted(ServerTestCase):
 
 
 @unittest.skipUnless(x509_available, 'X.509 not available')
+@patch_getnameinfo
 class _TestX509KnownClientHosts(ServerTestCase):
     """Unit tests for X.509 certificates trusted in known client hosts"""
 

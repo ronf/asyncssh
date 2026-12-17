@@ -4251,6 +4251,7 @@ class SSHClientConnection(SSHConnection):
             list(options.client_keys) if options.client_keys else []
         self._saved_rsa_key: Optional[_ClientHostKey] = None
         self._host_based_attempts: Optional[List[_ClientHostKey]] = None
+        self._resolved_client_host: Optional[str] = None
 
         if options.preferred_auth != ():
             self._preferred_auth = [method.encode('ascii') for method in
@@ -4655,6 +4656,27 @@ class SSHClientConnection(SSHConnection):
         else:
             return False
 
+    async def _get_client_host(self) -> str:
+        """Return the client host name to use in host-based authentication"""
+
+        if self._options.client_host is not None:
+            return self._options.client_host
+
+        if self._resolved_client_host is None:
+            sockname = cast(SockAddr, self.get_extra_info('sockname'))
+
+            if sockname:
+                try:
+                    self._resolved_client_host, _ = \
+                        await self._loop.getnameinfo(
+                            sockname, socket.NI_NUMERICSERV)
+                except socket.gaierror:
+                    self._resolved_client_host = sockname[0]
+            else:
+                self._resolved_client_host = ''
+
+        return self._resolved_client_host
+
     async def host_based_auth_requested(self) -> \
             Tuple[Optional[_ClientHostKey], str, str]:
         """Return a host key, host, and user to authenticate with"""
@@ -4674,21 +4696,9 @@ class SSHClientConnection(SSHConnection):
             key = self._host_based_attempts.pop(0)
             self._check_legacy_rsa_cert(key)
         else:
-            key = None
+            return None, '', ''
 
-        client_host = self._options.client_host
-
-        if client_host is None:
-            sockname = cast(SockAddr, self.get_extra_info('sockname'))
-
-            if sockname:
-                try:
-                    client_host, _ = await self._loop.getnameinfo(
-                        sockname, socket.NI_NUMERICSERV)
-                except socket.gaierror:
-                    client_host = sockname[0]
-            else:
-                client_host = ''
+        client_host = await self._get_client_host()
 
         # Add a trailing '.' to the client host to be compatible with
         # ssh-keysign from OpenSSH
