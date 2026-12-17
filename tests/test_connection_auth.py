@@ -33,8 +33,9 @@ from cryptography.exceptions import UnsupportedAlgorithm
 
 import asyncssh
 from asyncssh.connection import _verify_auth_sig
+from asyncssh.constants import MSG_CHANNEL_OPEN
 from asyncssh.misc import async_context_manager, write_file
-from asyncssh.packet import String
+from asyncssh.packet import String, UInt32
 from asyncssh.public_key import CERT_TYPE_USER, CERT_TYPE_HOST
 
 from .keysign_stub import create_subprocess_exec_stub
@@ -149,6 +150,50 @@ class _NullServer(Server):
 
     async def auth_completed(self):
         """Handle client authentication request"""
+
+
+class _AuthCompletedServer(Server):
+    """Server for testing an async auth_completed callback"""
+
+    def __init__(self, events, release, action):
+        super().__init__()
+
+        self._events = events
+        self._release = release
+        self._action = action
+
+    def password_auth_supported(self):
+        """Enable password authentication"""
+
+        return True
+
+    def validate_password(self, username, password):
+        """Accept all passwords"""
+
+        return True
+
+    async def auth_completed(self):
+        """Block until the test allows this callback to finish"""
+
+        self._events.append('auth_started')
+
+        if self._action:
+            await self._action(self._conn)
+
+        await self._release.wait()
+        self._events.append('auth_finished')
+
+    def session_requested(self):
+        """Handle a request to open a session"""
+
+        self._events.append('session')
+        return lambda stdin, stdout, stderr: stdout.channel.exit(0)
+
+    def server_requested(self, listen_host, listen_port):
+        """Handle a request to create a listener"""
+
+        self._events.append('forward')
+        return True
 
 
 class _HostBasedServer(Server):
@@ -544,6 +589,161 @@ class _TestNullAuth(ServerTestCase):
 
         with self.assertRaises(asyncssh.PermissionDenied):
             await self.connect(username='user', disable_trivial_auth=True)
+
+
+class _TestAsyncAuthCompleted(ServerTestCase):
+    """Unit tests for an async auth_completed callback"""
+
+    _events = []
+    _release = None
+    _action = None
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server with an async auth_completed callback"""
+
+        return await cls.create_server(
+            lambda: _AuthCompletedServer(cls._events, cls._release,
+                                         cls._action),
+            compression_algs=['none', 'zlib@openssh.com'])
+
+    @classmethod
+    def _prepare(cls, action=None):
+        """Reset the state used by the server callbacks"""
+
+        cls._events = []
+        cls._release = asyncio.Event()
+        cls._action = staticmethod(action) if action else None
+
+    def _connect(self, **kwargs):
+        """Connect using password authentication"""
+
+        return self.connect(username='user', password='pw', client_keys=None,
+                            agent_path=None, **kwargs)
+
+    async def _check_order(self, **kwargs):
+        """Check that requests are held until auth_completed finishes"""
+
+        async with self._connect(**kwargs) as conn:
+            session = asyncio.ensure_future(conn.run())
+            await asyncio.sleep(0)
+            forward = asyncio.ensure_future(conn.forward_remote_port(
+                '127.0.0.1', 0, '127.0.0.1', 1))
+
+            await asyncio.sleep(0.1)
+            self.assertEqual(self._events, ['auth_started'])
+
+            self._release.set()
+
+            result = await asyncio.wait_for(session, 5)
+            self.assertEqual(result.exit_status, 0)
+
+            listener = await asyncio.wait_for(forward, 5)
+            listener.close()
+
+        self.assertEqual(self._events, ['auth_started', 'auth_finished',
+                                        'session', 'forward'])
+
+    @asynctest
+    async def test_requests_held(self):
+        """Test requests being held until auth_completed finishes"""
+
+        self._prepare()
+        await self._check_order()
+
+    @asynctest
+    async def test_requests_held_compression(self):
+        """Test requests being held with delayed compression enabled"""
+
+        self._prepare()
+        await self._check_order(compression_algs=['zlib@openssh.com'])
+
+    @asynctest
+    async def test_request_in_callback(self):
+        """Test auth_completed making a request to the client"""
+
+        async def action(conn):
+            """Attempt to open a connection which the client rejects"""
+
+            with self.assertRaises(asyncssh.ChannelOpenError):
+                await asyncio.wait_for(conn.create_connection(
+                    asyncssh.SSHTCPSession, '127.0.0.1', 1), 5)
+
+        self._prepare(action)
+        await self._check_order()
+
+    @asynctest
+    async def test_callback_failure(self):
+        """Test held requests not being processed if auth_completed fails"""
+
+        async def action(_conn):
+            """Wait for the test to send a request and then fail"""
+
+            await self._release.wait()
+            raise ValueError('auth_completed failure')
+
+        self._prepare(action)
+
+        async with self._connect() as conn:
+            session = asyncio.ensure_future(conn.run())
+            await asyncio.sleep(0.1)
+            self._release.set()
+
+            with self.assertRaises((asyncssh.Error, OSError)):
+                await asyncio.wait_for(session, 5)
+
+        self.assertEqual(self._events, ['auth_started'])
+
+    @asynctest
+    async def test_close_in_callback(self):
+        """Test held requests not being processed after a close"""
+
+        self._prepare()
+
+        async with self._connect() as conn:
+            session = asyncio.ensure_future(conn.run())
+            await asyncio.sleep(0.1)
+            conn.abort()
+
+            with self.assertRaises((asyncssh.Error, OSError)):
+                await asyncio.wait_for(session, 5)
+
+        await asyncio.sleep(0.1)
+        self._release.set()
+        await asyncio.sleep(0.1)
+
+        self.assertEqual(self._events, ['auth_started', 'auth_finished'])
+
+    @asynctest
+    async def test_too_many_held_requests(self):
+        """Test exceeding the limit on held requests"""
+
+        self._prepare()
+
+        with patch('asyncssh.connection._MAX_HELD_REQUESTS', 4):
+            async with self._connect() as conn:
+                for _ in range(5):
+                    # pylint: disable=protected-access
+                    conn._send_global_request(b'unknown')
+
+                await asyncio.wait_for(conn.wait_closed(), 5)
+
+        self._release.set()
+
+    @asynctest
+    async def test_malformed_held_request(self):
+        """Test a malformed request being held"""
+
+        self._prepare()
+
+        async with self._connect() as conn:
+            conn.send_packet(MSG_CHANNEL_OPEN,
+                             String('session'), UInt32(0))
+            await asyncio.sleep(0.1)
+            self.assertFalse(conn.is_closed())
+
+            self._release.set()
+            await asyncio.wait_for(conn.wait_closed(), 5)
 
 
 @unittest.skipUnless(gss_available, 'GSS not available')

@@ -271,6 +271,9 @@ _NOT_ALLOWED_DURING_KEX = {MSG_SERVICE_REQUEST, MSG_SERVICE_ACCEPT,
 # Limit on global requests queued while an earlier request completes
 _MAX_QUEUED_GLOBAL_REQUESTS = 256
 
+# Limit on requests held until an async auth_completed callback finishes
+_MAX_HELD_REQUESTS = 256
+
 # Max banner and version line length and count
 _MAX_BANNER_LINES = 1024
 _MAX_BANNER_LINE_LEN = 8192
@@ -1486,6 +1489,8 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         self._next_recv_chan = 0
         self._max_recv_pktlen = _DEFAULT_RECV_PKTLEN
 
+        self._held_requests: Optional[List[Tuple[int, int, SSHPacket]]] = None
+
         self._global_request_queue: List[_GlobalRequest] = []
         self._servicing_global_requests = False
         self._global_request_waiters: \
@@ -2349,7 +2354,12 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         if not skip_reason:
             try:
-                result = handler.process_packet(pkttype, seq, packet)
+                if self._held_requests is not None and \
+                        pkttype in (MSG_GLOBAL_REQUEST, MSG_CHANNEL_OPEN):
+                    result: Union[bool, Awaitable[None]] = \
+                        self._hold_request(pkttype, seq, packet)
+                else:
+                    result = handler.process_packet(pkttype, seq, packet)
             except PacketDecodeError as exc:
                 raise ProtocolError(str(exc)) from None
 
@@ -2376,6 +2386,33 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         self._finish_recv_packet(pkttype, seq)
         return True
+
+    def _hold_request(self, pkttype: int, seq: int, packet: SSHPacket) -> bool:
+        """Hold a request received before auth_completed has finished"""
+
+        assert self._held_requests is not None
+
+        if len(self._held_requests) >= _MAX_HELD_REQUESTS:
+            raise ProtocolError('Too many requests received before '
+                                'auth completed callback finished')
+
+        self._held_requests.append((pkttype, seq, packet))
+        return True
+
+    def _process_held_requests(self) -> None:
+        """Process requests held until auth_completed finished"""
+
+        held_requests = self._held_requests or []
+        self._held_requests = None
+
+        for pkttype, seq, packet in held_requests:
+            if not self._transport:
+                break
+
+            try:
+                self.process_packet(pkttype, seq, packet)
+            except PacketDecodeError as exc:
+                raise ProtocolError(str(exc)) from None
 
     def _finish_recv_packet(self, pkttype: int, seq: int,
                             _task: Optional[asyncio.Task] = None,
@@ -2818,6 +2855,10 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
             result = self._owner.auth_completed()
 
             if inspect.isawaitable(result):
+                # Other packets are still processed here, so the callback
+                # can make requests of its own on this connection
+                self._held_requests = []
+
                 await result
 
         if self._acceptor:
@@ -2837,6 +2878,8 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         # This method is only in SSHServerConnection
         # pylint: disable=no-member
         cast(SSHServerConnection, self).send_server_host_keys()
+
+        self._process_held_requests()
 
     def send_channel_open_confirmation(self, send_chan: int, recv_chan: int,
                                        recv_window: int, recv_pktsize: int,

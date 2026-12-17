@@ -182,7 +182,9 @@ class SSHServer:
            are handled.
 
            If blocking operations need to be performed when authentication
-           completes, this method may be defined as a coroutine.
+           completes, this method may be defined as a coroutine. Requests
+           from the client to open sessions or set up forwarding will be
+           held until it finishes.
 
         """
 
