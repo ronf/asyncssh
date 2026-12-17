@@ -4,6 +4,11 @@ on: [push, pull_request]
 permissions:
   contents: read
 
+# Cancel runs replaced by a newer push, to free up macOS runners
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -127,7 +132,7 @@ jobs:
       - name: Install macOS dependencies
         if: ${{ runner.os == 'macOS' }}
         run: |
-          brew install nettle@3 liboqs
+          brew install --quiet nettle@3 liboqs
           echo "DYLD_FALLBACK_LIBRARY_PATH=$(brew --prefix nettle@3)/lib:$(brew --prefix)/lib" >> $GITHUB_ENV
 
       - name: Install nettle 4 (macOS, Python 3.15)
@@ -238,7 +243,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: run-tests
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     permissions: {}
     steps:
       - name: Merge coverage
@@ -253,7 +258,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: merge-coverage
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     permissions:
       contents: read
       actions: read
