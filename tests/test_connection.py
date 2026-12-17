@@ -1695,7 +1695,7 @@ class _TestConnection(ServerTestCase):
             blocksize = conn._recv_blocksize
             total = 4 + conn._max_recv_pktlen + conn._recv_macsize
 
-            conn._inpbuf = b''
+            conn._inpbuf = bytearray()
             conn._recv_handler = conn._recv_pkthdr
 
             header = os.urandom(blocksize)
@@ -1770,7 +1770,7 @@ class _TestConnection(ServerTestCase):
             blocksize = conn._recv_blocksize
             total = 4 + conn._max_recv_pktlen + conn._recv_macsize
 
-            conn._inpbuf = b''
+            conn._inpbuf = bytearray()
             conn._recv_handler = conn._recv_pkthdr
 
             header = os.urandom(blocksize)
@@ -1798,7 +1798,7 @@ class _TestConnection(ServerTestCase):
                 mac_algs=['hmac-sha2-256-etm@openssh.com']) as conn:
             enc = conn._recv_encryption
 
-            conn._inpbuf = b''
+            conn._inpbuf = bytearray()
             conn._recv_handler = conn._recv_pkthdr
 
             header = os.urandom(conn._recv_blocksize)

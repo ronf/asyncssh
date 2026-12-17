@@ -1351,7 +1351,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         self._extra: Dict[str, object] = {}
         self._startup_slot: Optional[_SSHStartupSlot] = None
 
-        self._inpbuf = b''
+        self._inpbuf = bytearray()
         self._packet = b''
         self._pktlen = 0
         self._discard_len = 0
@@ -1603,7 +1603,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         self._release_startup_slot()
         self._close_event.set()
 
-        self._inpbuf = b''
+        self._inpbuf = bytearray()
 
     def _claim_startup_slot(self) -> bool:
         """Claim a slot for a new unauthenticated connection"""
@@ -2094,6 +2094,22 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         self._send(version + b'\r\n')
 
+    def _consume_input(self, size: int) -> bytes:
+        """Remove and return bytes from the start of the input buffer
+
+           The input buffer is a bytearray which is appended to and
+           consumed in place, so the cost of buffering input depends
+           on the amount of data received and not on how much of it
+           is held before being processed.
+
+        """
+
+        with memoryview(self._inpbuf) as view:
+            data = bytes(view[:size])
+
+        del self._inpbuf[:size]
+        return data
+
     def _recv_data(self) -> None:
         """Parse received data"""
 
@@ -2120,11 +2136,9 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
             return False
 
-        version = self._inpbuf[:idx]
+        version = self._consume_input(idx+1)[:-1]
         if version.endswith(b'\r'):
             version = version[:-1]
-
-        self._inpbuf = self._inpbuf[idx+1:]
 
         if version.startswith(b'SSH-2.0-') or version.startswith(b'SSH-1.99-'):
             if len(version) > _MAX_VERSION_LINE_LEN:
@@ -2163,8 +2177,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         if len(self._inpbuf) < self._recv_blocksize:
             return False
 
-        self._packet = self._inpbuf[:self._recv_blocksize]
-        self._inpbuf = self._inpbuf[self._recv_blocksize:]
+        self._packet = self._consume_input(self._recv_blocksize)
 
         if self._recv_encryption:
             self._packet, pktlen = \
@@ -2224,7 +2237,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         discard_len = min(len(self._inpbuf), self._discard_len)
 
-        self._inpbuf = self._inpbuf[discard_len:]
+        del self._inpbuf[:discard_len]
         self._discard_len -= discard_len
 
         if self._discard_len:
@@ -2245,8 +2258,8 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
             return False
 
         seq = self._recv_seq
-        rest = self._inpbuf[:rem-self._recv_macsize]
-        mac = self._inpbuf[rem-self._recv_macsize:rem]
+        rest = self._consume_input(rem - self._recv_macsize)
+        mac = self._consume_input(self._recv_macsize)
 
         if self._recv_encryption:
             packet_data = self._recv_encryption.decrypt_packet(
@@ -2254,7 +2267,6 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
             if not packet_data:
                 if self._recv_encryption.length_unauthenticated:
-                    self._inpbuf = self._inpbuf[rem:]
                     self._packet = b''
                     return self._start_discard(rem, 4 + self._pktlen, True)
 
@@ -2262,7 +2274,6 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         else:
             packet_data = self._packet[4:] + rest
 
-        self._inpbuf = self._inpbuf[rem:]
         self._packet = b''
 
         if self._kex_complete:
