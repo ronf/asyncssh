@@ -36,6 +36,9 @@ jobs:
       fail-fast: false
       matrix:
         check: [mypy, pylint]
+    outputs:
+      mypy: ${{ steps.check.outputs.mypy }}
+      pylint: ${{ steps.check.outputs.pylint }}
     steps:
       - name: Checkout asyncssh
         uses: actions/checkout@v7
@@ -45,7 +48,23 @@ jobs:
           sudo apt update
           sudo apt install -y --no-install-recommends libkrb5-dev
       - name: Run ${{ matrix.check }}
-        run: uvx --python 3.15 tox -e ${{ matrix.check }}
+        id: check
+        shell: bash
+        env:
+          CHECK: ${{ matrix.check }}
+        run: |
+          if uvx --python 3.15 tox -e "$CHECK" 2>&1 | tee output.txt; then
+            echo "$CHECK=success" >> "$GITHUB_OUTPUT"
+          else
+            echo "$CHECK=failure" >> "$GITHUB_OUTPUT"
+            {
+              echo "### ❌ $CHECK errors"
+              echo '~~~~'
+              grep -m 50 -E '^[^ ]+\.py:[0-9]+' output.txt || tail -n 30 output.txt
+              echo '~~~~'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
 
   run-tests:
     needs: lint
@@ -106,6 +125,7 @@ jobs:
         with:
           key: liboqs-${{ env.liboqs_version }}-${{ matrix.os }}
           append-timestamp: false
+          job-summary: ''
 
       - name: Install Linux dependencies
         if: ${{ runner.os == 'Linux' }}
@@ -226,16 +246,20 @@ jobs:
           import os, sys, platform, subprocess
           V = sys.version_info
           p = platform.system().lower()
+          env = f'py{V.major}{V.minor}-{p}'
           subprocess.run(
-              ['tox', 'run', '-e', f'py{V.major}{V.minor}-{p}', '--', '-ra'],
+              ['tox', 'run', '-e', env, '--', '-ra',
+               f'--junitxml=results-{env}.xml'],
               check=True)
 
-      - name: Upload coverage data
+      - name: Upload test results and coverage data
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: coverage-${{ matrix.os }}-${{ matrix.python-version }}
-          path: asyncssh/.coverage.*
+          path: |
+            asyncssh/.coverage.*
+            asyncssh/results-*.xml
           include-hidden-files: true
           retention-days: 1
 
@@ -257,7 +281,7 @@ jobs:
     name: Report coverage
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: merge-coverage
+    needs: [lint, static-checks, run-tests, merge-coverage]
     if: ${{ !cancelled() }}
     permissions:
       contents: read
@@ -281,6 +305,16 @@ jobs:
             sqlite3 "$f" "update file set path = replace(path, '\\', '/');"
           done
           tox -e report
+          tox exec -e report -- coverage json -q
+      - name: Write job summary
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          LINT_RESULT: ${{ needs.lint.result }}
+          MYPY_RESULT: ${{ needs.static-checks.outputs.mypy }}
+          PYLINT_RESULT: ${{ needs.static-checks.outputs.pylint }}
+          TEST_RESULT: ${{ needs.run-tests.result }}
+        run: python .github/scripts/job_summary.py | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           files: coverage.xml
