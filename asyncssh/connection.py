@@ -3075,6 +3075,10 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
                                packet: SSHPacket) -> None:
         """Process a key exchange request"""
 
+        if self._session_id and not self._auth_complete:
+            raise ProtocolError('Key re-exchange not allowed before '
+                                'authentication is complete')
+
         self._kexinit_received = True
 
         _ = packet.get_bytes(16)                        # cookie

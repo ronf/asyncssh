@@ -2181,6 +2181,30 @@ class _TestConnection(ServerTestCase):
                     lambda: conn._recv_encryption is not recv_encryption)
 
     @asynctest
+    async def test_rekey_before_auth(self):
+        """Test rejecting key re-exchange before auth is complete"""
+
+        for conn_type in ('Client', 'Server'):
+            with self.subTest(sender=conn_type):
+                def send_newkeys(self, k, h):
+                    """Start another key exchange right after the first"""
+
+                    first_kex = not self._session_id
+
+                    asyncssh.connection.SSHConnection.send_newkeys(self, k, h)
+
+                    if first_kex:
+                        self._send_kexinit()
+                        self._kexinit_sent = True
+
+                with patch(f'asyncssh.connection.SSH{conn_type}Connection.'
+                           'send_newkeys', send_newkeys):
+                    with self.assertRaises((ConnectionError,
+                                            asyncssh.ProtocolError)):
+                        async with self.connect():
+                            pass
+
+    @asynctest
     async def test_rekey_packets(self):
         """Test SSH re-keying triggered by packets sent and received"""
 
