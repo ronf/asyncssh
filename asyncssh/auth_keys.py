@@ -159,8 +159,8 @@ class _SSHAuthorizedKeyEntry(OptionsParser):
         """Set an option with no value
 
            The "restrict" option and options enabling or disabling
-           the permissions it covers are applied in order, so a later
-           option overrides an earlier one.
+           the permissions it covers or security key requirements are
+           applied in order, so a later option overrides an earlier one.
 
         """
 
@@ -168,10 +168,9 @@ class _SSHAuthorizedKeyEntry(OptionsParser):
             for permission in _restrict_permissions:
                 self.options.pop(permission, None)
                 self.options['no-' + permission] = True
-        elif option in _restrict_permissions:
+        elif option in _negatable_flags:
             self.options.pop('no-' + option, None)
-        elif option.startswith('no-') and \
-                option[3:] in _restrict_permissions:
+        elif option.startswith('no-') and option[3:] in _negatable_flags:
             self.options.pop(option[3:], None)
 
         self.options[option] = True

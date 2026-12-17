@@ -1944,9 +1944,11 @@ enforcement of restrict, no-X11-forwarding, no-agent-forwarding, no-pty,
 no-port-forwarding, permitlisten, and permitopen options and of the
 X11-forwarding, agent-forwarding, pty, and port-forwarding options
 which grant permissions again after restrict, enforcement of
-no-touch-required and verify-required options for security keys, and
-support for command and environment options. As in OpenSSH, option
-names are case-insensitive.
+no-touch-required and verify-required options for security keys and of
+the touch-required and no-verify-required options which override them,
+and support for command and environment options. As in OpenSSH, option
+names are case-insensitive and when options enabling and disabling the
+same permission or requirement are both present, the last one is used.
 
 Unlike OpenSSH, entries with options AsyncSSH doesn't recognize are
 not rejected. Applications can look up such options with
