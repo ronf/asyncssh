@@ -1513,6 +1513,7 @@ class _TrustedHostServer(_HostBasedServer):
         return client_host == 'host2' and client_username == 'user'
 
 
+@patch_getnameinfo
 class _TestHostBasedAuthTrustedHostChange(ServerTestCase):
     """Unit tests for changing the trusted client host between attempts"""
 

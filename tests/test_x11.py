@@ -43,13 +43,20 @@ from asyncssh.x11 import walk_xauth, lookup_xauth, update_xauth
 from asyncssh.x11 import create_x11_server_listener
 
 from .server import Server, ServerTestCase
-from .util import asynctest
+from .util import asynctest, patch_rdns
 
 
 def _failing_bind(self, address):
     """Raise OSError to simulate a socket bind failure"""
 
     raise OSError
+
+
+def _patch_local_host(func):
+    """Decorator for patching the local host name and its DNS lookup"""
+
+    func = patch('socket.gethostname', lambda: 'localhost.test')(func)
+    return patch_rdns('localhost.test', ['127.0.0.1'])(func)
 
 
 async def _create_x11_process(conn, command=None, x11_forwarding=True,
@@ -393,6 +400,25 @@ class _TestX11(ServerTestCase):
         self.assertEqual(auth_data, b'\x00')
 
     @asynctest
+    async def test_xauth_lookup_failed_once(self):
+        """Test failed address lookups not being repeated for each entry"""
+
+        families = []
+
+        def getaddrinfo(_host, _port, family=0, **_kwargs):
+            """Record and fail a DNS lookup"""
+
+            families.append(family)
+            raise socket.gaierror()
+
+        loop = asyncio.get_event_loop()
+
+        with patch.object(loop, 'getaddrinfo', getaddrinfo):
+            await lookup_xauth(loop, '.Xauthority', 'unknown', '0')
+
+        self.assertEqual(families, [socket.AF_INET, socket.AF_INET6])
+
+    @asynctest
     async def test_xauth_dead_lock(self):
         """Test removal of dead Xauthority lock"""
 
@@ -490,12 +516,14 @@ class _TestX11(ServerTestCase):
 
         await self._check_x11(x11_display='wild:0')
 
+    @_patch_local_host
     @asynctest
     async def test_local_server(self):
         """Test matching against a local X server"""
 
         await self._check_x11(x11_display=':0')
 
+    @_patch_local_host
     @asynctest
     async def test_domain_socket(self):
         """Test matching against an explicit domain socket"""
