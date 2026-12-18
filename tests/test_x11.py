@@ -631,37 +631,60 @@ class _TestX11(ServerTestCase):
     async def test_concurrent_sessions(self):
         """Test X11 forwarding requests from concurrent sessions"""
 
-        async with self.connect() as conn:
-            procs = await asyncio.gather(
-                *(_create_x11_process(conn, 'display') for _ in range(4)))
+        with self._record_listeners() as listeners:
+            async with self.connect() as conn:
+                procs = await asyncio.gather(
+                    *(_create_x11_process(conn, 'display') for _ in range(4)))
 
-            displays = {(await proc.stdout.readline()).split('.')[0]
-                        for proc in procs}
+                displays = {(await proc.stdout.readline()).split('.')[0]
+                            for proc in procs}
 
-            self.assertEqual(len(displays), 1)
+                self.assertEqual(len(displays), 1)
 
-            for proc in procs:
-                proc.stdin.write_eof()
-                await proc.wait()
+                for proc in procs:
+                    proc.stdin.write_eof()
+                    await proc.wait()
 
-        await self._check_listener_closed(displays.pop())
+        self.assertEqual(len(listeners), 1)
+        await self._check_listener_closed(listeners[0])
 
-    async def _check_listener_closed(self, display):
-        """Check that the X11 listener for a display is closed"""
+    @staticmethod
+    @contextlib.contextmanager
+    def _record_listeners():
+        """Record the X11 listeners created by the server"""
 
-        dpynum = int(display.rsplit(':')[-1])
+        async def _create_listener(*args):
+            """Create an X11 listener and record it"""
+
+            listener = await create_x11_server_listener(*args)
+            listeners.append(listener)
+            return listener
+
+        listeners = []
+
+        with patch('asyncssh.connection.create_x11_server_listener',
+                   _create_listener):
+            yield listeners
+
+    async def _check_listener_closed(self, listener):
+        """Check that an X11 listener is closed
+
+           This checks the listener's sockets rather than connecting to
+           its port, which another process running these tests at the
+           same time may have started listening on after it was closed.
+
+        """
+
+        # pylint: disable=protected-access
+        servers = listener._tcp_listener._servers
 
         for _ in range(20):
-            try:
-                _, writer = await asyncio.open_connection(
-                    X11_LISTEN_HOST, X11_BASE_PORT + dpynum)
-            except OSError:
+            if not any(server.is_serving() for server in servers):
                 break
 
-            writer.close() # pragma: no cover
             await asyncio.sleep(0.1) # pragma: no cover
         else: # pragma: no cover
-            self.fail(f'X11 listener for {display} still open')
+            self.fail(f'X11 listener for {listener._display} still open')
 
     async def _check_close_during_setup(self, close_conn):
         """Check closing during X11 listener setup"""
@@ -670,7 +693,7 @@ class _TestX11(ServerTestCase):
             """Close during X11 listener creation"""
 
             listener = await create_x11_server_listener(conn, *args)
-            displays.append(listener._display) # pylint: disable=protected-access
+            listeners.append(listener)
 
             if close_conn:
                 conn.close()
@@ -687,7 +710,7 @@ class _TestX11(ServerTestCase):
 
             return listener
 
-        displays = []
+        listeners = []
 
         with patch('asyncssh.connection.create_x11_server_listener',
                    _delayed_create_listener):
@@ -696,22 +719,24 @@ class _TestX11(ServerTestCase):
                     await _create_x11_process(conn, 'hold')
 
                 if not close_conn:
-                    await self._check_listener_closed(displays[0])
+                    await self._check_listener_closed(listeners[0])
 
-        self.assertEqual(len(displays), 1)
-        await self._check_listener_closed(displays[0])
+        self.assertEqual(len(listeners), 1)
+        await self._check_listener_closed(listeners[0])
 
     @asynctest
     async def test_conn_close_with_active_session(self):
         """Test connection closing with an active X11 session"""
 
-        async with self.connect() as conn:
-            proc = await _create_x11_process(conn, 'conn_close')
-            display = (await proc.stdout.readline()).split('.')[0]
-            proc.stdin.write('\n')
-            await conn.wait_closed()
+        with self._record_listeners() as listeners:
+            async with self.connect() as conn:
+                proc = await _create_x11_process(conn, 'conn_close')
+                await proc.stdout.readline()
+                proc.stdin.write('\n')
+                await conn.wait_closed()
 
-        await self._check_listener_closed(display)
+        self.assertEqual(len(listeners), 1)
+        await self._check_listener_closed(listeners[0])
 
     @asynctest
     async def test_channel_close_during_setup(self):
