@@ -273,7 +273,7 @@ jobs:
       - name: Merge coverage
         uses: actions/upload-artifact/merge@v7
         with:
-          name: coverage
+          name: merged-coverage-${{ github.run_attempt }}
           pattern: coverage-*
           include-hidden-files: true
 
@@ -293,7 +293,7 @@ jobs:
           python-version: "3.14"
       - uses: actions/download-artifact@v8
         with:
-          name: coverage
+          name: merged-coverage-${{ github.run_attempt }}
       - name: Install dependencies
         run: |
           sudo apt install -y sqlite3
