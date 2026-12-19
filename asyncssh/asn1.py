@@ -179,7 +179,8 @@ class RawDERObject:
 
     """
 
-    def __init__(self, tag: int, content: bytes, asn1_class: int):
+    def __init__(self, tag: int, content: bytes,
+                 asn1_class: int = CONTEXT_SPECIFIC):
         self.asn1_class = asn1_class
         self.tag = tag
         self.content = content

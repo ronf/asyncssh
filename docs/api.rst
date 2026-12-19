@@ -1370,7 +1370,8 @@ Public Key Support
 AsyncSSH has extensive public key and certificate support.
 
 Supported public key types include DSA, RSA, ECDSA, Ed25519, Ed448,
-and the hybrid ML-DSA-44/Ed25519 and ML-DSA-87/ECDSA P-384 composite keys.
+ML-DSA, and the hybrid ML-DSA-44/Ed25519 and ML-DSA-87/ECDSA P-384
+composite keys.
 
 On U2F and FIDO2 security keys, Ed25519 and ECDSA keys using the P-256
 and P-384 curves are supported. On PKCS#11 tokens, RSA, Ed25519, Ed448,
@@ -1379,7 +1380,7 @@ depending on what the token and python-pkcs11 allow.
 
 Supported certificate types include OpenSSH certificates for all of
 these key types and X.509 certificates for DSA, RSA, ECDSA, Ed25519,
-and Ed448 keys.
+Ed448, and ML-DSA keys.
 
 Support is also available for the certificate critical options of
 force-command and source-address and the extensions permit-X11-forwarding,
@@ -2565,8 +2566,14 @@ but disabled by default:
 
   | x509v3-ssh-rsa
   | x509v3-ssh-dss
+  | x509v3-mldsa-44
+  | x509v3-mldsa-65
+  | x509v3-mldsa-87
   | ssh-rsa
   | ssh-dss
+  | ssh-mldsa-44
+  | ssh-mldsa-65
+  | ssh-mldsa-87
 
 The algorithms allowed for public key and host-based authentication
 are set separately, using the ``pubkey_signature_algs`` and
@@ -2629,6 +2636,9 @@ disabled by default:
 
   | ssh-rsa
   | ssh-dss
+  | ssh-mldsa-44
+  | ssh-mldsa-65
+  | ssh-mldsa-87
 
 This setting can be configured using the OpenSSH CASignatureAlgorithms
 config option. When validating SSHSIG signatures made with
@@ -2716,10 +2726,19 @@ AsyncSSH, but disabled by default:
 
   | x509v3-ssh-rsa
   | x509v3-ssh-dss
+  | x509v3-mldsa-44
+  | x509v3-mldsa-65
+  | x509v3-mldsa-87
   | ssh-rsa-cert-v01\@openssh.com
   | ssh-dss-cert-v01\@openssh.com
+  | ssh-mldsa-44-cert-v01\@golang.org
+  | ssh-mldsa-65-cert-v01\@golang.org
+  | ssh-mldsa-87-cert-v01\@golang.org
   | ssh-rsa
   | ssh-dss
+  | ssh-mldsa-44
+  | ssh-mldsa-65
+  | ssh-mldsa-87
 
 SHA-1 RSA host key algorithms are only offered when explicitly listed in
 the client or server ``server_host_key_algs`` option, even when an RSA key
