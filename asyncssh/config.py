@@ -227,8 +227,9 @@ class SSHConfig:
            Both kinds of expansion are done in a single pass, so values
            which are substituted in are never expanded again.
 
-           If shell is set, the result will be parsed by a shell, and
-           token values containing shell metacharacters are rejected.
+           If shell is set, the result is a command which might be
+           parsed by a shell, so token values which begin with '-' or
+           contain shell metacharacters are rejected.
 
         """
 
@@ -243,7 +244,7 @@ class SSHConfig:
 
                     if pattern and pattern.search(result):
                         raise ConfigParseError(
-                            f'Unsafe %{token} substitution in shell command')
+                            f'Unsafe %{token} substitution in command')
 
                 return result
             else:
@@ -701,7 +702,7 @@ class SSHClientConfig(SSHConfig):
     _no_split = {'proxycommand', 'remotecommand'}
     _percent_expand = {'CertificateFile', 'ForwardAgent', 'IdentityAgent',
                        'IdentityFile', 'ProxyCommand', 'RemoteCommand'}
-    _shell_expand = {'RemoteCommand'}
+    _shell_expand = {'ProxyCommand', 'RemoteCommand'}
     _shell_unsafe = {'h': _unsafe_shell_host_pattern,
                      'n': _unsafe_shell_host_pattern,
                      'r': _unsafe_shell_user_pattern}

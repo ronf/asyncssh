@@ -795,7 +795,7 @@ class _TestClientConfig(_TestConfig):
         """Test values aren't expanded again when loading multiple files"""
 
         with open('config1', 'w') as f:
-            f.write('ProxyCommand prog %h %r\n'
+            f.write('IdentityAgent agent_%h_%r\n'
                     'IdentityFile id_%%h\n')
 
         with open('config2', 'w') as f:
@@ -805,7 +805,7 @@ class _TestClientConfig(_TestConfig):
             f.write('User newuser\n')
 
         with open('config3', 'w') as f:
-            f.write('ProxyCommand prog %h %r\n'
+            f.write('IdentityAgent agent_%h_%r\n'
                     'IdentityFile id_%%h\n'
                     'Include include\n')
 
@@ -815,14 +815,14 @@ class _TestClientConfig(_TestConfig):
                 with self.subTest(desc, host=host):
                     config = self._load_config(config_paths, host=host)
 
-                    self.assertEqual(config.get('ProxyCommand'),
-                                     ['prog', host.lower(), 'newuser'])
+                    self.assertEqual(config.get('IdentityAgent'),
+                                     f'agent_{host.lower()}_newuser')
                     self.assertEqual(config.get('IdentityFile'), ['id_%h'])
 
     def test_last_config_not_reexpanded(self):
         """Test values from a previous config aren't expanded again"""
 
-        last_config = self._parse_config('ProxyCommand prog %h',
+        last_config = self._parse_config('IdentityAgent agent_%h',
                                          host='x${HOME}y')
 
         with open('config2', 'w') as f:
@@ -831,30 +831,33 @@ class _TestClientConfig(_TestConfig):
         config = self._load_config('config2', last_config=last_config,
                                    host='x${HOME}y')
 
-        self.assertEqual(config.get('ProxyCommand'), ['prog', 'x${home}y'])
+        self.assertEqual(config.get('IdentityAgent'), 'agent_x${home}y')
         self.assertEqual(config.get('Port'), 2222)
 
-    def test_remote_command_unsafe_tokens(self):
-        """Test unsafe host and user names in remote command expansion"""
+    def test_command_unsafe_tokens(self):
+        """Test unsafe host and user names in command expansion"""
 
-        for desc, config_data, kwargs in (
-                ('Shell metacharacter in host', 'RemoteCommand echo %h',
-                 {'host': 'x;id'}),
-                ('Whitespace in host', 'RemoteCommand echo %n',
-                 {'host': 'x y'}),
-                ('Leading dash in host', 'RemoteCommand echo %n',
-                 {'host': '-oX'}),
-                ('Command substitution in hostname option',
-                 'Hostname x$(id)\nRemoteCommand echo %h', {}),
-                ('Shell metacharacter in user', 'RemoteCommand echo %r',
-                 {'user': 'u|id'}),
-                ('Newline in user', 'RemoteCommand echo %r',
-                 {'user': 'u\nid'}),
-                ('Option after whitespace in user', 'RemoteCommand echo %r',
-                 {'user': 'u -x'})):
-            with self.subTest(desc):
+        for desc, command, kwargs in (
+                ('Shell metacharacter in host', 'echo %h', {'host': 'x;id'}),
+                ('Whitespace in host', 'echo %n', {'host': 'x y'}),
+                ('Leading dash in host', 'echo %n', {'host': '-oX'}),
+                ('Shell metacharacter in user', 'echo %r', {'user': 'u|id'}),
+                ('Newline in user', 'echo %r', {'user': 'u\nid'}),
+                ('Leading dash in user', 'echo %r@host', {'user': '-oX'}),
+                ('Option after whitespace in user', 'echo %r',
+                 {'user': 'u -x'}),
+                ('Host in shell script', 'sh -c "echo %h"',
+                 {'host': 'x$(id)'})):
+            for option in ('ProxyCommand', 'RemoteCommand'):
+                with self.subTest(desc, option=option):
+                    with self.assertRaises(asyncssh.ConfigParseError):
+                        self._parse_config(f'{option} {command}', **kwargs)
+
+        for option in ('ProxyCommand', 'RemoteCommand'):
+            with self.subTest('Command substitution in hostname option',
+                              option=option):
                 with self.assertRaises(asyncssh.ConfigParseError):
-                    self._parse_config(config_data, **kwargs)
+                    self._parse_config(f'Hostname x$(id)\n{option} echo %h')
 
     def test_remote_command_safe_tokens(self):
         """Test host and user names allowed in remote command expansion"""
@@ -865,24 +868,32 @@ class _TestClientConfig(_TestConfig):
         self.assertEqual(config.get('RemoteCommand'),
                          'echo fe80::1%en0 fe80::1%en0 First Last')
 
-    def test_unsafe_tokens_outside_remote_command(self):
-        """Test unsafe host and user names allowed outside remote command"""
+    def test_unsafe_tokens_outside_command(self):
+        """Test unsafe host and user names allowed outside commands"""
 
-        config = self._parse_config('ProxyCommand prog %h %r',
+        config = self._parse_config('IdentityAgent agent_%h_%r',
                                     host='x;id', user='u -x')
 
-        self.assertEqual(config.get('ProxyCommand'), ['prog', 'x;id', 'u -x'])
+        self.assertEqual(config.get('IdentityAgent'), 'agent_x;id_u -x')
+
+    def test_unused_unsafe_tokens(self):
+        """Test unsafe names allowed when a command doesn't use them"""
+
+        config = self._parse_config('ProxyCommand prog %h',
+                                    host='host', user='DOMAIN\\user')
+
+        self.assertEqual(config.get('ProxyCommand'), ['prog', 'host'])
 
     def test_proxy_command(self):
         """Test proxy command being split before expansion"""
 
         config = self._parse_config(
             'ProxyCommand prog --target %h --login %r "a b"',
-            host='x --opt y', user='u "v w"')
+            host='fe80::1%en0', user='First Last')
 
         self.assertEqual(config.get('ProxyCommand'),
-                         ['prog', '--target', 'x --opt y',
-                          '--login', 'u "v w"', 'a b'])
+                         ['prog', '--target', 'fe80::1%en0',
+                          '--login', 'First Last', 'a b'])
 
     def test_proxy_command_invalid_quotes(self):
         """Test proxy command with invalid quoting"""
