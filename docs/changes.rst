@@ -3,8 +3,45 @@
 Change Log
 ==========
 
+Security advisories, including which releases fix them, are listed on
+`GitHub <https://github.com/ronf/asyncssh/security/advisories>`_.
+
 Release 2.25.0 (18 Dec 2026)
 ----------------------------
+
+Upgrade notes:
+
+* SHA-1 RSA signatures are now disabled by default. To connect to
+  peers which only support SHA-1, ssh-rsa must be explicitly enabled
+  and listed first, such as with "^ssh-rsa".
+
+* Servers now limit unauthenticated connections, failed authentication
+  attempts, and open sessions by default. Busy servers may need to
+  raise max_startups, max_auth_tries, or max_sessions.
+
+* OpenSSH certificates with no principals, or signed with ssh-rsa
+  (SHA-1) or ssh-dss, are now rejected by default.
+
+* Parsing of authorized_keys and allowed_signers is stricter, and an
+  invalid entry can prevent the entire file from loading. Check these
+  files before upgrading, including for doubled backslashes in
+  options.
+
+* In config files, matching Match blocks in server config now override
+  global options, relative Include paths in server config are relative
+  to the system SSH config directory, and Match criteria can no longer
+  be written as name=value.
+
+* Callers of validate_sshsig() which use a namespace other than 'file'
+  must now pass it in the namespace argument.
+
+* Certificates in X.509 trusted certificate hash directories must now
+  be in PEM format.
+
+* Private key files written by earlier releases may be readable by
+  other users, so their permissions should be checked.
+
+Changes:
 
 * Added max_startups, per_source_max_startups, and
   per_source_net_block_size options to limit unauthenticated
