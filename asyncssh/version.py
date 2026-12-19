@@ -24,6 +24,6 @@ __author__ = 'Ron Frederick'
 
 __author_email__ = 'ronf@timeheart.net'
 
-__url__ = 'http://asyncssh.timeheart.net'
+__url__ = 'https://asyncssh.timeheart.net'
 
 __version__ = '2.25.0'

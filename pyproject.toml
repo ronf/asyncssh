@@ -44,7 +44,7 @@ pywin32   = ['pywin32 >= 227']
 
 
 [project.urls]
-Homepage      = 'http://asyncssh.timeheart.net'
+Homepage      = 'https://asyncssh.timeheart.net'
 Documentation = 'https://asyncssh.readthedocs.io'
 Source        = 'https://github.com/ronf/asyncssh'
 Tracker       = 'https://github.com/ronf/asyncssh/issues'
