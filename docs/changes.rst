@@ -3,6 +3,254 @@
 Change Log
 ==========
 
+Release 2.25.0 (18 Dec 2026)
+----------------------------
+
+* Added max_startups, per_source_max_startups, and
+  per_source_net_block_size options to limit unauthenticated
+  connections on servers, along with the matching OpenSSH config
+  options. The default max_startups of 10:30:100 may need to be raised
+  on servers with a high rate of incoming connections.
+
+* Added max_auth_tries and max_sessions options, and support for
+  MaxAuthTries and MaxSessions in server config, to limit failed
+  authentication attempts and open sessions on a connection. These
+  default to 6 and 10, matching OpenSSH, and can be set to None to
+  remove the limit.
+
+* Disabled SHA-1 RSA signatures by default for user authentication and
+  host keys, matching OpenSSH 8.8. RSA keys still work with SHA-2
+  signatures, but ssh-rsa must now be explicitly enabled to connect to
+  peers which only support SHA-1.
+
+* Added pubkey_signature_algs and hostbased_signature_algs options,
+  and support for PubkeyAcceptedAlgorithms and
+  HostbasedAcceptedAlgorithms in config. These can include certificate
+  algorithms, and are now enforced by servers. If not set, the
+  existing signature_algs option is used for both.
+
+* Changed clients to try signature algorithms in the order listed, and
+  to no longer assume SHA-1 when a server doesn't report which ones it
+  supports. Connecting to servers limited to SHA-1 now requires
+  listing ssh-rsa first, such as with "^ssh-rsa".
+
+* Added support for server_host_key_algs and HostKeyAlgorithms on
+  servers, to limit the host key algorithms they offer.
+
+* Added a ca_signature_algs option and support for
+  CASignatureAlgorithms, to limit how OpenSSH certificates can be
+  signed. Certificates signed with ssh-rsa (SHA-1) or ssh-dss are now
+  rejected by default.
+
+* Changed OpenSSH certificates with no principals to be rejected,
+  matching OpenSSH 10.3. Previously, these were valid for any host or
+  user. Principals in host certificates can now contain wildcards.
+
+* Added support for host-bound public key authentication and SSH agent
+  session binding, allowing use of agent keys with destination
+  constraints (ssh-add -h). Thanks go to Ondřej Suk for requesting
+  this.
+
+* Added support for the restrict, expiry-time, and permitlisten
+  options in authorized_keys, and made option names there and in
+  allowed_signers case-insensitive. Previously, these options were
+  silently ignored.
+
+* Added support for verify-required in authorized_keys and user
+  certificates, to require user verification on security keys. SSHSIG
+  validation also enforces this, and now rejects certificates with any
+  other critical options.
+
+* Changed options in matching Match blocks in server config to
+  override global options, matching OpenSSH. Previously, the first
+  value in the file was used, even if it was a global option.
+
+* Changed config parsing to match OpenSSH in how it handles equals
+  signs and relative paths. Match criteria can no longer be written as
+  name=value, and relative Include paths in server config are now
+  relative to the system SSH config directory rather than ~/.ssh.
+
+* Changed authorized_keys parsing to not allow misplaced quotes,
+  missing option values, or values on options which don't take one.
+  Unlike OpenSSH, these errors prevent the entire file from loading.
+  When conflicting touch-required or verify-required options are
+  given, the last one is now used.
+
+* Changed allowed_signers parsing to also reject files with unknown or
+  repeated options. Thanks go to GitHub user zpoken-dev for
+  contributing this change.
+
+* Changed authorized_keys and allowed_signers options to keep any
+  backslash which doesn't escape a quote, matching OpenSSH. Doubled
+  backslashes in existing files should be changed to single ones.
+  Thanks go to GitHub user zpoken-dev for contributing this fix.
+
+* Changed host patterns which contain a '/' but aren't valid CIDR
+  networks to be reported as errors in authorized_keys, known_hosts,
+  and config files. Previously, these never matched, so hosts in a
+  negated pattern weren't excluded.
+
+* Added a namespace argument to validate_sshsig(), which must match
+  the namespace in the signature. It defaults to 'file', so callers
+  using other namespaces must now set it, or pass None to allow any.
+
+* Changed host name matching in config, known_hosts, authorized_keys,
+  and host certificates to be case-insensitive, matching OpenSSH, so
+  negated and revoked patterns with uppercase letters now apply.
+  Thanks go to GitHub user marco8154 for reporting this issue and
+  providing proof of concept code.
+
+* Changed host names to be converted to lowercase before they're
+  passed to validation callbacks or used in the %h and %C config
+  tokens, and to ignore trailing dots during hostname
+  canonicalization.
+
+* Changed wildcard matching of users, principals, namespaces, and SFTP
+  file names on Windows to be case-sensitive, matching OpenSSH, except
+  for users in server config.
+
+* Changed newly created private key files to only be accessible by
+  their owner. Permissions on existing files aren't changed, so files
+  written by earlier releases should be checked. Thanks go to Dickson
+  Wu for reporting this issue and providing proof of concept code.
+
+* Changed connections to be closed if a peer requests another key
+  exchange before authentication is complete. Thanks go to GitHub user
+  BoBppy for reporting this issue and providing proof of concept code.
+
+* Changed connections to be closed if a peer sends unrelated messages
+  during key exchange, or a client attempts authentication before
+  requesting that service. Thanks go to Sebastian Bensing for
+  reporting the key exchange issue.
+
+* Changed automatic key re-exchange to count data received as well as
+  data sent, and to limit the number of packets and amount of data
+  sent with one key. Thanks go to Sebastian Bensing for suggesting
+  that received data be counted.
+
+* Changed Diffie-Hellman group exchange to require at least 2048 bits,
+  matching OpenSSH, and to enforce the size range requested by a
+  client. Thanks go to GitHub user jiliheng0123 for reporting the size
+  range issue and suggesting a fix.
+
+* Changed the default order of key exchange algorithms to prefer
+  mlkem1024nistp384-sha384 over mlkem768nistp256-sha256.
+
+* Changed async auth_completed() callbacks in SSHServer to finish
+  before client requests to open sessions or set up forwarding are
+  handled. Thanks go to Joshua Broekhuijsen for reporting this issue.
+
+* Changed X.509 trusted certificate hash directories to be searched by
+  OpenSSL. Certificates in them must now be in PEM format.
+
+* Added a limit of 128 directory levels in recursive SFTP and SCP
+  copies.
+
+* Added limits on key derivation when decrypting private keys, to
+  avoid hangs on import. PKCS#8 keys are limited to 10,000,000
+  iterations, and OpenSSH keys to 1,048,576 bcrypt rounds.
+
+* Changed connections to be closed if a peer has more than 256
+  unprocessed requests or unread session events, and fixed errors seen
+  when many requests were queued.
+
+* Improved performance when receiving many small packets at once, or
+  large packets in small pieces. Thanks go to Fabian Bäumer for
+  suggesting this change.
+
+* Improved type hints on functions such as connect() and listen() to
+  show their actual arguments. Thanks go to Junyi Lou for contributing
+  this change and GitHub user hnwg for suggesting related fixes.
+
+* Improved type hints on SFTPName to show whether names are str or
+  bytes. Thanks go to GitHub users alex-eri and vivodi for reporting
+  this issue and suggesting this approach.
+
+* Suppressed deprecation warnings about DSA in version 51 and later of
+  the cryptography package. Thanks go to Marat Sharafutdinov for
+  reporting this issue.
+
+* Fixed GSS key exchange and the %C config token to work when Python
+  is running in FIPS mode. Thanks go to Filipe Rosset for contributing
+  this fix.
+
+* Fixed an SFTP chroot escape issue involving hard links to symlinks.
+  Thanks go to GitHub user hgrgr for reporting this issue and
+  providing proof of concept code.
+
+* Fixed SFTP servers to limit the size and number of queued read
+  replies, and to not let copy-data requests block other sessions.
+  Thanks go to Dickson Wu for reporting these issues, providing
+  detailed analysis, and suggesting fixes.
+
+* Fixed a remaining timing difference in handling corrupt packets when
+  using CBC ciphers with a non-ETM MAC. Thanks go to Fabian Bäumer for
+  reporting this issue.
+
+* Fixed client config values to only be expanded once when multiple
+  config files are loaded. Thanks go to zx (Jace) for reporting this
+  issue and providing proof of concept code.
+
+* Fixed clients to reject a server host key or signature which doesn't
+  match the negotiated host key algorithm.
+
+* Fixed the default preference order of host key algorithms. Since
+  2.14.0, clients have preferred RSA over Ed25519 and ECDSA.
+
+* Fixed servers to prove possession of RSA host keys using SHA-2, and
+  to send host keys when requested on connections made with
+  connect_reverse() and run_server(). Also fixed clients to ignore
+  invalid host key messages rather than closing the connection.
+
+* Fixed connections to be closed if a peer reuses a channel number
+  which is still in use. Thanks go to Zhiyuan Wu for reporting this
+  issue.
+
+* Fixed a race condition where a connection error could be lost when a
+  channel was closed. Thanks go to GitHub user DadaLui1984 for
+  reporting this issue and testing the fix.
+
+* Fixed clients to ignore extra data at the end of an authentication
+  banner, allowing connections to some Huawei network devices. Thanks
+  go to GitHub user zpoken-dev for contributing this fix.
+
+* Fixed querying supported extensions on newer OpenSSH agents, and the
+  signature algorithm used for RSA agent keys with certificates.
+
+* Fixed certificate import to raise KeyImportError on unsupported or
+  malformed X.509 certificates, and to check that a certificate's
+  algorithm name matches its contents.
+
+* Fixed generation of X.509 certificates to default to the CA key's
+  hash algorithm, avoiding failures when key types differ.
+
+* Fixed export of public keys and certificates to replace line breaks
+  in comments with spaces, so a comment can't add lines to the output.
+
+* Fixed SFTP handling of out-of-range times, malformed extensions,
+  reads past the end of a file, and relative symlinks with a chroot,
+  and fixed remote_copy() to close the files it opens.
+
+* Fixed SCP handling of invalid times, local paths containing colons,
+  and copies between remote hosts which fail to start.
+
+* Fixed X11 and agent forwarding to not leave listeners open after a
+  connection closes, and to close a session when its request for X11
+  forwarding fails.
+
+* Fixed tunnel connections to be closed when a connection made through
+  them fails, is cancelled, or times out.
+
+* Fixed errors on redirected process input and output to no longer
+  close the connection or cause wait() to hang.
+
+* Fixed servers to not close the connection when a client cancels a
+  forward which isn't active, and dynamic port forwarding to ignore
+  data sent after a SOCKS request is rejected.
+
+* Fixed a number of documentation errors. Thanks go to Daniel Hollas
+  for contributing one of these fixes.
+
 Release 2.24.2 (27 Nov 2026)
 ----------------------------
 
