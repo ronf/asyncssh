@@ -28,6 +28,14 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
+      # Each file name can only be uploaded once, and test builds shouldn't
+      # be mistaken for releases
+      - name: Use a development version for TestPyPI
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          sed -i "s/^\(__version__ = '[^']*\)'/\1.dev$GITHUB_RUN_NUMBER'/" \
+            asyncssh/version.py
+          grep "^__version__ = '.*\.dev$GITHUB_RUN_NUMBER'$" asyncssh/version.py
       - name: Build
         run: |
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
