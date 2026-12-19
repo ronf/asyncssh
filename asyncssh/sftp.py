@@ -245,6 +245,11 @@ class _SupportsEncode(Protocol):
 class _SFTPGlobProtocol(Protocol):
     """Protocol for getting files to perform glob matching against"""
 
+    @property
+    def path_encoding(self) -> Optional[str]:
+        """Encoding of file names, or `None` to treat them as bytes"""
+        ...
+
     async def stat(self, path: bytes) -> 'SFTPAttrs':
         """Get attributes of a file"""
         ...
@@ -287,6 +292,11 @@ class SFTPFileProtocol(Protocol):
 
 class _SFTPFSProtocol(Protocol):
     """Protocol for accessing a filesystem via an SFTP server"""
+
+    @property
+    def path_encoding(self) -> Optional[str]:
+        """Encoding of file names, or `None` to treat them as bytes"""
+        ...
 
     @property
     def limits(self) -> 'SFTPLimits':
@@ -2546,6 +2556,19 @@ class SFTPGlob:
 
         self._scandir_cache[path] = entries
 
+    def _match_name(self, name: bytes, pattern: bytes) -> bool:
+        """Return if a file name matches a pattern"""
+
+        encoding = self._fs.path_encoding
+
+        # Match on characters rather than bytes when the encoding is known,
+        # so '?' and character classes work on multi-byte characters
+        if encoding:
+            return fnmatchcase(name.decode(encoding, 'surrogateescape'),
+                               pattern.decode(encoding, 'surrogateescape'))
+        else:
+            return fnmatchcase(name, pattern)
+
     async def _match_exact(self, path: bytes, pattern: Sequence[bytes],
                            patlist: _SFTPPatList) -> None:
         """Match on an exact portion of a path"""
@@ -2585,7 +2608,7 @@ class SFTPGlob:
             if b'/' in filename or b'\\' in filename:
                 raise SFTPBadMessage('Invalid filename')
 
-            if not pattern or fnmatchcase(filename, pattern):
+            if not pattern or self._match_name(filename, pattern):
                 newpath = posixpath.join(path, filename)
                 attrs = entry.attrs
 
@@ -4102,6 +4125,12 @@ class SFTPClient:
         """:class:`SFTPLimits` associated with this SFTP session"""
 
         return self._handler.limits
+
+    @property
+    def path_encoding(self) -> Optional[str]:
+        """Path encoding associated with this SFTP session"""
+
+        return self._path_encoding
 
     @property
     def supports_remote_copy(self) -> bool:
@@ -8666,6 +8695,7 @@ class LocalFS:
     """An async wrapper around local filesystem access"""
 
     limits = SFTPLimits(0, MAX_SFTP_READ_LEN, MAX_SFTP_WRITE_LEN, 0)
+    path_encoding = sys.getfilesystemencoding()
 
     @staticmethod
     def basename(path: bytes) -> bytes:
@@ -8825,6 +8855,8 @@ class SFTPServerFile:
 
 class SFTPServerFS:
     """A wrapper around SFTPServer used to access its filesystem"""
+
+    path_encoding = 'utf-8'
 
     def __init__(self, server: SFTPServer):
         self._server = server
