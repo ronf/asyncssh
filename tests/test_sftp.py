@@ -8510,7 +8510,7 @@ class _TestSFTPChainedSymlink(_CheckSFTP):
 
     @sftp_test
     async def test_chained_parent_symlink_escape(self, sftp):
-        """A symlink escaping through a link to the root must be rejected"""
+        """A symlink to the parent of a requested dir must be rejected"""
 
         if not self._symlink_supported: # pragma: no cover
             raise unittest.SkipTest('symlink not available')
@@ -8524,14 +8524,14 @@ class _TestSFTPChainedSymlink(_CheckSFTP):
 
         try:
             # With dst already present, the download lands in dst/src,
-            # so 'up' points at the download root.
+            # so 'up' points outside of the requested directory.
 
             os.mkdir('dst')
 
             with self.assertRaises(SFTPBadMessage):
                 await self._get_scripted(sftp, tree, links)
 
-            self.assertTrue(os.path.islink('dst/src/up'))
+            self.assertFalse(os.path.lexists('dst/src/up'))
             self.assertFalse(os.path.lexists('dst/src/x'))
             self.assertFalse(os.path.lexists('f'))
         finally:
@@ -8638,6 +8638,109 @@ class _TestSFTPChainedSymlink(_CheckSFTP):
             # As a top-level name used directly as the local path
             with self.assertRaises(SFTPBadMessage):
                 await sftp.mget('src/*')
+        finally:
+            remove('srcdata dst')
+
+    @sftp_test
+    async def test_symlink_outside_requested_dir(self, sftp):
+        """Symlinks leading outside a requested directory must be rejected"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        regular = [(b'f', FILEXFER_TYPE_REGULAR)]
+        dup = [(b'x', FILEXFER_TYPE_SYMLINK), (b'x', FILEXFER_TYPE_DIRECTORY)]
+
+        tests = (
+            ('parent',  {b'src': dup, b'x': regular}, {b'x': b'..'}),
+            ('nested',  {b'src': [(b'sub', FILEXFER_TYPE_DIRECTORY)],
+                         b'sub': dup, b'x': regular}, {b'x': b'../..'}),
+            ('sibling', {b'src': dup, b'x': regular}, {b'x': b'../other'}))
+
+        for name, tree, links in tests:
+            with self.subTest(name):
+                try:
+                    os.makedirs('dst/other')
+
+                    with self.assertRaises(SFTPBadMessage):
+                        await self._get_scripted(sftp, tree, links)
+
+                    self.assertFalse(os.path.lexists('dst/f'))
+                    self.assertFalse(os.path.lexists('dst/other/f'))
+                finally:
+                    remove('srcdata dst')
+
+        with self.subTest('no local path'):
+            _, tree, links = tests[0]
+
+            _ScriptedSymlinkSFTPServer.tree = tree
+            _ScriptedSymlinkSFTPServer.links = links
+
+            try:
+                self._create_file('srcdata', 'attack')
+
+                with self.assertRaises(SFTPBadMessage):
+                    await sftp.get('src', recurse=True)
+
+                self.assertFalse(os.path.lexists('f'))
+            finally:
+                remove('srcdata src f')
+
+    @sftp_test
+    async def test_glob_duplicate_symlink(self, sftp):
+        """Wildcard matches must not be written through earlier symlinks"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        _ScriptedSymlinkSFTPServer.tree = {
+            b'src': [(b'a', FILEXFER_TYPE_SYMLINK),
+                     (b'a', FILEXFER_TYPE_REGULAR)],
+            b'src2': [(b'd', FILEXFER_TYPE_SYMLINK),
+                      (b'd', FILEXFER_TYPE_DIRECTORY)],
+            b'd': [(b'other', FILEXFER_TYPE_REGULAR)]}
+
+        _ScriptedSymlinkSFTPServer.links = {b'a': b'other', b'd': b'.'}
+
+        for pattern in ('src/*', 'src2/*'):
+            for follow_symlinks in (False, True):
+                with self.subTest(pattern=pattern,
+                                  follow_symlinks=follow_symlinks):
+                    try:
+                        self._create_file('srcdata', 'attack')
+                        os.mkdir('dst')
+                        self._create_file('dst/other', 'orig')
+
+                        with self.assertRaises(SFTPBadMessage):
+                            await sftp.mget(pattern, 'dst', recurse=True,
+                                            follow_symlinks=follow_symlinks)
+
+                        with open('dst/other') as f:
+                            self.assertEqual(f.read(), 'orig')
+                    finally:
+                        remove('srcdata dst')
+
+    @sftp_test
+    async def test_symlink_within_requested_dir_allowed(self, sftp):
+        """Symlinks between parts of a requested directory are allowed"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        tree = {b'src': [(b'a', FILEXFER_TYPE_DIRECTORY),
+                         (b'b', FILEXFER_TYPE_DIRECTORY)],
+                b'a': [(b'f', FILEXFER_TYPE_REGULAR)],
+                b'b': [(b'l', FILEXFER_TYPE_SYMLINK)]}
+
+        try:
+            os.mkdir('dst')
+
+            await self._get_scripted(sftp, tree, {b'l': b'../a/f'})
+
+            self.assertTrue(os.path.islink('dst/src/b/l'))
+
+            with open('dst/src/b/l') as f:
+                self.assertEqual(f.read(), 'attack')
         finally:
             remove('srcdata dst')
 
@@ -8791,3 +8894,163 @@ class _TestSFTPPreexistingSymlink(_CheckSFTP):
                     self._check_written()
                 finally:
                     remove('src dst outdir outfile')
+
+    def _setup_inside(self, name, target):
+        """Create a source tree and a destination with an inside link"""
+
+        os.makedirs('src/dir')
+        self._create_file('src/file', 'new')
+        self._create_file('src/dir/file', 'new')
+
+        os.makedirs('dst/other')
+        self._create_file('dst/other/file', 'orig')
+
+        os.makedirs(os.path.dirname(name), exist_ok=True)
+        os.symlink(target, name)
+
+    def _check_inside(self, expected, name='dst/other/file'):
+        """Check the contents of a file an inside link leads to"""
+
+        with open(name) as f:
+            self.assertEqual(f.read(), expected)
+
+    @sftp_test
+    async def test_repeated_get(self, sftp):
+        """Symlinks from an earlier download must not be followed"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        for name, target in (('file', 'other'), ('dir', '.')):
+            with self.subTest(name=name):
+                try:
+                    os.mkdir('src')
+                    os.mkdir('dst')
+                    self._create_file('dst/other', 'orig')
+
+                    os.symlink(target, f'src/{name}')
+                    await sftp.get(f'src/{name}', 'dst', recurse=True)
+                    self.assertTrue(os.path.islink(f'dst/{name}'))
+                    remove(f'src/{name}')
+
+                    if name == 'dir':
+                        os.mkdir('src/dir')
+                        self._create_file('src/dir/other', 'attack')
+                    else:
+                        self._create_file('src/file', 'attack')
+
+                    with self.assertRaises(SFTPBadMessage):
+                        await sftp.get(f'src/{name}', 'dst', recurse=True)
+
+                    self._check_inside('orig', 'dst/other')
+                finally:
+                    remove('src dst')
+
+    @sftp_test
+    async def test_same_name_get(self, sftp):
+        """Symlinks from another path with the same name aren't followed"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.makedirs('src/a')
+            os.mkdir('src/b')
+            os.symlink('other', 'src/a/file')
+            self._create_file('src/b/file', 'attack')
+
+            os.mkdir('dst')
+            self._create_file('dst/other', 'orig')
+
+            with self.assertRaises(SFTPBadMessage):
+                await sftp.get(['src/a/file', 'src/b/file'], 'dst')
+
+            self._check_inside('orig', 'dst/other')
+        finally:
+            remove('src dst')
+
+    @sftp_test
+    async def test_inside_symlink_not_followed(self, sftp):
+        """Existing symlinks to unrequested files must not be followed"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        file_link = ('dst/file', 'other/file')
+        dir_link = ('dst/dir', 'other')
+        deep_link = ('dst/src/dir', '../other')
+
+        tests = (
+            (file_link, sftp.get,  'src/file', False),
+            (file_link, sftp.mget, 'src/fil*', False),
+            (file_link, sftp.mget, 'src/fil*', True),
+            (dir_link,  sftp.get,  'src/dir',  False),
+            (dir_link,  sftp.mget, 'src/di*',  False),
+            (dir_link,  sftp.mget, 'src/di*',  True),
+            (deep_link, sftp.get,  'src',      False),
+            (deep_link, sftp.get,  'src',      True))
+
+        for link, func, path, follow_symlinks in tests:
+            with self.subTest(link=link, path=path,
+                              follow_symlinks=follow_symlinks):
+                try:
+                    self._setup_inside(link[0], os.path.join(
+                        *link[1].split('/')))
+
+                    with self.assertRaises(SFTPBadMessage):
+                        await func(path, 'dst', recurse=True,
+                                   follow_symlinks=follow_symlinks)
+
+                    self._check_inside('orig')
+                finally:
+                    remove('src dst')
+
+    @sftp_test
+    async def test_inside_symlink_followed(self, sftp):
+        """Existing symlinks are followed when explicitly requested"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        file_link = ('dst/file', 'other/file')
+        dir_link = ('dst/dir', 'other')
+        root_link = ('dst/root', 'other')
+
+        tests = (
+            (file_link, 'src/file',  'dst/file', False),
+            (file_link, 'src/file',  'dst',      True),
+            (dir_link,  'src/dir',   'dst',      True),
+            (root_link, 'src/file',  'dst/root', False),
+            (root_link, 'src/dir/.', 'dst/root', False))
+
+        for link, path, dst, follow_symlinks in tests:
+            with self.subTest(path=path, dst=dst,
+                              follow_symlinks=follow_symlinks):
+                try:
+                    self._setup_inside(link[0], os.path.join(
+                        *link[1].split('/')))
+
+                    await sftp.get(path, dst, recurse=True,
+                                   follow_symlinks=follow_symlinks)
+
+                    self._check_inside('new')
+                finally:
+                    remove('src dst')
+
+    @sftp_test
+    async def test_symlink_inside_requested_dir_followed(self, sftp):
+        """Existing symlinks within a requested directory are followed"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.makedirs('dst/src/real')
+            self._setup_inside('dst/src/dir', 'real')
+
+            await sftp.get('src', 'dst', recurse=True)
+
+            self.assertTrue(os.path.islink('dst/src/dir'))
+            self._check_inside('new', 'dst/src/real/file')
+        finally:
+            remove('src dst')

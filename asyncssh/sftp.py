@@ -707,6 +707,27 @@ def _check_local_containment(path: _LocalPath, dstroot: bytes,
         raise SFTPBadMessage(msg)
 
 
+def _check_local_destination(dstpath: bytes, dstroot: bytes,
+                             depth: int) -> None:
+    """Confirm a local path about to be written is allowed by a download
+
+       A link at the top level of the download directory might have been
+       created by the server earlier, and could lead to files there which
+       weren't requested. So, it is only followed when the caller chose
+       that exact path, making it the root. Links below that can only
+       lead to other places within the directory which was requested.
+
+    """
+
+    if depth == 0 and dstpath != dstroot and \
+            posixpath.basename(dstpath) not in (b'', b'.') and \
+            os.path.islink(_to_local_path(dstpath)):
+        raise SFTPBadMessage('Destination path is a symlink')
+
+    _check_local_containment(_local_realpath(_to_local_path(dstpath)), dstroot,
+                             'Destination path is outside download directory')
+
+
 def _resolve_local_symlink(linkpath: bytes, target: bytes) -> _LocalPath:
     """Resolve the target of a symlink about to be created locally
 
@@ -4260,12 +4281,14 @@ class SFTPClient:
                                  srcpath, dstpath)
 
                 if isinstance(dstfs, LocalFS):
-                    _check_local_containment(
-                        _local_realpath(_to_local_path(dstpath)), dstroot,
-                        'Destination path is outside download directory')
+                    _check_local_destination(dstpath, dstroot, depth)
 
                 if not await dstfs.isdir(dstpath):
                     await dstfs.mkdir(dstpath)
+
+                # Keep everything in a requested directory inside of it
+                if depth == 0:
+                    dstroot = dstpath
 
                 async for srcname in srcfs.scandir(srcpath):
                     filename = cast(bytes, srcname.filename)
@@ -4298,8 +4321,9 @@ class SFTPClient:
             elif filetype == FILEXFER_TYPE_SYMLINK:
                 targetpath = await srcfs.readlink(srcpath)
 
-                # For local downloads, a symlink created inside the download
-                # tree must not point outside that tree, rooted at dstroot.
+                # For local downloads, a symlink created inside a requested
+                # directory must not point outside that directory. Other
+                # symlinks must not point outside the download directory.
 
                 if isinstance(dstfs, LocalFS):
                     _check_local_containment(
@@ -4317,9 +4341,7 @@ class SFTPClient:
                     raise SFTPOpUnsupported('Remote copy not supported')
 
                 if isinstance(dstfs, LocalFS):
-                    _check_local_containment(
-                        _local_realpath(_to_local_path(dstpath)), dstroot,
-                        'Destination path is outside download directory')
+                    _check_local_destination(dstpath, dstroot, depth)
 
                 await _SFTPFileCopier(block_size, max_requests,
                                       srcattrs.size or 0, sparse,
@@ -4481,10 +4503,19 @@ class SFTPClient:
            on the remote system will have the contents of their target
            downloaded rather than creating a local symbolic link. When
            using this option during a recursive download, one needs to
-           watch out for links that result in loops. This option does
-           not allow names chosen by the server to be written through
-           existing local symbolic links which lead outside of the
-           download directory.
+           watch out for links that result in loops.
+
+           When symbolic links are copied, links inside a directory being
+           downloaded must not lead outside of that directory, and other
+           links must not lead outside of the download directory.
+
+           Existing local symbolic links inside a directory being
+           downloaded are not followed if they lead outside of that
+           directory. An existing local symbolic link with the same name
+           as one of the files or directories being downloaded is only
+           followed if it is given as the full local path of a file, or
+           if follow_symlinks is set and the remote path was requested
+           by name, rather than by matching a wildcard pattern.
 
            The block_size argument specifies the size of read and write
            requests issued when downloading the files, defaulting to
