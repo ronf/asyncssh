@@ -454,7 +454,7 @@ class _TestAgent(AsyncTestCase):
         algs = ['ecdsa-sha2-nistp256']
 
         if mldsa_available: # pragma: no branch
-            algs.append('ssh-mldsa87-p384')
+            algs.extend(['ssh-mldsa-44', 'ssh-mldsa87-p384'])
 
             if ed25519_available: # pragma: no branch
                 algs.append('ssh-mldsa44-ed25519')
