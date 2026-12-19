@@ -1725,6 +1725,63 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove(' '.join(names))
 
+    @asynctest
+    async def test_glob_path_encoding(self):
+        """Test glob patterns use the configured path encoding"""
+
+        # The UTF-8 encoding of these names is also valid in Latin-1 and
+        # GBK, but with a different number of characters
+        name = 'é'.encode()
+        name2 = '日本'.encode()
+
+        glob_tests = (
+            ('utf-8',   '?',              ['é']),
+            ('latin-1', '?',              None),
+            ('latin-1', '??',             [name.decode('latin-1')]),
+            ('gbk',     '???',            [name2.decode('gbk')]),
+            ('gbk',     '??',             None),
+            ('gbk',     '*[\u6e70]',      [name2.decode('gbk')]),
+            (None,      b'?',             None),
+            (None,      b'??',            [name]),
+            (None,      b'[\xc3]*',       [name]))
+
+        try:
+            self._create_file('é')
+            self._create_file('日本')
+
+            async with self.connect() as conn:
+                for encoding, pattern, matches in glob_tests:
+                    with self.subTest(encoding=encoding, pattern=pattern):
+                        async with conn.start_sftp_client(
+                                path_encoding=encoding) as sftp:
+                            if matches:
+                                self.assertEqual(await sftp.glob(pattern),
+                                                 matches)
+                            else:
+                                with self.assertRaises(SFTPNoSuchFile):
+                                    await sftp.glob(pattern)
+        finally:
+            remove('é 日本')
+
+    @asynctest
+    async def test_mput_path_encoding(self):
+        """Test local glob patterns don't use the remote path encoding"""
+
+        for encoding in ('latin-1', None):
+            with self.subTest(encoding=encoding):
+                try:
+                    self._create_file('café')
+                    os.mkdir('dst')
+
+                    async with self.connect() as conn:
+                        async with conn.start_sftp_client(
+                                path_encoding=encoding) as sftp:
+                            await sftp.mput('caf?', b'dst')
+
+                    self._check_file('café', 'dst/café')
+                finally:
+                    remove('café dst')
+
     @sftp_test
     async def test_glob_errors(self, sftp):
         """Test glob pattern match errors over SFTP"""

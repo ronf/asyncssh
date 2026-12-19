@@ -117,6 +117,11 @@ class _SCPFileProtocol(Protocol):
 class _SCPFSProtocol(Protocol):
     """Protocol for accessing a filesystem during an SCP copy"""
 
+    @property
+    def path_encoding(self) -> Optional[str]:
+        """Encoding of file names, or `None` to treat them as bytes"""
+        ...
+
     @staticmethod
     def basename(path: bytes) -> bytes:
         """Return the final component of a POSIX-style path"""
@@ -342,6 +347,8 @@ def _get_name_patterns(path: _SCPPath) -> List[bytes]:
 def _check_name(name: bytes, patterns: Optional[Sequence[bytes]]) -> None:
     """Confirm a top-level name from a remote source was requested"""
 
+    # The remote shell may expand wildcards by byte or by character,
+    # depending on its locale, so accept names which match either way
     if patterns is not None and \
             not any(fnmatchcase(name, pattern) or
                     fnmatchcase(name.decode('utf-8', 'surrogateescape'),
