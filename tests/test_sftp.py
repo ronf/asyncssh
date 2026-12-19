@@ -5778,6 +5778,43 @@ class _TestSFTPChroot(_CheckSFTP):
             remove('secret')
 
     @unittest.skipUnless(sys.platform == 'win32',
+                         'backslash escape only applies on Windows')
+    @sftp_test
+    async def test_chroot_symlink_mixed_separators(
+            self, sftp): # pragma: cover only win32
+        """Test links with mixed separators in their path stay in the root"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        # This looks like it is three levels deep when only '/' is treated
+        # as a separator, but the link is really created in the root
+        newpath = b'/a/b/c/..\\..\\..\\link'
+
+        try:
+            with self.subTest('symlink'):
+                await sftp.symlink('../../../file', newpath)
+                self._check_link('chroot/link', 'file')
+
+            for func in (sftp.rename, sftp.posix_rename, sftp.link):
+                remove('chroot/link chroot/old')
+
+                with self.subTest(func.__name__):
+                    await sftp.symlink('file', 'old')
+                    await func('old', newpath)
+                    self._check_link('chroot/link', 'file')
+
+            remove('chroot/link chroot/old')
+
+            with self.subTest('old path'):
+                os.mkdir('chroot/dir')
+                await sftp.symlink('file', 'dir/old')
+                await sftp.rename(b'/a/b/c/..\\..\\..\\dir\\old', 'link')
+                self._check_link('chroot/link', 'dir/file')
+        finally:
+            remove('chroot/link chroot/old chroot/dir')
+
+    @unittest.skipUnless(sys.platform == 'win32',
                          'drive letter escape only applies on Windows')
     @sftp_test_v6
     async def test_chroot_symlink_drive(self, sftp): # pragma: cover only win32

@@ -7545,6 +7545,14 @@ class SFTPServer:
 
         """
 
+        if sys.platform == 'win32': # pragma: cover only win32
+            # Convert separators as map_path() does, so the directory
+            # a link is resolved from is the one it is created in
+            newpath = newpath.replace(b'\\', b'/')
+
+            if oldpath is not None:
+                oldpath = oldpath.replace(b'\\', b'/')
+
         if oldpath is None:
             # On Windows, a drive letter in a relative target ends up as
             # a component in the middle of the joined path, which relpath()
