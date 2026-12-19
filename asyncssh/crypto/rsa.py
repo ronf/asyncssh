@@ -129,7 +129,8 @@ class RSAPrivateKey(_RSAKey):
         except ValueError:
             return None
 
-    def sign(self, data: bytes, hash_name: str = '') -> bytes:
+    def sign(self, data: bytes, hash_name: str = '',
+             context: bytes = b'') -> bytes:
         """Sign a block of data"""
 
         priv_key = cast('rsa.RSAPrivateKey', self.pyca_key)
@@ -162,7 +163,8 @@ class RSAPublicKey(_RSAKey):
         except ValueError:
             return None
 
-    def verify(self, data: bytes, sig: bytes, hash_name: str = '') -> bool:
+    def verify(self, data: bytes, sig: bytes, hash_name: str = '',
+               context: bytes = b'') -> bool:
         """Verify the signature on a block of data"""
 
         try:

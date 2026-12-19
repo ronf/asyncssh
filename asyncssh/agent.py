@@ -122,13 +122,14 @@ class SSHAgentKeyPair(SSHKeyPair):
 
     def __init__(self, agent: 'SSHAgentClient', algorithm: bytes,
                  public_data: bytes, comment: bytes):
-        is_cert = algorithm.endswith(b'-cert-v01@openssh.com')
+        # Hybrid certificate algorithms have no version or domain
+        is_cert = algorithm.endswith((b'-cert-v01@openssh.com', b'-cert'))
 
         if is_cert:
+            sig_algorithm = algorithm[:algorithm.rindex(b'-cert')]
+
             if algorithm.startswith(b'sk-'):
-                sig_algorithm = algorithm[:-21] + b'@openssh.com'
-            else:
-                sig_algorithm = algorithm[:-21]
+                sig_algorithm += b'@openssh.com'
         else:
             sig_algorithm = algorithm
 

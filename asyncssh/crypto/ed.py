@@ -27,7 +27,7 @@ from cryptography.hazmat.backends.openssl import backend
 from cryptography.hazmat.primitives.asymmetric import ed25519, ed448
 from cryptography.hazmat.primitives.asymmetric import x25519, x448
 
-from .misc import CryptoKey, PyCAKey
+from .misc import ModernCryptoKey, PyCAKey
 
 
 _EdPrivateKey = Union[ed25519.Ed25519PrivateKey, ed448.Ed448PrivateKey]
@@ -40,7 +40,7 @@ curve25519_available = backend.x25519_supported()
 curve448_available = backend.x448_supported()
 
 
-class _EdDSAKey(CryptoKey):
+class _EdDSAKey(ModernCryptoKey):
     """Base class for shim around PyCA for EdDSA keys"""
 
     def __init__(self, pyca_key: PyCAKey, pub: bytes,
@@ -98,7 +98,8 @@ class EdDSAPrivateKey(_EdDSAKey):
 
         return cls(priv_key, pub, priv)
 
-    def sign(self, data: bytes, hash_name: str = '') -> bytes:
+    def sign(self, data: bytes, hash_name: str = '',
+             context: bytes = b'') -> bytes:
         """Sign a block of data"""
 
         priv_key = cast('_EdPrivateKey', self.pyca_key)
@@ -122,7 +123,8 @@ class EdDSAPublicKey(_EdDSAKey):
 
         return cls(pub_key, pub)
 
-    def verify(self, data: bytes, sig: bytes, hash_name: str = '') -> bool:
+    def verify(self, data: bytes, sig: bytes, hash_name: str = '',
+               context: bytes = b'') -> bool:
         """Verify the signature on a block of data"""
 
         try:
