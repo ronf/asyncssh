@@ -91,6 +91,7 @@ _openssl_supports_v2prf = _openssl_version >= b'OpenSSL 1.0.2'
 
 # Ed25519/Ed448 support via "pkey" is only available in OpenSSL 1.1.1 or later
 _openssl_supports_pkey = _openssl_version >= b'OpenSSL 1.1.1'
+_openssl_supports_mldsa = _openssl_version >= b'OpenSSL 3.5'
 
 if _openssl_version >= b'OpenSSL 3': # pragma: no branch
     _openssl_legacy = '-provider default -provider legacy '
@@ -221,6 +222,12 @@ class _TestPublicKey(TempDirTestCase):
         """Check OpenSSH certificate validation"""
 
         self.assertIsNone(cert.validate(cert_type, name))
+
+    @staticmethod
+    def x509_algorithm(alg_name):
+        """Return the X.509 certificate algorithm for a key algorithm"""
+
+        return 'x509v3-' + alg_name
 
     def validate_x509(self, cert, user_principal=None):
         """Check X.509 certificate validation"""
@@ -2260,7 +2267,7 @@ class _TestPublicKey(TempDirTestCase):
                         comment='user_comment')
 
                     self.assertEqual(self.userx509.get_algorithm(),
-                                     'x509v3-' + alg_name)
+                                     self.x509_algorithm(alg_name))
 
                     self.userx509.write_certificate('userx509')
 
@@ -2443,6 +2450,77 @@ class TestSKEd25519(_TestPublicKey):
 
         super().setUp()
         self.addCleanup(unstub_sk, *stub_sk([2]))
+
+
+@unittest.skipUnless(mldsa_available, 'mldsa not available')
+class TestMLDSA(_TestPublicKey):
+    """Test ML-DSA keys"""
+
+    keyclass = 'mldsa'
+    base_format = 'pkcs8-pem'
+    private_formats = ('pkcs8', 'openssh')
+    public_formats = ('pkcs8', 'openssh', 'rfc4716')
+    x509_supported = x509_available
+    generate_args = (('ssh-mldsa-44', {}),
+                     ('ssh-mldsa-65', {}),
+                     ('ssh-mldsa-87', {}))
+    single_cipher = False
+    use_openssh = False
+    use_openssl = _openssl_supports_mldsa
+
+    @property
+    def default_cert_version(self):
+        """Return default SSH certificate version"""
+
+        return self.privkey.algorithm.decode('ascii') + '-cert-v01@golang.org'
+
+    @staticmethod
+    def x509_algorithm(alg_name):
+        """Return the X.509 certificate algorithm for a key algorithm"""
+
+        # ML-DSA X.509 algorithm names leave out the "ssh-" prefix
+        return 'x509v3-' + alg_name[4:]
+
+    def test_openssh_private_format(self):
+        """Test OpenSSH private key encoding of ML-DSA keys"""
+
+        for alg_name, _ in self.generate_args:
+            with self.subTest(alg_name=alg_name):
+                key = asyncssh.generate_private_key(alg_name)
+
+                packet = SSHPacket(key.encode_ssh_private())
+                public_value = packet.get_string()
+                private_value = packet.get_string()
+                packet.check_end()
+
+                self.assertEqual(public_value, key.public_value)
+                self.assertEqual(private_value, key.private_value)
+                self.assertEqual(len(private_value), 32)
+
+                # Unlike hybrid keys, the public key is included here even
+                # though it's also in the certificate
+                self.assertEqual(key.encode_agent_cert_private(),
+                                 String(key.public_value) +
+                                 String(key.private_value))
+
+                with self.assertRaises(asyncssh.KeyExportError):
+                    key.convert_to_public().encode_agent_cert_private()
+
+    def test_invalid_openssh_private_format(self):
+        """Test OpenSSH ML-DSA private keys which aren't just a seed"""
+
+        for alg_name, _ in self.generate_args:
+            key = asyncssh.generate_private_key(alg_name)
+
+            for private_value in (b'', key.private_value[:-1],
+                                  key.private_value + key.public_value):
+                with self.subTest(alg_name=alg_name, len=len(private_value)):
+                    keydata = _openssh_private(
+                        key.algorithm,
+                        String(key.public_value) + String(private_value))
+
+                    with self.assertRaises(asyncssh.KeyImportError):
+                        asyncssh.import_private_key(keydata)
 
 
 @unittest.skipUnless(mldsa_available, 'mldsa not available')
@@ -2774,7 +2852,8 @@ class _TestPublicKeyTopLevel(TempDirTestCase):
                                  ('ssh-rsa', {'xxx': 0}),
                                  ('ecdsa-sha2-nistp256', {'xxx': 0}),
                                  ('ssh-ed25519', {'xxx': 0}),
-                                 ('ssh-ed448', {'xxx': 0})):
+                                 ('ssh-ed448', {'xxx': 0}),
+                                 ('ssh-mldsa-44', {'xxx': 0})):
             with self.subTest(alg_name=alg_name, **kwargs):
                 with self.assertRaises(asyncssh.KeyGenerationError):
                     asyncssh.generate_private_key(alg_name, **kwargs)
@@ -2972,6 +3051,9 @@ class _TestPublicKeyTopLevel(TempDirTestCase):
 
         if ed25519_available: # pragma: no branch
             alg_names.append('ssh-ed25519')
+
+        if mldsa_available: # pragma: no branch
+            alg_names.append('ssh-mldsa-44')
 
         for ca_alg in alg_names:
             ca_key = get_test_key(ca_alg)
