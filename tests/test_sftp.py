@@ -1696,6 +1696,36 @@ class _TestSFTP(_CheckSFTP):
             remove('file1 filedir')
 
     @sftp_test
+    async def test_glob_non_ascii(self, sftp):
+        """Test glob patterns on names with multi-byte characters"""
+
+        glob_tests = (
+            ('?',          ['a', 'é']),
+            ('caf?',       ['cafe', 'café']),
+            (b'caf?',      [b'cafe', 'café'.encode()]),
+            ('caf?.txt',   ['cafe.txt']),
+            ('[é]',        ['é']),
+            ('[é]*',       ['é']),
+            ('[!é]',       ['a']),
+            ('[à-ü]*',     ['ã.txt', 'é', 'ü.txt']),
+            ('[à-ü]',      ['é']),
+            ('*[é]',       ['café', 'é']),
+            ('*é*',        ['café', 'é']))
+
+        names = ('a', 'é', 'ü.txt', 'ã.txt', 'cafe', 'café', 'cafe.txt')
+
+        try:
+            for name in names:
+                self._create_file(name)
+
+            for pattern, matches in glob_tests:
+                with self.subTest(pattern=pattern):
+                    self.assertEqual(sorted(await sftp.glob(pattern)),
+                                     matches)
+        finally:
+            remove(' '.join(names))
+
+    @sftp_test
     async def test_glob_errors(self, sftp):
         """Test glob pattern match errors over SFTP"""
 
@@ -6982,6 +7012,22 @@ class _TestSCP(_CheckSCP):
             self._check_file('src1', 'dst/src1')
         finally:
             remove('src1 src2 dst')
+
+    @asynctest
+    async def test_get_glob_non_ascii(self):
+        """Test getting files over SCP with a wildcard matching non-ASCII"""
+
+        try:
+            self._create_file('cafe')
+            self._create_file('café')
+            os.mkdir('dst')
+
+            await scp((self._scp_server, 'caf?'), 'dst')
+
+            self._check_file('cafe', 'dst/cafe')
+            self._check_file('café', 'dst/café')
+        finally:
+            remove('cafe café dst')
 
     @asynctest
     async def test_get_recurse_existing(self):

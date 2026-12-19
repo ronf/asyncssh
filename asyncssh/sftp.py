@@ -2576,6 +2576,10 @@ class SFTPGlob:
             else:
                 self._report_match(path, attrs)
 
+        # Match on characters rather than bytes, so '?' and character
+        # classes work on names containing multi-byte UTF-8 characters
+        strpattern = pattern.decode('utf-8', 'surrogateescape')
+
         async for entry in self._scandir(path or b'.'):
             filename = cast(bytes, entry.filename)
 
@@ -2585,7 +2589,8 @@ class SFTPGlob:
             if b'/' in filename or b'\\' in filename:
                 raise SFTPBadMessage('Invalid filename')
 
-            if not pattern or fnmatchcase(filename, pattern):
+            if not pattern or fnmatchcase(
+                    filename.decode('utf-8', 'surrogateescape'), strpattern):
                 newpath = posixpath.join(path, filename)
                 attrs = entry.attrs
 

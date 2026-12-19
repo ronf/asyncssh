@@ -343,7 +343,10 @@ def _check_name(name: bytes, patterns: Optional[Sequence[bytes]]) -> None:
     """Confirm a top-level name from a remote source was requested"""
 
     if patterns is not None and \
-            not any(fnmatchcase(name, pattern) for pattern in patterns):
+            not any(fnmatchcase(name, pattern) or
+                    fnmatchcase(name.decode('utf-8', 'surrogateescape'),
+                                pattern.decode('utf-8', 'surrogateescape'))
+                    for pattern in patterns):
         raise _scp_error(SFTPBadMessage, 'Unexpected filename', name,
                          fatal=True)
 
