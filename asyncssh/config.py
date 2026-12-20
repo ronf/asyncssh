@@ -55,10 +55,12 @@ _unsafe_user_pattern = re.compile(r'^\.\.$|^~|^[A-Za-z]:|[/\\]|\$\{.*?\}')
 
 # Host and user names which aren't safe to substitute into a shell
 # command: a leading '-', shell metacharacters, or control characters,
-# plus any whitespace in host names or whitespace before a '-' in user names
-_shell_metachars = r'\'`"$\\;&<>|(){}\x00-\x1f\x7f'
-_unsafe_shell_host_pattern = re.compile(rf'^-|[{_shell_metachars}\s]')
+# plus any whitespace or commas in host names or whitespace before a '-'
+# in user names. Ports must contain only digits.
+_shell_metachars = r'\'`"$\\;&<>|(){}*?\[\]\x00-\x1f\x7f'
+_unsafe_shell_host_pattern = re.compile(rf'^-|[{_shell_metachars},\s]')
 _unsafe_shell_user_pattern = re.compile(rf'^-|[{_shell_metachars}]|\s-')
+_unsafe_shell_port_pattern = re.compile(r'^$|[^0-9]')
 
 
 def _split_config_line(line: str) -> List[str]:
@@ -228,8 +230,9 @@ class SSHConfig:
            which are substituted in are never expanded again.
 
            If shell is set, the result is a command which might be
-           parsed by a shell, so token values which begin with '-' or
-           contain shell metacharacters are rejected.
+           parsed by a shell, so host and user names which begin with
+           '-' or contain shell metacharacters are rejected, as are
+           ports which aren't numeric.
 
         """
 
@@ -705,6 +708,7 @@ class SSHClientConfig(SSHConfig):
     _shell_expand = {'ProxyCommand', 'RemoteCommand'}
     _shell_unsafe = {'h': _unsafe_shell_host_pattern,
                      'n': _unsafe_shell_host_pattern,
+                     'p': _unsafe_shell_port_pattern,
                      'r': _unsafe_shell_user_pattern}
 
     def __init__(self, last_config: 'SSHConfig', reload: bool,

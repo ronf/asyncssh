@@ -835,7 +835,7 @@ class _TestClientConfig(_TestConfig):
         self.assertEqual(config.get('Port'), 2222)
 
     def test_command_unsafe_tokens(self):
-        """Test unsafe host and user names in command expansion"""
+        """Test unsafe host, port, and user values in command expansion"""
 
         for desc, command, kwargs in (
                 ('Shell metacharacter in host', 'echo %h', {'host': 'x;id'}),
@@ -846,6 +846,17 @@ class _TestClientConfig(_TestConfig):
                 ('Leading dash in user', 'echo %r@host', {'user': '-oX'}),
                 ('Option after whitespace in user', 'echo %r',
                  {'user': 'u -x'}),
+                ('Asterisk in host', 'echo %h', {'host': 'x*'}),
+                ('Question mark in host', 'echo %n', {'host': 'x?'}),
+                ('Brackets in host', 'echo %h', {'host': 'x[ab]'}),
+                ('Comma in host', 'echo %h', {'host': 'x,y'}),
+                ('Asterisk in user', 'echo %r', {'user': 'u*'}),
+                ('Question mark in user', 'echo %r', {'user': 'u?'}),
+                ('Brackets in user', 'echo %r', {'user': 'u[ab]'}),
+                ('Shell metacharacter in port', 'echo %p', {'port': '22;id'}),
+                ('Newline after port', 'echo %p', {'port': '22\n'}),
+                ('Negative port', 'echo %p', {'port': -1}),
+                ('Empty port', 'echo %p', {'port': ''}),
                 ('Host in shell script', 'sh -c "echo %h"',
                  {'host': 'x$(id)'})):
             for option in ('ProxyCommand', 'RemoteCommand'):
@@ -867,6 +878,17 @@ class _TestClientConfig(_TestConfig):
 
         self.assertEqual(config.get('RemoteCommand'),
                          'echo fe80::1%en0 fe80::1%en0 First Last')
+
+    def test_command_safe_ports(self):
+        """Test ports allowed in command expansion"""
+
+        for port in (2222, '2222'):
+            with self.subTest(port=port):
+                config = self._parse_config('ProxyCommand prog %p\n'
+                                            'RemoteCommand echo %p', port=port)
+
+                self.assertEqual(config.get('ProxyCommand'), ['prog', '2222'])
+                self.assertEqual(config.get('RemoteCommand'), 'echo 2222')
 
     def test_unsafe_tokens_outside_command(self):
         """Test unsafe host and user names allowed outside commands"""
