@@ -1734,11 +1734,20 @@ These expansions are available in the values of the following config options:
   | ProxyCommand
   | RemoteCommand
 
-In ProxyCommand and RemoteCommand, the values of %h, %n, and %r are
-rejected if they begin with '-' or contain shell metacharacters, and the
-value of %p must be numeric. As in OpenSSH, the values of %h and %r are
-not checked when they are set literally by Hostname or User in a config
-file, without using token or environment variable expansions.
+In ProxyCommand and RemoteCommand, the values substituted for some of
+these tokens are checked, and an error is raised if they are unsafe:
+
+  * The values of %h and %n can contain only letters, digits, and the
+    characters '.', '_', '-', ':', '%', '/', '+', '@', and '='. They can't
+    begin with '-' or contain more than one '%'.
+  * The value of %r can't contain shell metacharacters or any words which
+    begin with '-', '#', or '~'.
+  * The value of %p must be numeric.
+
+As in OpenSSH, the values of %h and %r are not checked when they are set
+literally by Hostname or User in a config file, without using token or
+environment variable expansions. The value of %r is also not checked when
+it defaults to the local username.
 
   .. warning:: Literal values in a config file are trusted. When generating
                a config file from data which isn't trusted, such as host

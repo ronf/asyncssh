@@ -850,6 +850,17 @@ class _TestClientConfig(_TestConfig):
                 ('Question mark in host', 'echo %n', {'host': 'x?'}),
                 ('Brackets in host', 'echo %h', {'host': 'x[ab]'}),
                 ('Comma in host', 'echo %h', {'host': 'x,y'}),
+                ('Exclamation points in host', 'socat - TCP:%h:%p',
+                 {'host': 'x:1!!EXEC:y!!TCP:z'}),
+                ('Comment in host', 'echo %h', {'host': '#x'}),
+                ('Tilde in host', 'echo %h', {'host': '~x'}),
+                ('Caret in host', 'echo %h', {'host': 'x^y'}),
+                ('Variable in host', 'echo %h', {'host': '%OS%'}),
+                ('Fullwidth dash in host', 'echo %h', {'host': '\uff0doX'}),
+                ('Comment in user', 'echo %r', {'user': '#u'}),
+                ('Comment after whitespace in user', 'echo %r',
+                 {'user': 'u #x'}),
+                ('Tilde in user', 'echo %r', {'user': '~u'}),
                 ('Asterisk in user', 'echo %r', {'user': 'u*'}),
                 ('Question mark in user', 'echo %r', {'user': 'u?'}),
                 ('Brackets in user', 'echo %r', {'user': 'u[ab]'}),
@@ -899,8 +910,6 @@ class _TestClientConfig(_TestConfig):
                  'User a\\b\nRemoteCommand echo %r', {'user': 'u;id'}),
                 ('Original host', 'Hostname host\nRemoteCommand echo %n',
                  {'host': 'x;id'}),
-                ('Local user with no user set', 'User none\n'
-                 'RemoteCommand echo %r', {'local_user': 'u;id'}),
                 ('Expansion in user', 'User ${USERVAR}\n'
                  'RemoteCommand echo %r', {}),
                 ('Literal value after expanded one', 'Hostname %h\n'
@@ -923,9 +932,9 @@ class _TestClientConfig(_TestConfig):
                                user='DOMAIN\\user')
 
         # Names set in a config being reloaded aren't inherited
-        with self.assertRaises(asyncssh.ConfigParseError):
-            self._parse_config(command, last_config=last_config, reload=True,
-                               local_user='u;id')
+        config = self._parse_config(command, last_config=last_config,
+                                    reload=True)
+        self.assertEqual(config.get('RemoteCommand'), 'echo user')
 
     def test_remote_command_safe_tokens(self):
         """Test host and user names allowed in remote command expansion"""
@@ -935,6 +944,54 @@ class _TestClientConfig(_TestConfig):
 
         self.assertEqual(config.get('RemoteCommand'),
                          'echo fe80::1%en0 fe80::1%en0 First Last')
+
+    def test_command_safe_names(self):
+        """Test host and user names allowed in command expansion"""
+
+        for host in ('example.com', '10.0.0.1', 'fe80::1%en0', 'i-0abc',
+                     'a_b', 'hop/host', 'hop+host', 'user@host', 'a=b',
+                     'b\xfccher.example'):
+            with self.subTest(host=host):
+                config = self._parse_config('ProxyCommand prog %h', host=host)
+                self.assertEqual(config.get('ProxyCommand'), ['prog', host])
+
+        for user in ('user', 'First Last', 'user@example.com', 'a-b',
+                     'user_x.com#EXT#@y.com', 'J\xfcrgen', '\u5c71\u7530',
+                     'A \u5c71-b'):
+            with self.subTest(user=user):
+                config = self._parse_config('ProxyCommand prog %r', user=user)
+                self.assertEqual(config.get('ProxyCommand'), ['prog', user])
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows only')
+    def test_command_unsafe_ansi_names(self): # pragma: cover only win32
+        """Test names which are unsafe when converted to an ANSI code page"""
+
+        for option, command in (('host', 'ProxyCommand prog %h'),
+                                ('user', 'ProxyCommand prog %r')):
+            for name in ('a\u02bab', '\uff0doX', 'a\uff02b'):
+                with self.subTest(option=option, name=ascii(name)):
+                    with patch('ctypes.windll.kernel32.GetACP',
+                               return_value=1252):
+                        with self.assertRaises(asyncssh.ConfigParseError):
+                            self._parse_config(command, **{option: name})
+
+        with patch('ctypes.windll.kernel32.GetACP', return_value=65001):
+            config = self._parse_config('ProxyCommand prog %r',
+                                        user='a\uff02b')
+            self.assertEqual(config.get('ProxyCommand'),
+                             ['prog', 'a\uff02b'])
+
+    def test_command_local_user(self):
+        """Test local username not being checked"""
+
+        for config_data in ('', 'User none\n'):
+            with self.subTest(config_data=config_data):
+                config = self._parse_config(
+                    config_data + 'ProxyCommand prog %r',
+                    local_user='DOMAIN\\user')
+
+                self.assertEqual(config.get('ProxyCommand'),
+                                 ['prog', 'DOMAIN\\user'])
 
     def test_command_safe_ports(self):
         """Test ports allowed in command expansion"""

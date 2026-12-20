@@ -20,6 +20,8 @@
 
 """Parser for OpenSSH config files"""
 
+import codecs
+import ctypes
 import fnmatch
 import glob
 import os
@@ -53,14 +55,40 @@ ConfigPaths = Union[None, FilePath, Sequence[FilePath]]
 _expand_pattern = re.compile(r'%(.)|\${(.*?)}')
 _unsafe_user_pattern = re.compile(r'^\.\.$|^~|^[A-Za-z]:|[/\\]|\$\{.*?\}')
 
-# Host and user names which aren't safe to substitute into a shell
-# command: a leading '-', shell metacharacters, or control characters,
-# plus any whitespace or commas in host names or whitespace before a '-'
-# in user names. Ports must contain only digits.
-_shell_metachars = r'\'`"$\\;&<>|(){}*?\[\]\x00-\x1f\x7f'
-_unsafe_shell_host_pattern = re.compile(rf'^-|[{_shell_metachars},\s]')
-_unsafe_shell_user_pattern = re.compile(rf'^-|[{_shell_metachars}]|\s-')
+# Host and user names which aren't safe to substitute into a command.
+# Host names can contain only letters, digits, and the punctuation listed
+# here, with no leading '-' and at most one '%', to allow for an IPv6 zone.
+# User names vary more, so only shell metacharacters, control characters,
+# and words beginning with '-', '#', or '~' are rejected. Ports must
+# contain only digits.
+_unsafe_shell_host_pattern = re.compile(r'^-|[^\w.:%/+@=-]|%.*%')
+_unsafe_shell_user_pattern = \
+    re.compile(r'(?:^|\s)[-#~]|[\'`"$\\;&<>|(){}*?\[\]\x00-\x1f\x7f]')
 _unsafe_shell_port_pattern = re.compile(r'^$|[^0-9]')
+
+
+if sys.platform == 'win32': # pragma: cover only win32
+    def _to_ansi(value: str) -> str:
+        """Return a string as seen by programs using the ANSI code page
+
+           Windows replaces characters not in the code page with similar
+           looking ones, which can turn them into shell metacharacters.
+           Characters with no replacement become underscores here.
+
+        """
+
+        # pylint: disable=no-member
+
+        code_page = ctypes.windll.kernel32.GetACP()
+        data = codecs.code_page_encode(code_page, value, 'replace')[0]
+        result = codecs.code_page_decode(code_page, data, 'replace', True)[0]
+
+        return result.replace('?', '_')
+else:
+    def _to_ansi(value: str) -> str:
+        """Return the original string, as it isn't converted here"""
+
+        return value
 
 
 def _split_config_line(line: str) -> List[str]:
@@ -182,7 +210,7 @@ class SSHConfig:
         self._tokens = {'%': '%'}
 
         # Options set to a literal value in a config file, and the tokens
-        # which are trusted in commands because they come from them
+        # whose values are trusted in commands
         self._literals = self._last_literals.copy()
         self._trusted_tokens: Set[str] = set()
 
@@ -238,9 +266,10 @@ class SSHConfig:
 
            If shell is set, the result is a command which might be
            parsed by a shell, so host and user names which begin with
-           '-' or contain shell metacharacters are rejected, as are
-           ports which aren't numeric. As in OpenSSH, names which are
-           set literally in a config file are trusted and not checked.
+           '-' or contain unsafe characters are rejected, as are ports
+           which aren't numeric. As in OpenSSH, the local username and
+           names which are set literally in a config file are trusted
+           and not checked.
 
         """
 
@@ -253,7 +282,8 @@ class SSHConfig:
                 if shell and token not in self._trusted_tokens:
                     pattern = self._shell_unsafe.get(token)
 
-                    if pattern and pattern.search(result):
+                    if pattern and (pattern.search(result) or
+                                    pattern.search(_to_ansi(result))):
                         raise ConfigParseError(
                             f'Unsafe %{token} substitution in command')
 
@@ -873,8 +903,8 @@ class SSHClientConfig(SSHConfig):
         if 'Hostname' in self._literals:
             self._trusted_tokens.add('h')
 
-        # The local username is used when User is set to 'none'
-        if 'User' in self._literals and self._options['User']:
+        # The local username is used when User isn't set or is 'none'
+        if 'User' in self._literals or not self._options.get('User'):
             self._trusted_tokens.add('r')
 
         if home != '~':
