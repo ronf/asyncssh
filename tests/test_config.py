@@ -1196,10 +1196,10 @@ class _TestServerConfig(_TestConfig):
     def test_unsafe_user(self):
         """Test unsafe characters in username"""
 
-        for user in ('xxx..yyy', 'xxx~yyy', 'Cxxx:'):
+        for user in ('xxx..yyy', 'xxx.yyy', '.xxx', 'xxx~yyy', 'Cxxx:'):
             self._parse_config('AuthorizedKeysFile %u', user=user)
 
-        for user in ('..', '~xxx', 'C:xxx', '/xxx', '\\xxx', '${xxx}'):
+        for user in ('.', '..', '~xxx', 'C:xxx', '/xxx', '\\xxx', '${xxx}'):
             with self.assertRaises(asyncssh.IllegalUserName):
                 self._parse_config('AuthorizedKeysFile %u', user=user)
 

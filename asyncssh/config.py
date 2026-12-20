@@ -53,7 +53,7 @@ ConfigPaths = Union[None, FilePath, Sequence[FilePath]]
 
 
 _expand_pattern = re.compile(r'%(.)|\${(.*?)}')
-_unsafe_user_pattern = re.compile(r'^\.\.$|^~|^[A-Za-z]:|[/\\]|\$\{.*?\}')
+_unsafe_user_pattern = re.compile(r'^\.\.?$|^~|^[A-Za-z]:|[/\\]|\$\{.*?\}')
 
 # Host and user names which aren't safe to substitute into a command.
 # Host names can contain only letters, digits, and the punctuation listed
@@ -1023,7 +1023,7 @@ class SSHServerConfig(SSHConfig):
 
            Only allow "safe" username substitutions. Unsafe usernames are:
 
-               - a username of exactly ".."
+               - a username of exactly "." or ".."
                - a username beginning with a "~"
                - a username beginning with a Windows drive letter and a ":"
                - a username containing forward or backward slashes

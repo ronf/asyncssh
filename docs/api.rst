@@ -1749,6 +1749,11 @@ literally by Hostname or User in a config file, without using token or
 environment variable expansions. The value of %r is also not checked when
 it defaults to the local username.
 
+These checks aren't done in the other config options listed above. Since
+a host or user name containing '/' or '..' can change which file or agent
+socket is used there, names which aren't trusted should be validated
+before they are passed to AsyncSSH.
+
   .. warning:: Literal values in a config file are trusted. When generating
                a config file from data which isn't trusted, such as host
                names from an inventory, validate that data before writing
