@@ -865,10 +865,67 @@ class _TestClientConfig(_TestConfig):
                         self._parse_config(f'{option} {command}', **kwargs)
 
         for option in ('ProxyCommand', 'RemoteCommand'):
-            with self.subTest('Command substitution in hostname option',
+            with self.subTest('Unsafe host expanded in hostname option',
                               option=option):
                 with self.assertRaises(asyncssh.ConfigParseError):
-                    self._parse_config(f'Hostname x$(id)\n{option} echo %h')
+                    self._parse_config(f'Hostname %h.test\n{option} echo %h',
+                                       host='x;id')
+
+            with self.subTest('Unsafe environment variable in hostname option',
+                              option=option):
+                with patch.dict(os.environ, {'HOSTVAR': 'x;id'}):
+                    with self.assertRaises(asyncssh.ConfigParseError):
+                        self._parse_config('Hostname ${HOSTVAR}\n'
+                                           f'{option} echo %h')
+
+    def test_command_literal_names(self):
+        """Test names set literally in a config not being checked"""
+
+        names = 'Hostname h;1\nUser DOMAIN\\user\n'
+
+        config = self._parse_config(names + 'ProxyCommand prog %h %r\n'
+                                            'RemoteCommand echo %h %r')
+
+        self.assertEqual(config.get('ProxyCommand'),
+                         ['prog', 'h;1', 'DOMAIN\\user'])
+        self.assertEqual(config.get('RemoteCommand'),
+                         'echo h;1 DOMAIN\\user')
+
+    def test_command_literal_names_still_checked(self):
+        """Test names which are checked despite literal values in a config"""
+
+        for desc, config_data, kwargs in (
+                ('User argument overrides config',
+                 'User a\\b\nRemoteCommand echo %r', {'user': 'u;id'}),
+                ('Original host', 'Hostname host\nRemoteCommand echo %n',
+                 {'host': 'x;id'}),
+                ('Local user with no user set', 'User none\n'
+                 'RemoteCommand echo %r', {'local_user': 'u;id'}),
+                ('Expansion in user', 'User ${USERVAR}\n'
+                 'RemoteCommand echo %r', {}),
+                ('Literal value after expanded one', 'Hostname %h\n'
+                 'Hostname host\nRemoteCommand echo %h', {'host': 'x;id'})):
+            with self.subTest(desc):
+                with self.assertRaises(asyncssh.ConfigParseError):
+                    self._parse_config(config_data, **kwargs)
+
+    def test_command_literal_names_inherited(self):
+        """Test literal names inherited from an earlier config"""
+
+        last_config = self._parse_config('User DOMAIN\\user')
+        command = 'RemoteCommand echo %r'
+
+        config = self._parse_config(command, last_config=last_config)
+        self.assertEqual(config.get('RemoteCommand'), 'echo DOMAIN\\user')
+
+        with self.assertRaises(asyncssh.ConfigParseError):
+            self._parse_config(command, last_config=last_config,
+                               user='DOMAIN\\user')
+
+        # Names set in a config being reloaded aren't inherited
+        with self.assertRaises(asyncssh.ConfigParseError):
+            self._parse_config(command, last_config=last_config, reload=True,
+                               local_user='u;id')
 
     def test_remote_command_safe_tokens(self):
         """Test host and user names allowed in remote command expansion"""

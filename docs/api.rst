@@ -1728,9 +1728,22 @@ The following client config token expansions are currently supported:
 These expansions are available in the values of the following config options:
 
   | CertificateFile
+  | ForwardAgent
   | IdentityAgent
   | IdentityFile
+  | ProxyCommand
   | RemoteCommand
+
+In ProxyCommand and RemoteCommand, the values of %h, %n, and %r are
+rejected if they begin with '-' or contain shell metacharacters, and the
+value of %p must be numeric. As in OpenSSH, the values of %h and %r are
+not checked when they are set literally by Hostname or User in a config
+file, without using token or environment variable expansions.
+
+  .. warning:: Literal values in a config file are trusted. When generating
+               a config file from data which isn't trusted, such as host
+               names from an inventory, validate that data before writing
+               it to the config file.
 
 .. index:: Supported server config options
 .. _SupportedServerConfigOptions:

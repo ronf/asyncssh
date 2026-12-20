@@ -165,8 +165,10 @@ class SSHConfig:
                  canonical: bool, final: bool):
         if last_config:
             self._last_options = last_config.get_options(reload)
+            self._last_literals = last_config.get_literals(reload)
         else:
             self._last_options = {}
+            self._last_literals = set()
 
         self._canonical = canonical
         self._final = True if final else None
@@ -178,6 +180,11 @@ class SSHConfig:
         self._global_options = self._options
         self._match_options: Dict[str, object] = {}
         self._tokens = {'%': '%'}
+
+        # Options set to a literal value in a config file, and the tokens
+        # which are trusted in commands because they come from them
+        self._literals = self._last_literals.copy()
+        self._trusted_tokens: Set[str] = set()
 
         self.loaded = False
 
@@ -232,7 +239,8 @@ class SSHConfig:
            If shell is set, the result is a command which might be
            parsed by a shell, so host and user names which begin with
            '-' or contain shell metacharacters are rejected, as are
-           ports which aren't numeric.
+           ports which aren't numeric. As in OpenSSH, names which are
+           set literally in a config file are trusted and not checked.
 
         """
 
@@ -242,7 +250,7 @@ class SSHConfig:
             if token is not None:
                 result = self._expand_token(token)
 
-                if shell:
+                if shell and token not in self._trusted_tokens:
                     pattern = self._shell_unsafe.get(token)
 
                     if pattern and pattern.search(result):
@@ -649,6 +657,11 @@ class SSHConfig:
 
         return self._last_options.copy() if reload else self._options.copy()
 
+    def get_literals(self, reload: bool) -> Set[str]:
+        """Return literal option names to base a new config object on"""
+
+        return self._last_literals.copy() if reload else self._literals.copy()
+
     @classmethod
     def load(cls, last_config: Optional['SSHConfig'],
              config_paths: ConfigPaths, reload: bool,
@@ -721,6 +734,7 @@ class SSHClientConfig(SSHConfig):
 
         if user != ():
             self._options['User'] = user
+            self._literals.discard('User')
 
         if port != ():
             self._options['Port'] = port
@@ -762,6 +776,17 @@ class SSHClientConfig(SSHConfig):
             self._tokens['h'] = \
                 cast(str, self._options.get(option, self._orig_host))
             self._options[option] = self._expand_val(value)
+
+            if not _expand_pattern.search(value):
+                self._literals.add(option)
+
+    def _set_user(self, option: str, args: List[str]) -> None:
+        """Set user config option"""
+
+        if option not in self._options and not _expand_pattern.search(args[0]):
+            self._literals.add(option)
+
+        self._set_string(option, args)
 
     def _set_request_tty(self, option: str, args: List[str]) -> None:
         """Set a pseudo-terminal request config option"""
@@ -845,6 +870,13 @@ class SSHClientConfig(SSHConfig):
                              'r': user,
                              'u': self._local_user})
 
+        if 'Hostname' in self._literals:
+            self._trusted_tokens.add('h')
+
+        # The local username is used when User is set to 'none'
+        if 'User' in self._literals and self._options['User']:
+            self._trusted_tokens.add('r')
+
         if home != '~':
             self._tokens['d'] = home
 
@@ -904,7 +936,7 @@ class SSHClientConfig(SSHConfig):
         ('SetEnv',                          SSHConfig._set_env),
         ('Tag',                             SSHConfig._set_string),
         ('TCPKeepAlive',                    SSHConfig._set_bool),
-        ('User',                            SSHConfig._set_string),
+        ('User',                            _set_user),
         ('UserKnownHostsFile',              SSHConfig._set_string_list)
     )}
 
