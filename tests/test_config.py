@@ -31,6 +31,7 @@ from unittest.mock import patch
 import asyncssh
 
 from asyncssh.config import SSHClientConfig, SSHServerConfig
+from asyncssh.config import _get_os_username
 
 from .util import TempDirTestCase
 
@@ -982,16 +983,50 @@ class _TestClientConfig(_TestConfig):
                              ['prog', 'a\uff02b'])
 
     def test_command_local_user(self):
-        """Test local username not being checked"""
+        """Test local username from the OS not being checked"""
 
-        for config_data in ('', 'User none\n'):
-            with self.subTest(config_data=config_data):
-                config = self._parse_config(
-                    config_data + 'ProxyCommand prog %r',
-                    local_user='DOMAIN\\user')
+        with patch('asyncssh.config._get_os_username',
+                   return_value='DOMAIN\\user'):
+            for config_data in ('', 'User none\n'):
+                with self.subTest(config_data=config_data):
+                    config = self._parse_config(
+                        config_data + 'ProxyCommand prog %r %u',
+                        local_user='DOMAIN\\user')
 
-                self.assertEqual(config.get('ProxyCommand'),
-                                 ['prog', 'DOMAIN\\user'])
+                    self.assertEqual(config.get('ProxyCommand'),
+                                     ['prog', 'DOMAIN\\user', 'DOMAIN\\user'])
+
+    def test_command_local_user_not_from_os(self):
+        """Test local username not from the OS being checked"""
+
+        for os_user in ('user', None):
+            for command in ('ProxyCommand prog %r', 'ProxyCommand prog %u',
+                            'User none\nProxyCommand prog %r',
+                            'User user\nProxyCommand prog %u'):
+                with self.subTest(os_user=os_user, command=command):
+                    with patch('asyncssh.config._get_os_username',
+                               return_value=os_user):
+                        with self.assertRaises(asyncssh.ConfigParseError):
+                            self._parse_config(command,
+                                               local_user='x;touch marker;#')
+
+        with patch('asyncssh.config._get_os_username', return_value=None):
+            config = self._parse_config('ProxyCommand prog %r %u',
+                                        local_user='user')
+
+        self.assertEqual(config.get('ProxyCommand'), ['prog', 'user', 'user'])
+
+    def test_os_username(self):
+        """Test getting the local username from the OS"""
+
+        self.assertIsInstance(_get_os_username(), str)
+
+        if sys.platform == 'win32': # pragma: cover only win32
+            with patch('ctypes.windll.advapi32.GetUserNameW', return_value=0):
+                self.assertIsNone(_get_os_username())
+        else:
+            with patch('pwd.getpwuid', side_effect=KeyError):
+                self.assertIsNone(_get_os_username())
 
     def test_command_safe_ports(self):
         """Test ports allowed in command expansion"""

@@ -84,11 +84,34 @@ if sys.platform == 'win32': # pragma: cover only win32
         result = codecs.code_page_decode(code_page, data, 'replace', True)[0]
 
         return result.replace('?', '_')
+
+    def _get_os_username() -> Optional[str]:
+        """Return the local username associated with the process token"""
+
+        # pylint: disable=no-member
+
+        size = ctypes.c_ulong(257)          # UNLEN + 1
+        buf = ctypes.create_unicode_buffer(size.value)
+
+        if ctypes.windll.advapi32.GetUserNameW(buf, ctypes.byref(size)):
+            return buf.value
+        else:
+            return None
 else:
+    import pwd
+
     def _to_ansi(value: str) -> str:
         """Return the original string, as it isn't converted here"""
 
         return value
+
+    def _get_os_username() -> Optional[str]:
+        """Return the local username from the password database"""
+
+        try:
+            return pwd.getpwuid(os.getuid()).pw_name
+        except KeyError:
+            return None
 
 
 def _split_config_line(line: str) -> List[str]:
@@ -752,7 +775,8 @@ class SSHClientConfig(SSHConfig):
     _shell_unsafe = {'h': _unsafe_shell_host_pattern,
                      'n': _unsafe_shell_host_pattern,
                      'p': _unsafe_shell_port_pattern,
-                     'r': _unsafe_shell_user_pattern}
+                     'r': _unsafe_shell_user_pattern,
+                     'u': _unsafe_shell_user_pattern}
 
     def __init__(self, last_config: 'SSHConfig', reload: bool,
                  canonical: bool, final: bool, local_user: str,
@@ -903,8 +927,16 @@ class SSHClientConfig(SSHConfig):
         if 'Hostname' in self._literals:
             self._trusted_tokens.add('h')
 
+        # As in OpenSSH, the local username is trusted, but only when
+        # it comes from the OS rather than from the environment
+        if self._local_user == _get_os_username():
+            self._trusted_tokens.add('u')
+
         # The local username is used when User isn't set or is 'none'
-        if 'User' in self._literals or not self._options.get('User'):
+        if self._options.get('User'):
+            if 'User' in self._literals:
+                self._trusted_tokens.add('r')
+        elif 'u' in self._trusted_tokens:
             self._trusted_tokens.add('r')
 
         if home != '~':

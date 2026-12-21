@@ -1740,14 +1740,16 @@ these tokens are checked, and an error is raised if they are unsafe:
   * The values of %h and %n can contain only letters, digits, and the
     characters '.', '_', '-', ':', '%', '/', '+', '@', and '='. They can't
     begin with '-' or contain more than one '%'.
-  * The value of %r can't contain shell metacharacters or any words which
-    begin with '-', '#', or '~'.
+  * The values of %r and %u can't contain shell metacharacters or any
+    words which begin with '-', '#', or '~'.
   * The value of %p must be numeric.
 
 As in OpenSSH, the values of %h and %r are not checked when they are set
 literally by Hostname or User in a config file, without using token or
-environment variable expansions. The value of %r is also not checked when
-it defaults to the local username.
+environment variable expansions. The local username in %u, and in %r
+when no User is set, is also not checked when it matches the name the
+OS reports for the current process, rather than one set in environment
+variables such as LOGNAME or USER.
 
 These checks aren't done in the other config options listed above. Since
 a host or user name containing '/' or '..' can change which file or agent
