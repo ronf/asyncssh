@@ -2994,6 +2994,9 @@ class _TestSFTP(_CheckSFTP):
 
             f = await sftp.open('file', block_size=None)
             self.assertEqual((await f.read(4, 2)), 'xxyy')
+            self.assertEqual([result async for result in
+                              await f.read_parallel(8, 0)],
+                             [(0, b'xxxxyyyy')])
         finally:
             if f: # pragma: no branch
                 await f.close()
