@@ -26,6 +26,7 @@ import sys
 import unittest
 
 from pathlib import Path
+from typing import List, Optional
 from unittest.mock import patch
 
 import asyncssh
@@ -1116,7 +1117,7 @@ class _TestServerConfig(_TestConfig):
             root_dirs.append(root_dir)
             return []
 
-        root_dirs = []
+        root_dirs: List[Optional[str]] = []
 
         with open('config', 'w') as f:
             f.write('Include sshd_config.d/*.conf\n')

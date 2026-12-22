@@ -77,4 +77,5 @@ class _TestEncryption(unittest.TestCase):
     def test_unavailable_cipher(self):
         """Test registering encryption that uses an unavailable cipher"""
 
-        register_encryption_alg('xxx', 'xxx', '', True)
+        register_encryption_alg(
+            'xxx', 'xxx', '', True) # type: ignore[arg-type]

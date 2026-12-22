@@ -28,6 +28,7 @@ from pathlib import Path
 from signal import SIGINT
 import socket
 import sys
+from typing import Any, cast
 import unittest
 from unittest.mock import Mock, patch
 
@@ -40,6 +41,10 @@ if sys.platform != 'win32': # pragma: no branch
     import fcntl
     import struct
     import termios
+else: # pragma: cover only win32
+    fcntl: Any
+    struct: Any
+    termios: Any
 
 try:
     import aiofiles
@@ -84,7 +89,7 @@ async def _handle_client(process, release):
                 command=action, encoding=None, term_type=process.term_type,
                 stdin=process.stdin, stdout=process.stdout)
 
-            result = await upstream_process.wait()
+            result: Any = await upstream_process.wait()
             process.exit_with_signal(*result.exit_signal)
     elif action == 'redirect_stdin':
         await process.redirect_stdin(process.stdout)
@@ -146,7 +151,7 @@ async def _handle_client(process, release):
     elif action == 'term_size_tty':
         # pylint: disable=possibly-used-before-assignment
 
-        master, slave = os.openpty()
+        master, slave = cast(Any, os).openpty()
         await process.redirect_stdin(master, recv_eof=False)
         process.stdout.write(b'\n')
 
@@ -177,7 +182,7 @@ class _FailingAsyncFile:
     """Async file whose reads and writes fail"""
 
     def __init__(self):
-        self.fail_when = lambda: True
+        self.fail_when: Any = lambda: True
 
     async def read(self, n):
         """Fail a read"""
@@ -231,8 +236,8 @@ class _FailingStreamWriter(asyncio.StreamWriter):
 class _TestProcess(ServerTestCase):
     """Unit tests for AsyncSSH process API"""
 
-    _release = None
-    _write_paused = None
+    _release: Any = None
+    _write_paused: Any = None
 
     @classmethod
     async def start_server(cls):
@@ -555,7 +560,8 @@ class _TestProcessBasic(_TestProcess):
                 await process.wait(check=True)
 
         self.assertEqual(exc.exception.exit_status, -1)
-        self.assertEqual(exc.exception.exit_signal[0], 'INT')
+        self.assertEqual(
+            exc.exception.exit_signal[0], 'INT') # type: ignore[index]
         self.assertEqual(exc.exception.reason,
                          'Process exited with signal INT')
         self.assertEqual(exc.exception.returncode, -SIGINT)
@@ -883,7 +889,7 @@ class _TestProcessRedirection(_TestProcess):
         data = 4*1024*1024*'*'
 
         async with self.connect() as conn:
-            proc1 = await asyncio.create_subprocess_shell(
+            proc1: Any = await asyncio.create_subprocess_shell(
                 'cat', stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE)
             proc1.stdin.write(data.encode('ascii'))
@@ -1095,7 +1101,7 @@ class _TestProcessRedirection(_TestProcess):
         data = str(id(self))
 
         async with self.connect() as conn:
-            proc2 = await asyncio.create_subprocess_shell(
+            proc2: Any = await asyncio.create_subprocess_shell(
                 'cat', stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE)
 
@@ -1113,7 +1119,7 @@ class _TestProcessRedirection(_TestProcess):
         data = str(id(self))
 
         async with self.connect() as conn:
-            proc2 = await asyncio.create_subprocess_shell(
+            proc2: Any = await asyncio.create_subprocess_shell(
                 'cat', stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE)
 
@@ -1829,11 +1835,12 @@ class _TestProcessSocketPair(_TestProcess):
         sock1, sock2 = socket.socketpair()
         sock3, sock4 = socket.socketpair()
 
-        _, writer1 = await asyncio.open_unix_connection(sock=sock1)
+        _, writer1 = await cast(Any, asyncio).open_unix_connection(sock=sock1)
         writer1.write(data)
         writer1.close()
 
-        reader2, writer2 = await asyncio.open_unix_connection(sock=sock4)
+        reader2, writer2 = \
+            await cast(Any, asyncio).open_unix_connection(sock=sock4)
 
         async with self.connect() as conn:
             process = await conn.create_process('hold', encoding=None,
@@ -1857,13 +1864,15 @@ class _TestProcessSocketPair(_TestProcess):
         sock1, sock2 = socket.socketpair()
         sock3, sock4 = socket.socketpair()
 
-        _, writer1 = await asyncio.open_unix_connection(sock=sock1)
+        _, writer1 = await cast(Any, asyncio).open_unix_connection(sock=sock1)
         writer1.write(data)
         writer1.close()
 
-        reader2, writer2 = await asyncio.open_unix_connection(sock=sock2)
-        _, writer3 = await asyncio.open_unix_connection(sock=sock3)
-        reader4, writer4 = await asyncio.open_unix_connection(sock=sock4)
+        reader2, writer2 = \
+            await cast(Any, asyncio).open_unix_connection(sock=sock2)
+        _, writer3 = await cast(Any, asyncio).open_unix_connection(sock=sock3)
+        reader4, writer4 = \
+            await cast(Any, asyncio).open_unix_connection(sock=sock4)
 
         async with self.connect() as conn:
             process = await conn.create_process('hold', encoding=None,

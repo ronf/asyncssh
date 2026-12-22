@@ -30,6 +30,7 @@ import socket
 import sys
 import unittest
 
+from typing import Any, cast
 from unittest.mock import Mock, patch
 
 import asyncssh
@@ -282,7 +283,7 @@ class _CheckForwarding(ServerTestCase):
     async def _check_echo_line(self, reader, writer, encoded=False):
         """Check if input lines are properly echoed back"""
 
-        line = str(id(self)) + '\n'
+        line: Any = str(id(self)) + '\n'
 
         if not encoded:
             line = line.encode('utf-8')
@@ -325,7 +326,8 @@ class _CheckForwarding(ServerTestCase):
     async def _check_local_unix_connection(self, listen_path):
         """Open a local connection and test if an input line is echoed back"""
 
-        reader, writer = await asyncio.open_unix_connection(listen_path)
+        reader, writer = \
+            await cast(Any, asyncio).open_unix_connection(listen_path)
 
         await self._check_echo_line(reader, writer)
 
@@ -461,7 +463,7 @@ class _TestTCPForwarding(_CheckForwarding):
                 ('Listen via tunnel', hop, 'create_server')):
             with self.subTest(desc):
                 if method == 'create_server':
-                    coro = asyncssh.listen(
+                    coro: Any = asyncssh.listen(
                         self._server_addr, 0, server_factory=Server,
                         server_host_keys=['skey'], tunnel=tunnel)
                 else:
@@ -1050,7 +1052,7 @@ class _TestTCPForwarding(_CheckForwarding):
     async def test_forward_remote_port_to_path(self):
         """Test forwarding of a remote port to a local UNIX domain socket"""
 
-        server = await asyncio.start_unix_server(echo, 'local')
+        server = await cast(Any, asyncio).start_unix_server(echo, 'local')
 
         async with self.connect() as conn:
             async with conn.forward_remote_port_to_path(
@@ -1577,7 +1579,7 @@ class _TestUNIXForwarding(_CheckForwarding):
     async def test_forward_remote_path(self):
         """Test forwarding of a remote UNIX domain path"""
 
-        server = await asyncio.start_unix_server(echo, 'local')
+        server = await cast(Any, asyncio).start_unix_server(echo, 'local')
 
         path = os.path.abspath('echo')
 
@@ -1672,7 +1674,8 @@ class _TestUNIXForwarding(_CheckForwarding):
 
                 self.assertEqual(pkttype, asyncssh.MSG_REQUEST_FAILURE)
 
-                server = await asyncio.start_unix_server(echo, 'local')
+                server = \
+                    await cast(Any, asyncio).start_unix_server(echo, 'local')
 
                 try:
                     async with conn.forward_remote_path(

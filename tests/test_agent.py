@@ -24,7 +24,7 @@ import asyncio
 import functools
 import os
 from pathlib import Path
-from typing import Dict
+from typing import Any, Dict, cast
 import unittest
 from unittest.mock import patch
 
@@ -75,7 +75,7 @@ class _Agent:
     def __init__(self, response):
         self._response = b'' if response is None else String(response)
         self._path = None
-        self._server = None
+        self._server: Any = None
 
     async def start(self, path):
         """Start a new mock SSH agent"""
@@ -83,7 +83,8 @@ class _Agent:
         self._path = path
 
         self._server = \
-            await asyncio.start_unix_server(self.process_request, path)
+            await cast(Any, asyncio).start_unix_server(
+                self.process_request, path)
 
     async def process_request(self, reader, writer):
         """Process a request sent to the mock SSH agent"""
@@ -107,7 +108,7 @@ class _RecordingAgent:
     def __init__(self):
         self.requests = []
         self._path = None
-        self._server = None
+        self._server: Any = None
 
     async def start(self, path):
         """Start a new recording SSH agent"""
@@ -115,7 +116,8 @@ class _RecordingAgent:
         self._path = path
 
         self._server = \
-            await asyncio.start_unix_server(self.process_requests, path)
+            await cast(Any, asyncio).start_unix_server(
+                self.process_requests, path)
 
     async def process_requests(self, reader, writer):
         """Record requests sent to the mock SSH agent"""
@@ -267,7 +269,8 @@ class _TestAgent(AsyncTestCase):
 
         for cert in certs:
             local_keypair = asyncssh.load_keypairs([(key, cert)])[0]
-            agent_keypair = asyncssh.load_keypairs([(agent_key, cert)])[0]
+            agent_keypair: Any = \
+                asyncssh.load_keypairs([(agent_key, cert)])[0]
 
             for alg in agent_keypair.host_key_algorithms:
                 with self.subTest(alg=alg):
@@ -416,7 +419,8 @@ class _TestAgent(AsyncTestCase):
         async with asyncssh.connect_agent('mock_agent') as agent:
             for keypair in asyncssh.load_keypairs([key, (key, cert)]):
                 async with agent:
-                    self.assertIsNone(await agent.add_keys([keypair]))
+                    self.assertIsNone(
+                        await cast(Any, agent).add_keys([keypair]))
 
             with self.assertRaises(asyncssh.KeyExportError):
                 await agent.add_keys([key.convert_to_public()])
@@ -590,7 +594,8 @@ class _TestAgent(AsyncTestCase):
         await mock_agent.start('mock_agent')
 
         async with asyncssh.connect_agent('mock_agent') as agent:
-            result = await agent.add_smartcard_keys('provider')
+            result = \
+                await cast(Any, agent).add_smartcard_keys('provider')
             self.assertIsNone(result)
 
         await mock_agent.stop()
@@ -599,7 +604,8 @@ class _TestAgent(AsyncTestCase):
         await mock_agent.start('mock_agent')
 
         async with asyncssh.connect_agent('mock_agent') as agent:
-            result = await agent.remove_smartcard_keys('provider')
+            result = \
+                await cast(Any, agent).remove_smartcard_keys('provider')
             self.assertIsNone(result)
 
         await mock_agent.stop()
@@ -787,7 +793,7 @@ class _TestAgent(AsyncTestCase):
                 forwarder = SSHAgentBindForwarder(bind_request)
                 peer = _Peer()
                 forwarder.set_peer(peer)
-                forwarder.connection_made(transport)
+                forwarder.connection_made(transport) # type: ignore[arg-type]
 
                 self.assertEqual(transport.data,
                                  String(Byte(SSH_AGENTC_EXTENSION) +

@@ -23,6 +23,8 @@
 import codecs
 import unittest
 
+from typing import Any, List
+
 from asyncssh.packet import Byte, Boolean, UInt32, UInt64, String, MPInt
 from asyncssh.packet import NameList, PacketDecodeError, SSHPacket
 
@@ -30,7 +32,7 @@ from asyncssh.packet import NameList, PacketDecodeError, SSHPacket
 class _TestPacket(unittest.TestCase):
     """Unit tests for SSH packet module"""
 
-    tests = [
+    tests: List[Any] = [
         (Byte, SSHPacket.get_byte, [
             (0,                               '00'),
             (127,                             '7f'),
@@ -90,7 +92,7 @@ class _TestPacket(unittest.TestCase):
         ])
     ]
 
-    encode_errors = [
+    encode_errors: List[Any] = [
         (Byte, -1,                            ValueError),
         (Byte, 256,                           ValueError),
         (Byte, 'a',                           TypeError),

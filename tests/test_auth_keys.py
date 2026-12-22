@@ -20,7 +20,7 @@
 
 """Unit tests for matching against authorized_keys file"""
 
-from typing import List
+from typing import Any, List
 import unittest
 
 import asyncssh
@@ -35,7 +35,7 @@ class _TestAuthorizedKeys(TempDirTestCase):
     imported_keylist: List[asyncssh.SSHKey] = []
 
     certlist: List[str] = []
-    imported_certlist: List[asyncssh.SSHCertificate] = []
+    imported_certlist: List[Any] = []
 
     @classmethod
     def setUpClass(cls):

@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 import os
 import tempfile
 import time
+from typing import Any
 import unittest
 
 from cryptography import x509
@@ -51,6 +52,10 @@ _int_hash = '6b562108'
 @unittest.skipUnless(x509_available, 'X.509 not available')
 class _TestX509(unittest.TestCase):
     """Unit tests for X.509 module"""
+
+    _privkey: Any
+    _pubkey: Any
+    _pubdata: bytes
 
     @classmethod
     def setUpClass(cls):

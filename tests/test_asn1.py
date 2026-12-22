@@ -23,6 +23,8 @@
 import codecs
 import unittest
 
+from typing import Any, List
+
 from asyncssh.asn1 import der_encode, der_decode
 from asyncssh.asn1 import ASN1EncodeError, ASN1DecodeError
 from asyncssh.asn1 import BitString, IA5String, ObjectIdentifier
@@ -31,7 +33,7 @@ from asyncssh.asn1 import RawDERObject, TaggedDERObject, PRIVATE
 class _TestASN1(unittest.TestCase):
     """Unit tests for ASN.1 module"""
 
-    tests = [
+    tests: List[Any] = [
         (None,                                '0500'),
 
         (False,                               '010100'),
@@ -110,7 +112,7 @@ class _TestASN1(unittest.TestCase):
         (RawDERObject(0, b'', PRIVATE),       'c000')
     ]
 
-    encode_errors = [
+    encode_errors: List[Any] = [
         (range, [1]),                         # Unsupported type
 
         (BitString, [b'', 1]),                # Bit count with empty value
@@ -205,7 +207,7 @@ class _TestASN1(unittest.TestCase):
     def _nested_seq(depth):
         """Return a value with SEQUENCE nested to the requested depth"""
 
-        value = None
+        value: Any = None
 
         for _ in range(depth):
             value = (value,)
@@ -216,7 +218,7 @@ class _TestASN1(unittest.TestCase):
     def _nested_tag(depth):
         """Return a value with tagged values nested to the requested depth"""
 
-        value = None
+        value: Any = None
 
         for _ in range(depth):
             value = TaggedDERObject(0, value)

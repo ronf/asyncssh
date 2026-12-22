@@ -25,6 +25,7 @@ import inspect
 import unittest
 
 from hashlib import sha1
+from typing import Any
 
 import asyncssh
 
@@ -56,10 +57,10 @@ class _KexConnectionStub(ConnectionStub):
         super().__init__(peer, server)
 
         self._gss = gss
-        self._key_waiter = asyncio.Future()
+        self._key_waiter: Any = asyncio.Future()
 
         self._duplicate = duplicate
-        self._kex = get_kex(self, alg)
+        self._kex: Any = get_kex(self, alg) # type: ignore[arg-type]
 
     async def start(self):
         """Start key exchange"""

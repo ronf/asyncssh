@@ -20,6 +20,8 @@
 
 """Unit tests for AsyncSSH line editor"""
 
+from typing import Any
+
 import asyncssh
 
 from .server import ServerTestCase
@@ -30,7 +32,7 @@ async def _handle_session(stdin, stdout, stderr):
     """Accept lines of input and echo them with a prefix"""
 
     encoding = stdin.channel.get_encoding()[0]
-    prefix = '>>>' if encoding else b'>>>'
+    prefix: Any = '>>>' if encoding else b'>>>'
     data = '' if encoding else b''
 
     while not stdin.at_eof():

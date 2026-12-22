@@ -26,6 +26,7 @@ import os
 from pathlib import Path
 import socket
 import sys
+from typing import Any, List
 import unittest
 from unittest.mock import patch
 
@@ -169,7 +170,7 @@ class _BadHostKeyServerConnection(asyncssh.SSHServerConnection):
     def get_server_host_key(self):
         """Return the chosen server host key"""
 
-        result = copy(super().get_server_host_key())
+        result: Any = copy(super().get_server_host_key())
         result.public_data = b'xxx'
         return result
 
@@ -182,7 +183,7 @@ class _MismatchHostKeyServerConnection(asyncssh.SSHServerConnection):
     def get_server_host_key(self):
         """Return the chosen server host key"""
 
-        result = copy(super().get_server_host_key())
+        result: Any = copy(super().get_server_host_key())
         result.public_data = self.host_key_data
         return result
 
@@ -193,7 +194,7 @@ class _MismatchSigAlgServerConnection(asyncssh.SSHServerConnection):
     def get_server_host_key(self):
         """Return the chosen server host key"""
 
-        result = copy(super().get_server_host_key())
+        result: Any = copy(super().get_server_host_key())
         result.set_sig_algorithm(b'rsa-sha2-512')
         return result
 
@@ -371,7 +372,7 @@ class _PreAuthRequestClient(asyncssh.SSHClient):
     """Test sending a request prior to auth complete"""
 
     def __init__(self):
-        self._conn = None
+        self._conn: Any = None
 
     def connection_made(self, conn):
         """Save connection for use later"""
@@ -585,7 +586,8 @@ class _TestConnection(ServerTestCase):
 
         proc = await asyncio.create_subprocess_exec(
             'nc', str(self._server_addr), str(self._server_port),
-            stdin=sock1, stdout=sock1, stderr=sock1)
+            stdin=sock1, stdout=sock1, # type: ignore[arg-type]
+            stderr=sock1) # type: ignore[arg-type]
 
         async with asyncssh.connect(
                 self._server_addr, self._server_port, sock=sock2):
@@ -820,8 +822,8 @@ class _TestConnection(ServerTestCase):
             has_x509_chain = False
 
         self.assertEqual(_get_auth_alg(
-            _CertKeyPair(), b'webauthn-sk-ecdsa-sha2-nistp256@openssh.com'),
-            cert_alg)
+            _CertKeyPair(), # type: ignore[arg-type]
+            b'webauthn-sk-ecdsa-sha2-nistp256@openssh.com'), cert_alg)
 
     def test_server_sig_algs(self):
         """Test signature algorithms advertised in server-sig-algs"""
@@ -1345,8 +1347,9 @@ class _TestConnection(ServerTestCase):
     async def test_mismatched_server_host_key(self):
         """Test server host key not matching negotiated algorithm"""
 
-        host_keys = [asyncssh.read_public_key('skey_ecdsa.pub'),
-                     asyncssh.read_certificate('skey_ecdsa-cert.pub')]
+        host_keys: List[Any] = [
+            asyncssh.read_public_key('skey_ecdsa.pub'),
+            asyncssh.read_certificate('skey_ecdsa-cert.pub')]
 
         if x509_available: # pragma: no branch
             host_keys.append(asyncssh.load_keypairs('skey_x509_self')[0])
@@ -2447,7 +2450,7 @@ class _TestConnection(ServerTestCase):
 
         options = asyncssh.SSHServerConnectionOptions(
             server_host_keys=['skey'], gss_host=None, max_startups=5)
-        limiter = options.startup_limiter
+        limiter: Any = options.startup_limiter
 
         self.assertIs(asyncssh.SSHServerConnectionOptions(
             options).startup_limiter, limiter)
@@ -2476,7 +2479,7 @@ class _TestConnection(ServerTestCase):
 
         limiter = _SSHStartupLimiter(((2, 50, 4), None, (32, 128)))
 
-        slots = [limiter.claim('') for _ in range(2)]
+        slots: List[Any] = [limiter.claim('') for _ in range(2)]
         self.assertTrue(all(slots))
 
         with patch('secrets.randbelow', return_value=50):
@@ -2508,7 +2511,7 @@ class _TestConnection(ServerTestCase):
         self.assertIsNone(limiter.claim(''))
 
         limiter.set_limits(((1, 100, 1), None, (32, 128)))
-        slot.release()
+        slot.release() # type: ignore[union-attr]
         self.assertIsNone(limiter.claim(''))
 
     def test_per_source_startup_limiter(self):
@@ -2516,7 +2519,7 @@ class _TestConnection(ServerTestCase):
 
         limiter = _SSHStartupLimiter((None, 1, (24, 64)))
 
-        slot = limiter.claim('10.0.0.1')
+        slot: Any = limiter.claim('10.0.0.1')
         self.assertIsNotNone(slot)
         self.assertIsNone(limiter.claim('10.0.0.2'))
         self.assertIsNone(limiter.claim('::ffff:10.0.0.3'))
@@ -2531,7 +2534,7 @@ class _TestConnection(ServerTestCase):
 
         limiter = _SSHStartupLimiter((None, 2, (32, 128)))
 
-        slots = [limiter.claim('10.0.0.1') for _ in range(2)]
+        slots: List[Any] = [limiter.claim('10.0.0.1') for _ in range(2)]
         self.assertIsNone(limiter.claim('10.0.0.1'))
 
         slots[0].release()
@@ -2569,7 +2572,7 @@ class _TestConnection(ServerTestCase):
         for value in ('x', '1:2:3', 33, '24:129', (1,)):
             with self.subTest(net_block_size=value):
                 with self.assertRaises(ValueError):
-                    _parse_net_block_size(value)
+                    _parse_net_block_size(value) # type: ignore[arg-type]
 
     @asynctest
     async def test_startup_limits_in_config(self):
@@ -2579,7 +2582,7 @@ class _TestConnection(ServerTestCase):
             f.write('MaxStartups 1\nPerSourceMaxStartups 1\n'
                     'PerSourceNetBlockSize 24:64\n')
 
-        options = asyncssh.SSHServerConnectionOptions(
+        options: Any = asyncssh.SSHServerConnectionOptions(
             server_host_keys=['skey'], gss_host=None, config='sshd_config')
 
         self.assertEqual(options.startup_limiter.limits,
@@ -3200,8 +3203,8 @@ class _TestConnectionHostKeysHandler(ServerTestCase):
             sig_algs.append(sig_algorithm)
             return orig_verify_ssh(key, data, sig_algorithm, packet)
 
-        added_keys = []
-        sig_algs = []
+        added_keys: List[Any] = []
+        sig_algs: List[Any] = []
         orig_verify_ssh = RSAKey.verify_ssh
 
         get_test_key('ssh-rsa', 2).write_private_key('skey_rsa2')
@@ -3294,7 +3297,7 @@ class _TestConnectionHostKeysHandler(ServerTestCase):
         def host_keys_handler(*_results): # pragma: no cover
             """Server host keys handler which shouldn't be called"""
 
-            nonlocal called
+            nonlocal called # type: ignore[misc]
             called = True
 
         called = False
@@ -3489,7 +3492,7 @@ class _TestConnectionReverse(ServerTestCase):
 
             reports.append([len(r) for r in results])
 
-        reports = []
+        reports: List[Any] = []
 
         listener = await self.listen_reverse(
             server_host_keys_handler=host_keys_handler)
@@ -3641,7 +3644,7 @@ class _TestConnectionAbort(ServerTestCase):
 class _TestDuringAuth(ServerTestCase):
     """Unit test for operations during auth"""
 
-    _auth_started = None
+    _auth_started: Any = None
 
     @classmethod
     async def start_server(cls):
@@ -4602,7 +4605,7 @@ class _StubServerConnection:
 
     # pylint: disable=protected-access
 
-    _resolve_peer_host = \
+    _resolve_peer_host: Any = \
         asyncssh.connection.SSHServerConnection._resolve_peer_host
 
     def __init__(self, peer_addr):

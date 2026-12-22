@@ -29,6 +29,8 @@ import socket
 import sys
 import tempfile
 
+from typing import Any
+
 import asyncssh
 from asyncssh.misc import async_context_manager
 
@@ -220,7 +222,7 @@ class Server(asyncssh.SSHServer):
     """Unit test SSH server"""
 
     def __init__(self):
-        self._conn = None
+        self._conn: Any = None
 
     def connection_made(self, conn):
         """Record connection object for later use"""
@@ -236,10 +238,10 @@ class Server(asyncssh.SSHServer):
 class ServerTestCase(AsyncTestCase):
     """Unit test class which starts an SSH server and agent"""
 
-    _server = None
+    _server: Any = None
     _server_addr = ''
     _server_port = 0
-    _agent_pid = None
+    _agent_pid: Any = None
 
     @classmethod
     @async_context_manager
@@ -358,7 +360,7 @@ class ServerTestCase(AsyncTestCase):
         await cls._server.wait_closed()
 
         tasks = asyncio.all_tasks()
-        tasks.remove(asyncio.current_task())
+        tasks.remove(asyncio.current_task()) # type: ignore[arg-type]
 
         await asyncio.gather(*tasks, return_exceptions=True)
 

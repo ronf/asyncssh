@@ -22,6 +22,7 @@
 
 from contextlib import contextmanager
 from hashlib import sha256
+from typing import Any, cast
 from unittest.mock import patch
 
 import asyncssh
@@ -149,7 +150,7 @@ class _CtapStub:
         """Enroll a new security key"""
 
         if alg == SSH_SK_ECDSA:
-            key = ECDSAPrivateKey.generate(b'nistp256')
+            key: Any = ECDSAPrivateKey.generate(b'nistp256')
         else:
             key = EdDSAPrivateKey.generate(b'ed25519')
 
@@ -161,10 +162,10 @@ class _CtapStub:
     def _sign(message_hash, app_hash, key_handle, flags):
         """Sign a message with a security key"""
 
-        alg, public_value, private_value = der_decode(key_handle)
+        alg, public_value, private_value = cast(Any, der_decode(key_handle))
 
         if alg == SSH_SK_ECDSA:
-            key = ECDSAPrivateKey.construct(
+            key: Any = ECDSAPrivateKey.construct(
                 b'nistp256', public_value, int.from_bytes(private_value, 'big'))
             hash_alg = 'sha256'
         else:
@@ -399,8 +400,8 @@ class PinProtocolV1:
 def stub_sk(devices, use_webauthn=False):
     """Stub out security key module functions for unit testing"""
 
-    sk_module = asyncssh.sk
-    sk_ecdsa = asyncssh.sk_ecdsa
+    sk_module: Any = asyncssh.sk
+    sk_ecdsa: Any = asyncssh.sk_ecdsa # type: ignore[attr-defined]
 
     devices = list(map(Device, devices))
 
@@ -436,8 +437,8 @@ def unstub_sk(old_ctap1, old_ctap2, old_windows_client, old_use_webauthn,
               poll_patch):
     """Restore security key module functions"""
 
-    sk_module = asyncssh.sk
-    sk_ecdsa = asyncssh.sk_ecdsa
+    sk_module: Any = asyncssh.sk
+    sk_ecdsa: Any = asyncssh.sk_ecdsa # type: ignore[attr-defined]
 
     sk_module.Ctap1 = old_ctap1
     sk_module.Ctap2 = old_ctap2
@@ -470,12 +471,12 @@ def sk_error(err):
 
     try:
         for dev in asyncssh.sk.CtapHidDevice.list_devices():
-            dev.error = err
+            dev.error = err # type: ignore[attr-defined]
 
         yield
     finally:
         for dev in asyncssh.sk.CtapHidDevice.list_devices():
-            dev.error = None
+            dev.error = None # type: ignore[attr-defined]
 
 
 @contextmanager

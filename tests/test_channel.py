@@ -27,6 +27,7 @@ import tempfile
 import unittest
 from signal import SIGINT
 
+from typing import Any, Dict, List, Optional, cast
 from unittest.mock import patch
 
 import asyncssh
@@ -115,9 +116,10 @@ class _ClientSession(asyncssh.SSHClientSession):
     """Unit test SSH client session"""
 
     def __init__(self):
-        self._chan = None
+        self._chan: Any = None
 
-        self.recv_buf = {None: [], asyncssh.EXTENDED_DATA_STDERR: []}
+        self.recv_buf: Dict[Optional[int], List[Any]] = \
+            {None: [], asyncssh.EXTENDED_DATA_STDERR: []}
         self.xon_xoff = None
         self.exit_status = None
         self.exit_signal_msg = None
@@ -207,7 +209,7 @@ class _EchoServerSession(asyncssh.SSHServerSession):
     """A shell session which echoes data from stdin to stdout/stderr"""
 
     def __init__(self):
-        self._chan = None
+        self._chan: Any = None
 
     def connection_made(self, chan):
         """Handle session open"""
@@ -245,7 +247,7 @@ class _PTYServerSession(asyncssh.SSHServerSession):
     """Server for testing PTY requests"""
 
     def __init__(self):
-        self._chan = None
+        self._chan: Any = None
         self._pty_ok = True
 
     def connection_made(self, chan):
@@ -1128,7 +1130,7 @@ class _TestChannel(ServerTestCase):
         async def _delayed_create_listener(*args):
             """Delay agent listener creation until it's requested 4 times"""
 
-            nonlocal created
+            nonlocal created # type: ignore[misc]
 
             await wait_for_condition(lambda: len(requests) == 4)
             created += 1
@@ -1177,7 +1179,7 @@ class _TestChannel(ServerTestCase):
         if not self.agent_available(): # pragma: no cover
             self.skipTest('ssh-agent not available')
 
-        paths = []
+        paths: List[Any] = []
 
         with patch('asyncssh.connection.create_unix_forward_listener',
                    _delayed_create_listener):
@@ -1637,11 +1639,11 @@ class _TestChannel(ServerTestCase):
 
         async with self.connect() as conn:
             try:
-                os.environb[b'TEST'] = b'test\xff'
+                cast(Any, os).environb[b'TEST'] = b'test\xff'
                 chan, session = await _create_session(conn, 'env',
                                                       send_env=[b'TEST'])
             finally:
-                del os.environb[b'TEST']
+                del cast(Any, os).environb[b'TEST']
 
             await chan.wait_closed()
 

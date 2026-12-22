@@ -24,6 +24,7 @@ import asyncio
 import inspect
 import unittest
 
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import asyncssh
@@ -117,8 +118,9 @@ class _AuthClientStub(_AuthConnectionStub):
         self._kbdint_submethods = kbdint_submethods
         self._kbdint_response = kbdint_response
 
-        self._auth_waiter = asyncio.Future()
-        self._auth = lookup_client_auth(self, method)
+        self._auth_waiter: Any = asyncio.Future()
+        self._auth: Any = \
+            lookup_client_auth(self, method) # type: ignore[arg-type]
 
         if self._auth is None:
             self.close()
@@ -291,7 +293,7 @@ class _AuthServerStub(_AuthConnectionStub):
 
         self._success = success
 
-        self._auth = None
+        self._auth: Any = None
 
     @property
     def auth(self):
@@ -332,7 +334,8 @@ class _AuthServerStub(_AuthConnectionStub):
                 self.send_userauth_packet(MSG_USERAUTH_PK_OK, String(''),
                                           String(''))
             else:
-                self._auth = lookup_server_auth(self, 'user', method, packet)
+                self._auth = lookup_server_auth(
+                    self, 'user', method, packet) # type: ignore[arg-type]
         else:
             result = self._auth.process_packet(pkttype, None, packet)
 
@@ -515,7 +518,7 @@ class _TestAuth(AsyncTestCase):
         """Test server auth methods"""
 
         with self.subTest('No auth methods'):
-            server_conn = _AuthServerStub()
+            server_conn: Any = _AuthServerStub()
             self.assertEqual(
                 get_supported_server_auth_methods(server_conn), [])
             server_conn.close()
@@ -849,7 +852,7 @@ class TestAuthenticationGenerationRegression(unittest.IsolatedAsyncioTestCase):
         handler = _CancellationResistantServerAuth(self.conn, 'success')
         self.conn.auth = handler
         await asyncio.wait_for(handler.started.wait(), 1)
-        task = handler.task
+        task: Any = handler.task
         self.conn.auth = object()
 
         with patch.object(self.conn, 'send_userauth_success',
@@ -867,7 +870,7 @@ class TestAuthenticationGenerationRegression(unittest.IsolatedAsyncioTestCase):
         handler = _CancellationResistantServerAuth(self.conn, 'failure')
         self.conn.auth = handler
         await asyncio.wait_for(handler.started.wait(), 1)
-        task = handler.task
+        task: Any = handler.task
         self.conn.auth = object()
 
         with patch.object(self.conn, 'send_userauth_failure') as send_failure:
@@ -884,7 +887,7 @@ class TestAuthenticationGenerationRegression(unittest.IsolatedAsyncioTestCase):
         handler = _CancellationResistantServerAuth(self.conn, 'packet')
         self.conn.auth = handler
         await asyncio.wait_for(handler.started.wait(), 1)
-        task = handler.task
+        task: Any = handler.task
         self.conn.auth = object()
 
         with patch.object(self.conn, 'send_userauth_packet') as send_packet:

@@ -364,7 +364,7 @@ def read_file(filename: FilePath,
         return f.read()
 
 
-def write_file(filename: FilePath, data: bytes, mode: str = 'wb',
+def write_file(filename: FilePath, data: BytesOrStr, mode: str = 'wb',
                perms: int = 0o666) -> int:
     """Write or append to a file with home directory expansion
 
@@ -379,7 +379,7 @@ def write_file(filename: FilePath, data: bytes, mode: str = 'wb',
         return os.open(path, flags, perms)
 
     with open_file(filename, mode, opener=opener) as f:
-        return f.write(data)
+        return f.write(data) # type: ignore[arg-type]
 
 
 if sys.platform == 'win32' and _pywin32_available: # pragma: cover only win32

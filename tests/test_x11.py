@@ -24,7 +24,7 @@ import asyncio
 import contextlib
 import os
 import socket
-from typing import List
+from typing import Any, List
 import unittest
 
 from unittest.mock import Mock, patch
@@ -86,7 +86,7 @@ class _X11Peer:
             raise OSError('Connection refused')
 
     def __init__(self):
-        self._peer = None
+        self._peer: Any = None
         self._check_auth = True
 
     def set_peer(self, peer):
@@ -661,7 +661,7 @@ class _TestX11(ServerTestCase):
             listeners.append(listener)
             return listener
 
-        listeners = []
+        listeners: List[Any] = []
 
         with patch('asyncssh.connection.create_x11_server_listener',
                    _create_listener):
@@ -711,7 +711,7 @@ class _TestX11(ServerTestCase):
 
             return listener
 
-        listeners = []
+        listeners: List[Any] = []
 
         with patch('asyncssh.connection.create_x11_server_listener',
                    _delayed_create_listener):

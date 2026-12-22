@@ -24,7 +24,7 @@ import binascii
 import hashlib
 import hmac
 import os
-from typing import List, Tuple
+from typing import Any, List, Tuple
 
 import asyncssh
 
@@ -101,7 +101,8 @@ class _TestKnownHosts(TempDirTestCase):
 
         prefixes = ('', '@cert-authority ', '@revoked ',
                     '', '@revoked ', '', '@revoked ')
-        known_hosts = '# Comment line\n   # Comment line with whitespace\n\n'
+        known_hosts: Any = \
+            '# Comment line\n   # Comment line with whitespace\n\n'
 
         for prefix, patlist, keys in zip(prefixes, patlists, self.keylists):
             for pattern, key in zip(patlist, keys):
@@ -136,7 +137,7 @@ class _TestKnownHosts(TempDirTestCase):
     def test_match(self):
         """Test known host matching"""
 
-        matches = (
+        matches: Tuple[Any, ...] = (
             ('Empty file', ([], [], [], [], [], [], []),
              ([], [], [], [], [], [], [])),
             ('Exact host and port', (['[host]:22'], [], [], [], [], [], []),
@@ -205,7 +206,7 @@ class _TestKnownHosts(TempDirTestCase):
     def test_port_revoked(self):
         """Test revocations specific to a non-default port"""
 
-        matches = (
+        matches: Tuple[Any, ...] = (
             ('Port revoked, host trusted',
              (['host'], [], ['[host]:2222'], [], [], [], []),
              ([0], [], [0], [], [], [], [])),
@@ -240,7 +241,8 @@ class _TestKnownHosts(TempDirTestCase):
     def test_no_match(self):
         """Test for cases where no match is found"""
 
-        no_match = (([], [], [], [], [], [], []),
+        no_match: Tuple[Any, ...] = (
+                    ([], [], [], [], [], [], []),
                     (['host1', 'host2'], [], [], [], [], [], []),
                     (['2.3.4.5', '3.4.5.6'], [], [], [], [], [], []),
                     (['[host]:2222', '[host]:22222'], [], [], [], [], [], []))
@@ -251,7 +253,7 @@ class _TestKnownHosts(TempDirTestCase):
     def test_host_case(self):
         """Test host names are matched without regard to case"""
 
-        matches = (
+        matches: Tuple[Any, ...] = (
             ('Exact host', (['HOST'], [], [], [], [], [], []),
              ([0], [], [], [], [], [], [])),
             ('Exact host and port', (['[HOST]:2222'], [], [], [], [], [], []),

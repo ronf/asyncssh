@@ -1,4 +1,4 @@
-# Copyright (c) 2015-2024 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2015-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -31,7 +31,7 @@ class _TestSASLPrep(unittest.TestCase):
         """Test passing a non-string value"""
 
         with self.assertRaises(TypeError):
-            saslprep(b'xxx')
+            saslprep(b'xxx') # type: ignore[arg-type]
 
     def test_unassigned(self):
         """Test passing strings with unassigned code points"""

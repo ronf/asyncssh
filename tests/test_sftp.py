@@ -31,7 +31,7 @@ import shutil
 import stat
 import sys
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, cast
 import unittest
 from unittest.mock import patch
 
@@ -111,13 +111,13 @@ def tuple_to_nsec(sec, nsec):
 def lookup_user(uid):
     """Return the user name associated with a uid"""
 
-    return pwd.getpwuid(uid).pw_name if _pwd_available else ''
+    return cast(Any, pwd).getpwuid(uid).pw_name if _pwd_available else ''
 
 
 def lookup_group(gid):
     """Return the group name associated with a gid"""
 
-    return grp.getgrgid(gid).gr_name if _pwd_available else ''
+    return cast(Any, grp).getgrgid(gid).gr_name if _pwd_available else ''
 
 
 def remove(files):
@@ -231,8 +231,8 @@ class _IncompleteMessageServerHandler(SFTPServerHandler):
         """Close the session after sending an incomplete message"""
 
         await self.recv_packet()
-        self._writer.write(UInt32(1))
-        self._writer.close()
+        self._writer.write(UInt32(1)) # type: ignore[union-attr]
+        self._writer.close() # type: ignore[union-attr]
 
 
 class _WriteCloseServerHandler(SFTPServerHandler):
@@ -250,7 +250,7 @@ class _WriteCloseServerHandler(SFTPServerHandler):
 class _ReorderReadServerHandler(SFTPServerHandler):
     """Reorder first two read requests"""
 
-    _request = 'delay'
+    _request: Any = 'delay'
 
     async def _process_packet(self, pkttype, pktid, packet):
         """Reorder the first two read requests"""
@@ -286,7 +286,7 @@ class _ChrootSFTPServer(SFTPServer):
 
     def __init__(self, chan):
         os.mkdir('chroot')
-        super().__init__(chan, 'chroot')
+        super().__init__(chan, 'chroot') # type: ignore[arg-type]
 
     def exit(self):
         """Clean up the changed root directory"""
@@ -296,7 +296,8 @@ class _ChrootSFTPServer(SFTPServer):
     def stat(self, path):
         """Get attributes of a file or directory, following symlinks"""
 
-        return SFTPAttrs.from_local(super().stat(path))
+        return SFTPAttrs.from_local(
+            super().stat(path)) # type: ignore[arg-type]
 
 
 class _OpenErrorSFTPServer(SFTPServer):
@@ -365,7 +366,7 @@ class _CopyDataCheckSFTPServer(SFTPServer):
         if self._ran is not None:
             self.yields.append(bool(self._ran))
 
-        ran = []
+        ran: List[bool] = []
         asyncio.get_running_loop().call_soon(ran.append, True)
         self._ran = ran
 
@@ -457,7 +458,8 @@ class _LongnameSFTPServer(SFTPServer):
     def lstat(self, path):
         """Get attributes of a file, directory, or symlink"""
 
-        return SFTPAttrs.from_local(super().lstat(path))
+        return SFTPAttrs.from_local(
+            super().lstat(path)) # type: ignore[arg-type]
 
 
 class _LargeDirSFTPServer(SFTPServer):
@@ -468,7 +470,8 @@ class _LargeDirSFTPServer(SFTPServer):
 
         # pylint: disable=unused-argument
 
-        return 100000 * [SFTPName(b'a', '', SFTPAttrs())]
+        return 100000 * [
+            SFTPName(b'a', '', SFTPAttrs())] # type: ignore[type-var]
 
 
 class _StatVFSSFTPServer(SFTPServer):
@@ -529,22 +532,27 @@ class _SFTPAttrsSFTPServer(SFTPServer):
         """Get attributes of a file or directory, following symlinks"""
 
         try:
-            return SFTPAttrs.from_local(super().stat(path))
+            return SFTPAttrs.from_local(
+                super().stat(path)) # type: ignore[arg-type]
         except OSError as exc:
             if exc.errno == errno.EACCES:
-                raise SFTPPermissionDenied(exc.strerror) from None
+                raise SFTPPermissionDenied(
+                    exc.strerror) from None # type: ignore[arg-type]
             else:
-                raise SFTPError(99, exc.strerror) from None
+                raise SFTPError(
+                    99, exc.strerror) from None # type: ignore[arg-type]
 
     async def lstat(self, path):
         """Get attributes of a local file, directory, or symlink"""
 
-        return SFTPAttrs.from_local(super().lstat(path))
+        return SFTPAttrs.from_local(
+            super().lstat(path)) # type: ignore[arg-type]
 
     async def fstat(self, file_obj):
         """Get attributes of an open file"""
 
-        return SFTPAttrs.from_local(super().fstat(file_obj))
+        return SFTPAttrs.from_local(
+            super().fstat(file_obj)) # type: ignore[arg-type]
 
     async def scandir(self, path):
         """Return names and attributes of the files in a local directory"""
@@ -798,6 +806,8 @@ class _AsyncSFTPServer(SFTPServer):
 
 class _CheckSFTP(ServerTestCase):
     """Utility functions for AsyncSSH SFTP unit tests"""
+
+    _symlink_supported: bool
 
     @classmethod
     def setUpClass(cls):
@@ -1090,7 +1100,7 @@ class _TestSFTP(_CheckSFTP):
         for method in ('get', 'put', 'copy'):
             for size in (0, 100000):
                 with self.subTest(method=method, size=size):
-                    reports = []
+                    reports: List[Any] = []
 
                     try:
                         self._create_file('src', size * 'a')
@@ -1262,7 +1272,7 @@ class _TestSFTP(_CheckSFTP):
 
         for method in ('get', 'put', 'copy', 'mget', 'mput', 'mcopy'):
             with self.subTest(method=method):
-                errors = []
+                errors: List[Any] = []
 
                 try:
                     os.makedirs('src/d/d/d')
@@ -1583,7 +1593,7 @@ class _TestSFTP(_CheckSFTP):
 
             raise SFTPFailure('Copy failed')
 
-        files = []
+        files: List[Any] = []
         orig_open = asyncssh.SFTPClient.open
 
         try:
@@ -2612,7 +2622,7 @@ class _TestSFTP(_CheckSFTP):
         def _error_handler(*args):
             errors.append(args)
 
-        errors = []
+        errors: List[Any] = []
 
         await sftp.rmtree('xxx', onerror=_error_handler)
 
@@ -2652,7 +2662,7 @@ class _TestSFTP(_CheckSFTP):
         def _error_handler(*args):
             errors.append(args)
 
-        errors = []
+        errors: List[Any] = []
 
         try:
             os.mkdir('dir')
@@ -4730,7 +4740,8 @@ class _TestSFTP(_CheckSFTP):
             """Return unknown principal error when opening a file"""
 
             raise SFTPUnknownPrincipal('Unknown principal',
-                unknown_names=(attrs.owner, attrs.group or b'\xff'))
+                unknown_names=(attrs.owner, # type: ignore[arg-type]
+                               attrs.group or b'\xff'))
 
         try:
             with patch('asyncssh.sftp.SFTPServer.open56', _open56_error):
@@ -6978,6 +6989,8 @@ class _TestSFTPInvalidFilename(_CheckSFTP):
 class _CheckSCP(_CheckSFTP):
     """Utility functions for AsyncSSH SCP unit tests"""
 
+    _scp_server: Tuple[str, int]
+
     @classmethod
     async def asyncSetUpClass(cls):
         """Set up SCP target host/port tuple"""
@@ -7012,7 +7025,7 @@ class _CheckSCP(_CheckSFTP):
 
         for size in (0, 100000):
             with self.subTest(size=size):
-                reports = []
+                reports: List[Any] = []
 
                 await self._check_scp(src, dst, size * 'a', block_size=8192,
                                       progress_handler=_report_progress)
@@ -7573,7 +7586,7 @@ class _TestSCP(_CheckSCP):
             return reader, writer
 
         scp_module = sys.modules['asyncssh.scp']
-        writers = []
+        writers: List[Any] = []
 
         try:
             self._create_file('src')
@@ -8104,7 +8117,8 @@ class _TestSCPErrors(_CheckSCP):
 
                     with self.assertRaises(SFTPBadMessage):
                         await scp((self._scp_server, name), 'dst',
-                                  error_handler=lambda exc: None, **kwargs)
+                                  error_handler=lambda exc: None,
+                                  **kwargs) # type: ignore[arg-type]
 
                     self.assertEqual(os.listdir('dst'), [])
                 finally:
@@ -8122,7 +8136,8 @@ class _TestSCPErrors(_CheckSCP):
             for kwargs in ({}, {'recurse': True}):
                 with self.subTest(**kwargs):
                     with self.assertRaises(SFTPBadMessage):
-                        await scp((self._scp_server, path), 'dst', **kwargs)
+                        await scp((self._scp_server, path), 'dst',
+                                  **kwargs) # type: ignore[arg-type]
 
                     self.assertEqual(os.listdir('dst'), [])
 

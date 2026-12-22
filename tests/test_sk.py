@@ -22,6 +22,7 @@
 
 from base64 import urlsafe_b64encode
 from hashlib import sha256
+from typing import Any
 import unittest
 from unittest.mock import patch
 
@@ -47,7 +48,7 @@ class _WebAuthnCertClientConnection(asyncssh.SSHClientConnection):
     async def public_key_auth_requested(self):
         """Return a client key to authenticate with"""
 
-        key = await super().public_key_auth_requested()
+        key: Any = await super().public_key_auth_requested()
 
         key.set_sig_algorithm(_WEBAUTHN_ALG)
         key.algorithm = _WEBAUTHN_CERT_ALG
@@ -68,6 +69,8 @@ class _CheckSKAuth(ServerTestCase):
     _sk_cert = False
     _sk_host = False
 
+    _privkey: asyncssh.SSHKey
+
     @classmethod
     async def start_server(cls):
         """Start an SSH server which supports security key authentication"""
@@ -84,7 +87,7 @@ class _CheckSKAuth(ServerTestCase):
                 cert = cls._privkey.generate_host_certificate(
                     cls._privkey, 'localhost', principals=['127.0.0.1'])
 
-                key = (cls._privkey, cert)
+                key: Any = (cls._privkey, cert)
             else:
                 key = cls._privkey
 
@@ -378,6 +381,9 @@ class _TestWebAuthnVerify(TempDirTestCase):
     _data = b'data'
     _app = 'example.com'
     _origin = b'https://example.com'
+
+    _privkey: asyncssh.SSHKey
+    _pubkey: asyncssh.SSHKey
 
     @classmethod
     def setUpClass(cls):

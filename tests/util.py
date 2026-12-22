@@ -34,7 +34,7 @@ import sys
 import tempfile
 import unittest
 
-from typing import Dict, Tuple
+from typing import Any, Dict, List, Tuple
 from unittest.mock import patch
 
 from asyncssh import set_default_skip_rsa_key_validation
@@ -281,7 +281,7 @@ def track_calls(target):
         return result
 
     method = pkgutil.resolve_name(target)
-    calls = []
+    calls: List[Any] = []
 
     with patch(target, _tracked):
         yield calls
@@ -391,10 +391,11 @@ def start_ssh_agent(agent_dir=None):
     """
 
     try:
-        proc = subprocess.Popen(['ssh-agent', '-a', 'agent', 'sh', '-c',
-                                 'echo $SSH_AGENT_PID; exec cat >/dev/null'],
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, cwd=agent_dir)
+        proc: Any = subprocess.Popen(
+            ['ssh-agent', '-a', 'agent', 'sh', '-c',
+             'echo $SSH_AGENT_PID; exec cat >/dev/null'],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, cwd=agent_dir)
     except OSError: # pragma: no cover
         return None
 
@@ -456,7 +457,7 @@ class ConnectionStub:
         self._server = server
 
         if peer:
-            self._packet_queue = asyncio.queues.Queue()
+            self._packet_queue: Any = asyncio.queues.Queue()
             self._queue_task = self.create_task(self._process_packets())
         else:
             self._packet_queue = None
@@ -553,7 +554,7 @@ class ConnectionStub:
 class TempDirTestCase(unittest.TestCase):
     """Unit test class which operates in a temporary directory"""
 
-    _tempdir = None
+    _tempdir: Any = None
 
     @classmethod
     def setUpClass(cls):
@@ -573,7 +574,7 @@ class TempDirTestCase(unittest.TestCase):
 class AsyncTestCase(TempDirTestCase):
     """Unit test class which supports tests using asyncio"""
 
-    loop = None
+    loop: Any = None
 
     @classmethod
     def setUpClass(cls):
@@ -587,7 +588,8 @@ class AsyncTestCase(TempDirTestCase):
             cls.loop = asyncio.new_event_loop()
 
         try:
-            cls.loop.run_until_complete(cls.asyncSetUpClass())
+            cls.loop.run_until_complete(
+                cls.asyncSetUpClass()) # type: ignore[attr-defined]
         except AttributeError:
             pass
 
@@ -596,7 +598,8 @@ class AsyncTestCase(TempDirTestCase):
         """Run async class teardown and close event loop"""
 
         try:
-            cls.loop.run_until_complete(cls.asyncTearDownClass())
+            cls.loop.run_until_complete(
+                cls.asyncTearDownClass()) # type: ignore[attr-defined]
         except AttributeError:
             pass
 
@@ -608,7 +611,8 @@ class AsyncTestCase(TempDirTestCase):
         """Run async setup if any"""
 
         try:
-            self.loop.run_until_complete(self.asyncSetUp())
+            self.loop.run_until_complete(
+                self.asyncSetUp()) # type: ignore[attr-defined]
         except AttributeError:
             pass
 
@@ -616,6 +620,7 @@ class AsyncTestCase(TempDirTestCase):
         """Run async teardown if any"""
 
         try:
-            self.loop.run_until_complete(self.asyncTearDown())
+            self.loop.run_until_complete(
+                self.asyncTearDown()) # type: ignore[attr-defined]
         except AttributeError:
             pass

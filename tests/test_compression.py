@@ -23,6 +23,8 @@
 import os
 import unittest
 
+from typing import Any
+
 from asyncssh.compression import get_compression_algs, get_compression_params
 from asyncssh.compression import get_compressor, get_decompressor
 
@@ -40,7 +42,7 @@ class TestCompression(unittest.TestCase):
                 data = os.urandom(256)
 
                 compressor = get_compressor(alg)
-                decompressor = get_decompressor(alg)
+                decompressor: Any = get_decompressor(alg)
 
                 if compressor:
                     cmpdata = compressor.compress(data)
@@ -52,7 +54,7 @@ class TestCompression(unittest.TestCase):
 
         for alg in get_compression_algs():
             compressor = get_compressor(alg)
-            decompressor = get_decompressor(alg)
+            decompressor: Any = get_decompressor(alg)
 
             if compressor:
                 with self.subTest(alg=alg):

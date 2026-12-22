@@ -25,7 +25,7 @@ import os
 import shutil
 import socket
 import sys
-from typing import List
+from typing import Any, List
 import unittest
 
 from pathlib import Path
@@ -514,7 +514,7 @@ class _KbdintServer(Server):
 
         if self._kbdint_round == 0:
             if username == 'none':
-                result = ('', '', '', [])
+                result: Any = ('', '', '', [])
             elif username == 'pw':
                 result = ('', '', '', [('Password:', False)])
             elif username == 'pc':
@@ -597,8 +597,8 @@ class _TestAsyncAuthCompleted(ServerTestCase):
     """Unit tests for an async auth_completed callback"""
 
     _events: List[str] = []
-    _release = None
-    _action = None
+    _release: Any = None
+    _action: Any = None
 
     @classmethod
     async def start_server(cls):
@@ -2957,6 +2957,9 @@ class _CheckCertPrincipals:
     """Common code for testing user certificate principals"""
 
     # pylint: disable=no-member
+
+    connect: Any
+    assertRaises: Any
 
     async def _connect_cert(self, principals):
         """Connect using a user certificate with the given principals"""

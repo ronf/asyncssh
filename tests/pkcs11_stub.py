@@ -20,7 +20,7 @@
 
 """Stub PKCS#11 security key module for unit tests"""
 
-from typing import List
+from typing import Any, List, cast
 
 import asyncssh
 from asyncssh.asn1 import der_decode
@@ -86,7 +86,7 @@ class _PKCS11Key:
         sig = self._priv.sign_raw(data, _hash_algs[mechanism])
 
         if self.key_type == KeyType.EC:
-            r, s = der_decode(sig)
+            r, s = cast(Any, der_decode(sig))
             length = (max(r.bit_length(), s.bit_length()) + 7) // 8
             sig = r.to_bytes(length, 'big') + s.to_bytes(length, 'big')
 
@@ -235,7 +235,7 @@ def stub_pkcs11(token_info):
     old_lib = pkcs11.lib
     old_encoders = asyncssh.pkcs11.encoders
 
-    pkcs11.lib = PKCS11Lib
+    pkcs11.lib = PKCS11Lib # type: ignore[assignment]
     asyncssh.pkcs11.encoders = _encoders
 
     PKCS11Lib.init_tokens(token_info)

@@ -27,6 +27,7 @@ import os
 import sys
 import traceback
 from types import SimpleNamespace
+from typing import Any, Dict
 import unittest
 from unittest.mock import patch
 
@@ -52,6 +53,12 @@ if sys.platform == 'win32': # pragma: cover only win32
     import win32con
     import win32event
     import win32gui
+else: # pragma: no cover
+    mmapfile: Any
+    win32api: Any
+    win32con: Any
+    win32event: Any
+    win32gui: Any
 
 
 _WM_COPYDATA = 0x004a
@@ -139,7 +146,7 @@ class _StubPageant:
 
     def __init__(self, response=b'', *, window_present=True,
                  send_result=1, mmap_fails=False):
-        self.mappings = {}
+        self.mappings: Dict[str, _MapFile] = {}
         self.window = _PageantWindow(self.mappings, response, send_result)
         self.window_present = window_present
         self._mmap_fails = mmap_fails
@@ -169,7 +176,7 @@ class _StubPageant:
         return mapfile
 
     def __enter__(self):
-        modules = {
+        modules: Dict[str, Any] = {
             '_pywin32_available': True,
             'win32api': SimpleNamespace(GetCurrentThreadId=lambda: 0x1234),
             'win32con': SimpleNamespace(WM_COPYDATA=_WM_COPYDATA),

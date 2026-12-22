@@ -24,6 +24,8 @@ import hashlib
 import os
 import unittest
 
+from typing import Any, Tuple
+
 import asyncssh
 
 from asyncssh.packet import String, UInt32
@@ -32,8 +34,24 @@ from .sk_stub import sk_available, patch_sk, sk_user_verified
 from .util import TempDirTestCase, get_test_key
 
 
+_CertKeyPair = Tuple[asyncssh.SSHKey, asyncssh.SSHCertificate]
+
+
 class _TestSSHSIG(TempDirTestCase):
     """Unit tests for sshsig module"""
+
+    _rsa_keypair: asyncssh.SSHKey
+    _ecdsa_keypair: asyncssh.SSHKey
+    _missing_keypair: asyncssh.SSHKey
+    _good_cert_keypair: _CertKeyPair
+    _bad_cert_keypair: _CertKeyPair
+    _empty_cert_keypair: _CertKeyPair
+    _user_cert_keypair: _CertKeyPair
+    _host_cert_keypair: _CertKeyPair
+    _force_cmd_cert_keypair: _CertKeyPair
+    _source_addr_cert_keypair: _CertKeyPair
+    _verify_cert_keypair: _CertKeyPair
+    _ca_key: asyncssh.SSHKey
 
     @classmethod
     def setUpClass(cls):
@@ -107,7 +125,7 @@ class _TestSSHSIG(TempDirTestCase):
                       signers_type='file'):
         """Create and verify an SSHSIG signature"""
 
-        data = os.urandom(256)
+        data: Any = os.urandom(256)
 
         if is_hashed:
             data = hashlib.new(hash_name).digest()
@@ -117,8 +135,8 @@ class _TestSSHSIG(TempDirTestCase):
 
             data = 'data'
 
-        sig = asyncssh.create_sshsig(keypair, data, is_hashed=is_hashed,
-                                     hash_name=hash_name, raw=raw)
+        sig: Any = asyncssh.create_sshsig(keypair, data, is_hashed=is_hashed,
+                                          hash_name=hash_name, raw=raw)
 
         if sig_file:
             with open('sig', 'wb') as f:
@@ -143,7 +161,7 @@ class _TestSSHSIG(TempDirTestCase):
     def test_allowed_signers_match(self):
         """Test matching against allowed signers"""
 
-        tests = (
+        tests: Tuple[Any, ...] = (
             ((('*', None, self._rsa_keypair),
               ('*', None, self._ecdsa_keypair),
               ('*', 'cert-authority', self._good_cert_keypair)),
@@ -273,7 +291,7 @@ class _TestSSHSIG(TempDirTestCase):
     def test_sshsig_create_errors(self):
         """Test SSHSIG create errors"""
 
-        tests = (
+        tests: Tuple[Tuple[str, Any], ...] = (
             ('Unsupported hash', {'hash_name': 'xxx'}),
             ('Empty namespace value', {'namespace': ''}),
             ('Incorrect hash size', {'is_hashed': True}),

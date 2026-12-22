@@ -23,6 +23,8 @@
 import os
 import unittest
 
+from typing import Any, cast
+
 from asyncssh.mac import get_mac_algs, get_mac_params, get_mac
 
 try:
@@ -68,7 +70,7 @@ class _TestMAC(unittest.TestCase):
 
         mac_key = os.urandom(16)
 
-        mac1 = umac32(mac_key)
+        mac1 = cast(Any, umac32)(mac_key)
         mac1.update(b'test')
 
         mac2 = mac1.copy()

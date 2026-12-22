@@ -151,7 +151,7 @@ class _DarwinUTunMock(_TunTapMock):
     def __init__(self):
         super().__init__()
 
-        self._unit = None
+        self._unit: Any = None
 
     def ioctl(self, request, arg):
         """Respond to DARWIN_CTLIOCGINFO request"""
@@ -321,7 +321,7 @@ class _EchoSession(asyncssh.SSHTunTapSession):
     """Echo packets on a TUN session"""
 
     def __init__(self):
-        self._chan = None
+        self._chan: Any = None
 
     def connection_made(self, chan):
         """Handle session open"""
@@ -626,7 +626,7 @@ class _TestTunTap(ServerTestCase):
     async def test_darwin_pause_reading(self):
         """Test pausing and resuming reading on a TunTapOSX interface"""
 
-        received = asyncio.Queue()
+        received: asyncio.Queue[bytes] = asyncio.Queue()
 
         class _Protocol(asyncio.Protocol):
             """Record packets received"""

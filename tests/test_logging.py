@@ -23,6 +23,7 @@
 import logging
 import unittest
 
+from typing import Any
 from unittest.mock import MagicMock
 
 import asyncssh
@@ -76,7 +77,7 @@ class _TestSSHLogger(unittest.TestCase):
 
         parent = logging.Logger('test', logging.INFO)
         ssh_logger = SSHLogger(parent, context='test context')
-        item = MagicMock()
+        item: Any = MagicMock()
         item.__str__.return_value = 'item'
 
         with self.assertLogs(parent, level='INFO') as log:
