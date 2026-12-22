@@ -39,7 +39,7 @@ from typing import Sequence, Set, Tuple, Union, cast
 from .constants import DEFAULT_PORT
 from .logging import logger
 from .misc import DefTuple, FilePath, IllegalUserName, ip_address
-from .misc import lowercase_host, split_args
+from .misc import lowercase_host, parse_time_interval, split_args
 from .pattern import HostPatternList, WildcardPatternList
 
 try:
@@ -54,6 +54,11 @@ ConfigPaths = Union[None, FilePath, Sequence[FilePath]]
 
 _expand_pattern = re.compile(r'%(.)|\${(.*?)}')
 _unsafe_user_pattern = re.compile(r'^\.\.?$|^~|^[A-Za-z]:|[/\\]|\$\{.*?\}')
+
+# Time intervals are a series of integers with optional units. Unlike in
+# the AsyncSSH API, OpenSSH doesn't allow decimal or negative values here.
+_time_interval_pattern = re.compile(r'\d+(?:[smhdw]\d+)*[smhdw]?',
+                                    re.ASCII | re.IGNORECASE)
 
 # Host and user names which aren't safe to substitute into a command.
 # Host names can contain only letters, digits, and the punctuation listed
@@ -474,6 +479,17 @@ class SSHConfig:
 
         if option not in self._options:
             self._options[option] = value
+
+    def _set_time_interval(self, option: str, args: List[str]) -> None:
+        """Set a time interval config option"""
+
+        value_str = args.pop(0)
+
+        if not _time_interval_pattern.fullmatch(value_str):
+            self._error(f'Invalid {option} time interval: {value_str}')
+
+        if option not in self._options:
+            self._options[option] = parse_time_interval(value_str)
 
     def _set_string(self, option: str, args: List[str]) -> None:
         """Set a string config option"""
@@ -962,7 +978,7 @@ class SSHClientConfig(SSHConfig):
         ('ChallengeResponseAuthentication', SSHConfig._set_bool),
         ('Ciphers',                         SSHConfig._set_string),
         ('Compression',                     SSHConfig._set_bool),
-        ('ConnectTimeout',                  SSHConfig._set_int),
+        ('ConnectTimeout',                  SSHConfig._set_time_interval),
         ('EnableSSHKeySign',                SSHConfig._set_bool),
         ('ForwardAgent',                    SSHConfig._set_bool_or_str),
         ('ForwardX11Trusted',               SSHConfig._set_bool),
@@ -994,7 +1010,7 @@ class SSHClientConfig(SSHConfig):
         ('RequestTTY',                      _set_request_tty),
         ('SendEnv',                         SSHConfig._append_env_patterns),
         ('ServerAliveCountMax',             SSHConfig._set_int),
-        ('ServerAliveInterval',             SSHConfig._set_int),
+        ('ServerAliveInterval',             SSHConfig._set_time_interval),
         ('SetEnv',                          SSHConfig._set_env),
         ('Tag',                             SSHConfig._set_string),
         ('TCPKeepAlive',                    SSHConfig._set_bool),
@@ -1095,7 +1111,7 @@ class SSHServerConfig(SSHConfig):
         ('ChallengeResponseAuthentication', SSHConfig._set_bool),
         ('Ciphers',                         SSHConfig._set_string),
         ('ClientAliveCountMax',             SSHConfig._set_int),
-        ('ClientAliveInterval',             SSHConfig._set_int),
+        ('ClientAliveInterval',             SSHConfig._set_time_interval),
         ('Compression',                     SSHConfig._set_bool),
         ('GSSAPIAuthentication',            SSHConfig._set_bool),
         ('GSSAPIKeyExchange',               SSHConfig._set_bool),
@@ -1106,7 +1122,7 @@ class SSHServerConfig(SSHConfig):
         ('HostKeyAlgorithms',               SSHConfig._set_string),
         ('KbdInteractiveAuthentication',    SSHConfig._set_bool),
         ('KexAlgorithms',                   SSHConfig._set_string),
-        ('LoginGraceTime',                  SSHConfig._set_int),
+        ('LoginGraceTime',                  SSHConfig._set_time_interval),
         ('MACs',                            SSHConfig._set_string),
         ('MaxAuthTries',                    SSHConfig._set_int),
         ('MaxSessions',                     SSHConfig._set_int),
