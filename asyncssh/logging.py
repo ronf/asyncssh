@@ -22,14 +22,21 @@
 """Logging functions"""
 
 import logging
-from typing import Any, MutableMapping, Optional, Tuple, Union, cast
+from typing import TYPE_CHECKING, Any, MutableMapping, Optional, Tuple
+from typing import Union, cast
+
+
+if TYPE_CHECKING:
+    _LoggerAdapter = logging.LoggerAdapter[logging.Logger]
+else:
+    _LoggerAdapter = logging.LoggerAdapter
 
 
 _LogArg = object
 _ObjDict = MutableMapping[str, object]
 
 
-class SSHLogger(logging.LoggerAdapter):
+class SSHLogger(_LoggerAdapter):
     """Adapter to add context to AsyncSSH log messages"""
 
     _debug_level = 1

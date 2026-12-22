@@ -20,7 +20,7 @@
 
 """A shim around PyCA for ML-DSA public and private keys"""
 
-from typing import Dict, Optional, Union, cast
+from typing import Dict, Optional, Type, Union, cast
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.backends.openssl import backend
@@ -67,7 +67,7 @@ class _MLDSAKey(ModernCryptoKey):
 class MLDSAPrivateKey(_MLDSAKey):
     """A shim around PyCA for ML-DSA private keys"""
 
-    _priv_classes: Dict[bytes, object] = {}
+    _priv_classes: Dict[bytes, Type[_MLDSAPrivateKey]] = {}
 
     if mldsa_available: # pragma: no branch
         _priv_classes = {
@@ -80,7 +80,7 @@ class MLDSAPrivateKey(_MLDSAKey):
     def construct(cls, dimension: bytes, priv: bytes) -> 'MLDSAPrivateKey':
         """Construct an ML-DSA private key"""
 
-        priv_cls = cast('_MLDSAPrivateKey', cls._priv_classes[dimension])
+        priv_cls = cls._priv_classes[dimension]
         priv_key = priv_cls.from_seed_bytes(priv)
         pub_key = priv_key.public_key()
         pub = pub_key.public_bytes_raw()
@@ -91,7 +91,7 @@ class MLDSAPrivateKey(_MLDSAKey):
     def generate(cls, dimension: bytes) -> 'MLDSAPrivateKey':
         """Generate a new ML-DSA private key"""
 
-        priv_cls = cast('_MLDSAPrivateKey', cls._priv_classes[dimension])
+        priv_cls = cls._priv_classes[dimension]
         priv_key = priv_cls.generate()
         priv = priv_key.private_bytes_raw()
 
@@ -113,7 +113,7 @@ class MLDSAPrivateKey(_MLDSAKey):
 class MLDSAPublicKey(_MLDSAKey):
     """A shim around PyCA for ML-DSA public keys"""
 
-    _pub_classes: Dict[bytes, object] = {
+    _pub_classes: Dict[bytes, Type[_MLDSAPublicKey]] = {
         b'mldsa-44': mldsa.MLDSA44PublicKey,
         b'mldsa-65': mldsa.MLDSA65PublicKey,
         b'mldsa-87': mldsa.MLDSA87PublicKey
@@ -123,7 +123,7 @@ class MLDSAPublicKey(_MLDSAKey):
     def construct(cls, dimension: bytes, pub: bytes) -> 'MLDSAPublicKey':
         """Construct an ML-DSA public key"""
 
-        pub_cls = cast('_MLDSAPublicKey', cls._pub_classes[dimension])
+        pub_cls = cls._pub_classes[dimension]
         pub_key = pub_cls.from_public_bytes(pub)
 
         return cls(pub_key, pub)

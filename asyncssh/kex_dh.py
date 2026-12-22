@@ -21,8 +21,7 @@
 """SSH Diffie-Hellman, ECDH, and Edwards DH key exchange handlers"""
 
 from hashlib import sha1, sha224, sha256, sha384, sha512
-from typing import TYPE_CHECKING, Callable, Mapping, Optional
-from typing import Protocol, Type, cast
+from typing import TYPE_CHECKING, Mapping, Optional, Protocol, Type, cast
 
 from .constants import DEFAULT_LANG
 from .crypto import Curve25519DH, Curve448DH, DH, ECDH, PQClass, MLKEM, SNTRUP
@@ -32,7 +31,8 @@ from .gss import GSSError
 from .kex import Kex, register_kex_alg, register_gss_kex_alg
 from .misc import HashType, KeyExchangeFailed, ProtocolError
 from .misc import get_symbol_names, run_in_executor
-from .packet import Boolean, MPInt, String, UInt32, SSHPacket
+from .packet import Boolean, MPInt, String, UInt32
+from .packet import PacketHandler, SSHPacket
 from .public_key import SigningKey, VerifyingKey
 
 
@@ -299,7 +299,7 @@ class _KexDH(_KexDHBase):
 
         self._init_group(g, p)
 
-    _packet_handlers: Mapping[int, Callable]= {
+    _packet_handlers: Mapping[int, PacketHandler] = {
         MSG_KEXDH_INIT:     _KexDHBase._process_init,
         MSG_KEXDH_REPLY:    _KexDHBase._process_reply
     }
@@ -407,7 +407,7 @@ class _KexDHGex(_KexDHBase):
         if self._conn.is_client():
             self._send_request()
 
-    _packet_handlers: Mapping[int, Callable] = {
+    _packet_handlers: Mapping[int, PacketHandler] = {
         MSG_KEX_DH_GEX_REQUEST_OLD: _process_request,
         MSG_KEX_DH_GEX_GROUP:       _process_group,
         MSG_KEX_DH_GEX_INIT:        _KexDHBase._process_init,
@@ -478,7 +478,7 @@ class _KexECDH(_KexDHBase):
         if self._conn.is_client():
             self._send_init()
 
-    _packet_handlers: Mapping[int, Callable] = {
+    _packet_handlers: Mapping[int, PacketHandler] = {
         MSG_KEX_ECDH_INIT:  _KexDHBase._process_init,
         MSG_KEX_ECDH_REPLY: _KexDHBase._process_reply
     }

@@ -26,8 +26,8 @@ import os
 import socket
 import sys
 from types import TracebackType
-from typing import TYPE_CHECKING, AnyStr, Callable, Generic, List, Optional
-from typing import Sequence, Set, Tuple, Type, Union
+from typing import TYPE_CHECKING, Any, AnyStr, Callable, Generic, List
+from typing import Optional, Sequence, Set, Tuple, Type, Union
 from typing_extensions import Self
 
 from .forward import SSHForwarderCoro
@@ -188,7 +188,7 @@ class SSHTCPClientListener(SSHClientListener, Generic[AnyStr]):
 
         return chan, self._session_factory(orig_host, orig_port)
 
-    def get_addresses(self) -> List[Tuple]:
+    def get_addresses(self) -> List[Tuple[Any, ...]]:
         """Return the socket addresses being listened on"""
 
         return [(self._listen_host, self._listen_port)]
@@ -276,8 +276,9 @@ class SSHForwardListener(SSHListener):
 
 async def _bind_tcp_local_listeners(
         conn: 'SSHConnection', loop: asyncio.AbstractEventLoop,
-        protocol_factory: _LocalListenerFactory, addrinfo: Sequence[Tuple],
-        listen_port: int) -> Tuple[List[asyncio.AbstractServer], int]:
+        protocol_factory: _LocalListenerFactory,
+        addrinfo: Sequence[Tuple[Any, ...]], listen_port: int) -> \
+            Tuple[List[asyncio.AbstractServer], int]:
     """Bind a set of listening sockets for local TCP port forwarding"""
 
     # When a dynamic port is requested, SO_REUSEADDR is not set. On
@@ -294,7 +295,7 @@ async def _bind_tcp_local_listeners(
     reuse_addr = (listen_port != 0 and os.name == 'posix' and
                   sys.platform != 'cygwin')
 
-    seen_addrinfo: Set[Tuple] = set()
+    seen_addrinfo: Set[Tuple[Any, ...]] = set()
     servers: List[asyncio.AbstractServer] = []
 
     for addrinfo_entry in addrinfo:

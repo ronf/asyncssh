@@ -22,7 +22,7 @@
 
 from hashlib import md5, sha1
 import os
-from typing import Callable, Dict, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Sequence, Tuple, Union
 
 from .asn1 import ASN1DecodeError, ObjectIdentifier, der_encode, der_decode
 from .crypto import BasicCipher, get_cipher_params, pbkdf2_hmac
@@ -31,13 +31,13 @@ from .misc import BytesOrStr, HashType
 
 _Cipher = Union[BasicCipher, '_RFC1423Pad']
 
-_PKCS8CipherHandler = Callable[[object, BytesOrStr, Callable, str], _Cipher]
-_PKCS8Cipher = Tuple[_PKCS8CipherHandler, Callable, str]
+_PKCS8CipherHandler = Callable[[object, BytesOrStr, HashType, str], _Cipher]
+_PKCS8Cipher = Tuple[_PKCS8CipherHandler, HashType, str]
 
-_PBES2CipherHandler = Callable[[Sequence, str, bytes], _Cipher]
+_PBES2CipherHandler = Callable[[Sequence[Any], str, bytes], _Cipher]
 _PBES2Cipher = Tuple[_PBES2CipherHandler, str]
 
-_PBES2KDFHandler = Callable[[Sequence, BytesOrStr, int], bytes]
+_PBES2KDFHandler = Callable[[Sequence[Any], BytesOrStr, int], bytes]
 
 
 _ES1_MD5_DES    = ObjectIdentifier('1.2.840.113549.1.5.3')
@@ -261,7 +261,8 @@ def _pbe_p12(params: object, passphrase: BytesOrStr, hash_alg: HashType,
     return cipher
 
 
-def _pbes2_iv(enc_params: Sequence, cipher_name: str, key: bytes) -> _Cipher:
+def _pbes2_iv(enc_params: Sequence[Any], cipher_name: str,
+              key: bytes) -> _Cipher:
     """PKCS#5 v2.0 handler for PBES2 ciphers with an IV as a parameter
 
        This function returns the appropriate cipher object to use for
@@ -281,7 +282,7 @@ def _pbes2_iv(enc_params: Sequence, cipher_name: str, key: bytes) -> _Cipher:
     return _RFC1423Pad(cipher_name, block_size, key, enc_params[0])
 
 
-def _pbes2_pbkdf2(kdf_params: Sequence, passphrase: BytesOrStr,
+def _pbes2_pbkdf2(kdf_params: Sequence[Any], passphrase: BytesOrStr,
                   default_key_size: int) -> bytes:
     """PKCS#5 v2.0 handler for PBKDF2 key derivation
 

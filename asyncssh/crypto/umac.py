@@ -29,13 +29,16 @@ from typing import TYPE_CHECKING, Callable, Optional
 
 
 if TYPE_CHECKING:
+    # pylint: disable=cyclic-import
+    from ..misc import HashObject
+
     _ByteArray = ctypes.Array[ctypes.c_char]
     _SetKey = Callable[[_ByteArray, bytes], None]
     _SetNonce = Callable[[_ByteArray, ctypes.c_size_t, bytes], None]
     _Update = Callable[[_ByteArray, ctypes.c_size_t, bytes], None]
     _Digest3 = Callable[[_ByteArray, ctypes.c_size_t, _ByteArray], None]
     _Digest4 = Callable[[_ByteArray, _ByteArray], None]
-    _New = Callable[[bytes, Optional[bytes], Optional[bytes]], object]
+    _New = Callable[[bytes, Optional[bytes], Optional[bytes]], HashObject]
 
 
 _UMAC_BLOCK_SIZE = 1024

@@ -252,6 +252,7 @@ _UNIXServerHandlerFactory = Callable[[], SSHSocketSessionFactory]
 
 _TunnelConnector = Union[None, str, _TunnelConnectorProtocol]
 _TunnelListener = Union[None, str, _TunnelListenerProtocol]
+_Tunnel = Union[_TunnelConnector, _TunnelListener]
 
 _VersionArg = DefTuple[BytesOrStr]
 
@@ -689,7 +690,7 @@ async def _open_proxy(
     return conn
 
 
-async def _open_tunnel(tunnels: object, options: _Options,
+async def _open_tunnel(tunnels: _Tunnel, options: _Options,
                        config: DefTuple[ConfigPaths]) -> \
         Optional['SSHClientConnection']:
     """Parse and open connection to tunnel over"""
@@ -2417,7 +2418,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
                 raise ProtocolError(str(exc)) from None
 
     def _finish_recv_packet(self, pkttype: int, seq: int,
-                            _task: Optional[asyncio.Task] = None,
+                            _task: 'Optional[asyncio.Task[None]]' = None,
                             is_async: bool = False) -> None:
         """Finish processing a packet"""
 
@@ -8652,13 +8653,13 @@ class SSHConnectionOptions(Options, Generic[_Options]):
     """SSH connection options"""
 
     config: SSHConfig
-    waiter: Optional[asyncio.Future]
+    waiter: 'Optional[asyncio.Future[None]]'
     protocol_factory: _ProtocolFactory
     version: bytes
     orig_host: str
     host: str
     port: int
-    tunnel: object
+    tunnel: _Tunnel
     proxy_command: Optional[Sequence[str]]
     family: int
     local_addr: HostPort
@@ -8707,7 +8708,7 @@ class SSHConnectionOptions(Options, Generic[_Options]):
     # pylint: disable=arguments-differ
     def prepare(self, config: SSHConfig, # type: ignore
                 protocol_factory: _ProtocolFactory, version: _VersionArg,
-                host: str, port: DefTuple[int], tunnel: object,
+                host: str, port: DefTuple[int], tunnel: DefTuple[_Tunnel],
                 passphrase: Optional[BytesOrStr],
                 proxy_command: DefTuple[_ProxyCommand], family: DefTuple[int],
                 local_addr: DefTuple[HostPort], tcp_keepalive: DefTuple[bool],
@@ -8757,7 +8758,8 @@ class SSHConnectionOptions(Options, Generic[_Options]):
         self.port = cast(int, port if port != () else
             config.get('Port', DEFAULT_PORT))
 
-        self.tunnel = tunnel if tunnel != () else config.get('ProxyJump')
+        self.tunnel = cast(_Tunnel, tunnel if tunnel != ()
+            else config.get('ProxyJump'))
         self.passphrase = passphrase
 
         if proxy_command == ():
@@ -9508,7 +9510,7 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
                 canonical: bool = False, final: bool = False,
                 client_factory: Optional[_ClientFactory] = None,
                 client_version: _VersionArg = (), host: str = '',
-                port: DefTuple[int] = (), tunnel: object = (),
+                port: DefTuple[int] = (), tunnel: DefTuple[_Tunnel] = (),
                 proxy_command: DefTuple[_ProxyCommand] = (),
                 family: DefTuple[int] = (),
                 local_addr: DefTuple[HostPort] = (),
@@ -10403,7 +10405,7 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
                 client_addr: str = '',
                 server_factory: Optional[_ServerFactory] = None,
                 server_version: _VersionArg = (), host: str = '',
-                port: DefTuple[int] = (), tunnel: object = (),
+                port: DefTuple[int] = (), tunnel: DefTuple[_Tunnel] = (),
                 proxy_command: DefTuple[_ProxyCommand] = (),
                 family: DefTuple[int] = (),
                 local_addr: DefTuple[HostPort] = (),

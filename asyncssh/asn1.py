@@ -33,8 +33,7 @@
 """
 
 from typing import Dict, FrozenSet, Iterable, List, Sequence, Set, Tuple, Type
-from typing import TypeVar, Union
-from typing import cast
+from typing import TypeVar, Union, cast
 
 
 _DERClass = Type['DERType']
@@ -73,7 +72,7 @@ _MAX_OID_DIGITS   = len(str(_MAX_OID_COMP))
 _asn1_class = ('Universal', 'Application', 'Context-specific', 'Private')
 
 _der_class_by_tag: Dict[int, _DERClass] = {}
-_der_class_by_type: Dict[Union[object, _DERClass], _DERClass] = {}
+_der_class_by_type: Dict[type, _DERClass] = {}
 
 
 def _encode_identifier(asn1_class: int, constructed: bool, tag: int) -> bytes:
@@ -150,7 +149,7 @@ class DERTag:
 
     """
 
-    def __init__(self, tag: int, types: Sequence[object] = (),
+    def __init__(self, tag: int, types: Sequence[type] = (),
                  constructed: bool = False):
         self._tag = tag
         self._types = types

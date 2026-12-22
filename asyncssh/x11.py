@@ -339,7 +339,7 @@ class SSHX11ServerListener:
     def __init__(self, tcp_listener: SSHListener, display: str):
         self._tcp_listener = tcp_listener
         self._display = display
-        self._channels: Set[object] = set()
+        self._channels: Set['SSHChannel'] = set()
 
     def attach(self, chan: 'SSHChannel', screen: int) -> str:
         """Attach a channel to this listener and return its display"""

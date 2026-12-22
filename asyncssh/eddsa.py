@@ -88,7 +88,7 @@ class _EdKey(ModernSSHKey):
 
         return (data,)
 
-    def encode_pkcs8_private(self) -> Tuple[object, object]:
+    def encode_pkcs8_private(self) -> Tuple[object, bytes]:
         """Encode a PKCS#8 format EdDSA private key"""
 
         if not self._key.private_value:
@@ -96,7 +96,7 @@ class _EdKey(ModernSSHKey):
 
         return OMIT, der_encode(self._key.private_value)
 
-    def encode_pkcs8_public(self) -> Tuple[object, object]:
+    def encode_pkcs8_public(self) -> Tuple[object, bytes]:
         """Encode a PKCS#8 format EdDSA public key"""
 
         return OMIT, self._key.public_value

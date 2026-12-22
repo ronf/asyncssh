@@ -78,7 +78,7 @@ _abs_time_pattern = re.compile(r'(\d{8,14})(Z?)')
 _DEFAULT_WRAP_LEN = 70
 
 
-class _Hash(Protocol):
+class HashObject(Protocol):
     """Protocol for hashing data"""
 
     @property
@@ -112,7 +112,7 @@ class _Hash(Protocol):
 class HashType(Protocol):
     """Protocol for returning the type of a hash function"""
 
-    def __call__(self, __data: bytes = ...) -> _Hash:
+    def __call__(self, __data: bytes = ...) -> HashObject:
         """Create a new hash object"""
         ...
 
@@ -383,7 +383,7 @@ def write_file(filename: FilePath, data: bytes, mode: str = 'wb',
 
 
 if sys.platform == 'win32' and _pywin32_available: # pragma: cover only win32
-    def make_sparse_file(file_obj: IO) -> None:
+    def make_sparse_file(file_obj: IO[bytes]) -> None:
         """Enable sparse file support on a file on Windows"""
 
         handle = msvcrt.get_osfhandle(file_obj.fileno())
@@ -392,7 +392,7 @@ if sys.platform == 'win32' and _pywin32_available: # pragma: cover only win32
                                   b'', 0, None)
 else:
     # pylint: disable-next=unused-argument
-    def make_sparse_file(file_obj: IO) -> None:
+    def make_sparse_file(file_obj: IO[bytes]) -> None:
         """Sparse files are automatically enabled on non-Windows systems"""
 
 
@@ -511,7 +511,7 @@ def wrap_base64(data: bytes, block_type: bytes, headers: bytes = b'',
            last_hyphen + b'----\n'
 
 
-_ACM_co = TypeVar('_ACM_co', bound=AsyncContextManager, covariant=True)
+_ACM_co = TypeVar('_ACM_co', bound=AsyncContextManager[Any], covariant=True)
 
 class _ACMWrapper(Generic[_ACM_co]):
     """Async context manager wrapper"""
@@ -594,7 +594,7 @@ async def run_in_executor(func: Callable[..., _T], *args: object) -> _T:
     return await loop.run_in_executor(None, func, *args)
 
 
-def set_terminal_size(tty: IO, width: int, height: int,
+def set_terminal_size(tty: IO[Any], width: int, height: int,
                       pixwidth: int, pixheight: int) -> None:
     """Set the terminal size of a TTY"""
 

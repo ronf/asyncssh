@@ -28,7 +28,7 @@ from .misc import MaybeAwait, plural
 
 
 _LoggedPacket = Union[bytes, 'SSHPacket']
-_PacketHandler = Callable[[Any, int, int, 'SSHPacket'], MaybeAwait[None]]
+PacketHandler = Callable[[Any, int, int, 'SSHPacket'], MaybeAwait[None]]
 
 
 class PacketDecodeError(ValueError):
@@ -222,7 +222,7 @@ class SSHPacketLogger:
 class SSHPacketHandler(SSHPacketLogger):
     """Parent class for SSH packet handlers"""
 
-    _packet_handlers: Mapping[int, _PacketHandler] = {}
+    _packet_handlers: Mapping[int, PacketHandler] = {}
 
     @property
     def logger(self) -> SSHLogger:

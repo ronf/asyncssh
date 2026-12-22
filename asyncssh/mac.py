@@ -1,4 +1,4 @@
-# Copyright (c) 2013-2021 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2013-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -22,8 +22,9 @@
 
 from hashlib import md5, sha1, sha224, sha256, sha384, sha512
 import hmac
-from typing import Dict, Callable, List, Tuple
+from typing import Any, Dict, Callable, List, Optional, Tuple
 
+from .misc import HashObject, HashType
 from .packet import UInt32, UInt64
 
 try:
@@ -33,8 +34,10 @@ except ImportError: # pragma: no cover
     _umac_available = False
 
 
-_MACAlgsArgs = Tuple[bytes, int, int, bool, Callable, Tuple, bool]
-_MACHandler = Tuple[Callable, int, Tuple]
+_MACAlgsArgs = Tuple[bytes, int, int, bool,
+                     Callable[..., 'MAC'], Tuple[Any, ...], bool]
+_MACHandler = Tuple[Callable[..., 'MAC'], int, Tuple[Any, ...]]
+_UMACType = Callable[[bytes, Optional[bytes], Optional[bytes]], HashObject]
 _MACParams = Tuple[int, int, bool]
 
 
@@ -82,9 +85,11 @@ class _NullMAC(MAC):
 class _HMAC(MAC):
     """HMAC-based message authentication handler"""
 
-    def __init__(self, key: bytes, hash_size: int, hash_alg: Callable):
+    def __init__(self, key: bytes, hash_size: int, hash_alg: HashType):
         super().__init__(key, hash_size)
-        self._hash_alg = hash_alg
+
+        # HashType doesn't match the type hmac.new() is declared to accept
+        self._hash_alg: Any = hash_alg
 
     def sign(self, seq: int, packet: bytes) -> bytes:
         """Compute a signature for a message"""
@@ -102,7 +107,7 @@ class _HMAC(MAC):
 class _UMAC(MAC):
     """UMAC-based message authentication handler"""
 
-    def __init__(self, key: bytes, hash_size: int, umac_alg: Callable):
+    def __init__(self, key: bytes, hash_size: int, umac_alg: _UMACType):
         super().__init__(key, hash_size)
         self._umac_alg = umac_alg
 
@@ -118,8 +123,8 @@ class _UMAC(MAC):
 
 
 def register_mac_alg(mac_alg: bytes, key_size: int, hash_size: int,
-                     etm: bool, handler: Callable, args: Tuple,
-                     default: bool) -> None:
+                     etm: bool, handler: Callable[..., MAC],
+                     args: Tuple[Any, ...], default: bool) -> None:
     """Register a MAC algorithm"""
 
     if mac_alg:

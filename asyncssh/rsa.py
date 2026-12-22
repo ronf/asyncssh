@@ -247,12 +247,12 @@ class RSAKey(SSHKey):
 
         return self._key.n, self._key.e
 
-    def encode_pkcs8_private(self) -> Tuple[object, object]:
+    def encode_pkcs8_private(self) -> Tuple[object, bytes]:
         """Encode a PKCS#8 format RSA private key"""
 
         return None, der_encode(self.encode_pkcs1_private())
 
-    def encode_pkcs8_public(self) -> Tuple[object, object]:
+    def encode_pkcs8_public(self) -> Tuple[object, bytes]:
         """Encode a PKCS#8 format RSA public key"""
 
         return None, der_encode(self.encode_pkcs1_public())

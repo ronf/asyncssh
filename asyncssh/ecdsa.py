@@ -257,7 +257,7 @@ class _ECKey(SSHKey):
 
         raise KeyExportError('PKCS#1 is not supported for EC public keys')
 
-    def encode_pkcs8_private(self) -> Tuple[object, object]:
+    def encode_pkcs8_private(self) -> Tuple[object, bytes]:
         """Encode a PKCS#8 format EC private key"""
 
         if not self._key.private_value:
@@ -266,7 +266,7 @@ class _ECKey(SSHKey):
         return self._alg_oid, der_encode((1, self._key.private_value,
                                           self.encode_public_tagged()))
 
-    def encode_pkcs8_public(self) -> Tuple[object, object]:
+    def encode_pkcs8_public(self) -> Tuple[object, bytes]:
         """Encode a PKCS#8 format EC public key"""
 
         return self._alg_oid, self._key.public_value

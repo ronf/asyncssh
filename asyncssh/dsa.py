@@ -190,7 +190,7 @@ class _DSAKey(SSHKey):
 
         return (self._key.y, self._key.p, self._key.q, self._key.g)
 
-    def encode_pkcs8_private(self) -> Tuple[object, object]:
+    def encode_pkcs8_private(self) -> Tuple[object, bytes]:
         """Encode a PKCS#8 format DSA private key"""
 
         if not self._key.x:
@@ -198,7 +198,7 @@ class _DSAKey(SSHKey):
 
         return (self._key.p, self._key.q, self._key.g), der_encode(self._key.x)
 
-    def encode_pkcs8_public(self) -> Tuple[object, object]:
+    def encode_pkcs8_public(self) -> Tuple[object, bytes]:
         """Encode a PKCS#8 format DSA public key"""
 
         return (self._key.p, self._key.q, self._key.g), der_encode(self._key.y)

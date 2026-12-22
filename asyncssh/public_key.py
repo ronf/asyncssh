@@ -305,19 +305,23 @@ class SSHKey:
         raise NotImplementedError
 
     @classmethod
-    def decode_pkcs1_private(cls, key_data: object) -> object:
+    def decode_pkcs1_private(cls, key_data: object) -> \
+            Optional[Tuple[Any, ...]]:
         """Decode a PKCS#1 format private key"""
 
     @classmethod
-    def decode_pkcs1_public(cls, key_data: object) -> object:
+    def decode_pkcs1_public(cls, key_data: object) -> \
+            Optional[Tuple[Any, ...]]:
         """Decode a PKCS#1 format public key"""
 
     @classmethod
-    def decode_pkcs8_private(cls, alg_params: object, data: bytes) -> object:
+    def decode_pkcs8_private(cls, alg_params: object,
+                             data: bytes) -> Optional[Tuple[Any, ...]]:
         """Decode a PKCS#8 format private key"""
 
     @classmethod
-    def decode_pkcs8_public(cls, alg_params: object, data: bytes) -> object:
+    def decode_pkcs8_public(cls, alg_params: object,
+                            data: bytes) -> Optional[Tuple[Any, ...]]:
         """Decode a PKCS#8 format public key"""
 
     @classmethod
@@ -627,12 +631,12 @@ class SSHKey:
 
         raise KeyExportError('PKCS#1 public key export not supported')
 
-    def encode_pkcs8_private(self) -> Tuple[object, object]:
+    def encode_pkcs8_private(self) -> Tuple[object, bytes]:
         """Export parameters associated with a PKCS#8 private key"""
 
         raise KeyExportError('PKCS#8 private key export not supported')
 
-    def encode_pkcs8_public(self) -> Tuple[object, object]:
+    def encode_pkcs8_public(self) -> Tuple[object, bytes]:
         """Export parameters associated with a PKCS#8 public key"""
 
         raise KeyExportError('PKCS#8 public key export not supported')
@@ -2524,7 +2528,7 @@ def _parse_rfc4716(data: bytes) -> Tuple[Optional[bytes], bytes]:
 
 
 def _match_next(data: bytes, keytype: bytes, public: bool = False) -> \
-        Tuple[Optional[str], Tuple, Optional[int]]:
+        Tuple[Optional[str], Tuple[Any, ...], Optional[int]]:
     """Find the next key/certificate and call the appropriate decode"""
 
     end: Optional[int]
@@ -2593,8 +2597,7 @@ def _decode_pkcs1_private(
             f'Invalid {pem_name.decode("ascii")} private key')
 
     if pem_name == b'RSA':
-        key_params = cast(Tuple, key_params) + \
-            (unsafe_skip_rsa_key_validation,)
+        key_params += (unsafe_skip_rsa_key_validation,)
 
     return handler.make_private(key_params)
 
@@ -2638,8 +2641,7 @@ def _decode_pkcs8_private(
             raise KeyImportError(f'Invalid {key_type} private key')
 
         if alg == ObjectIdentifier('1.2.840.113549.1.1.1'):
-            key_params = cast(Tuple, key_params) + \
-                (unsafe_skip_rsa_key_validation,)
+            key_params += (unsafe_skip_rsa_key_validation,)
 
         return handler.make_private(key_params)
     else:
@@ -2767,7 +2769,7 @@ def _decode_openssh_private(
             raise KeyImportError('Invalid OpenSSH private key')
 
         if alg == b'ssh-rsa':
-            key_params = cast(Tuple, key_params) + \
+            key_params = cast(Tuple[Any, ...], key_params) + \
                 (unsafe_skip_rsa_key_validation,)
 
         key = handler.make_private(key_params)

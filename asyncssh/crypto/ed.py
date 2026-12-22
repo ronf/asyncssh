@@ -20,7 +20,7 @@
 
 """A shim around PyCA for Edwards-curve keys and key exchange"""
 
-from typing import Dict, Optional, Union, cast
+from typing import Dict, Optional, Type, Union, cast
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.backends.openssl import backend
@@ -66,7 +66,7 @@ class _EdDSAKey(ModernCryptoKey):
 class EdDSAPrivateKey(_EdDSAKey):
     """A shim around PyCA for EdDSA private keys"""
 
-    _priv_classes: Dict[bytes, object] = {}
+    _priv_classes: Dict[bytes, Type[_EdPrivateKey]] = {}
 
     if ed25519_available: # pragma: no branch
         _priv_classes[b'ed25519'] = ed25519.Ed25519PrivateKey
@@ -78,7 +78,7 @@ class EdDSAPrivateKey(_EdDSAKey):
     def construct(cls, curve_id: bytes, priv: bytes) -> 'EdDSAPrivateKey':
         """Construct an EdDSA private key"""
 
-        priv_cls = cast('_EdPrivateKey', cls._priv_classes[curve_id])
+        priv_cls = cls._priv_classes[curve_id]
         priv_key = priv_cls.from_private_bytes(priv)
         pub_key = priv_key.public_key()
         pub = pub_key.public_bytes_raw()
@@ -89,7 +89,7 @@ class EdDSAPrivateKey(_EdDSAKey):
     def generate(cls, curve_id: bytes) -> 'EdDSAPrivateKey':
         """Generate a new EdDSA private key"""
 
-        priv_cls = cast('_EdPrivateKey', cls._priv_classes[curve_id])
+        priv_cls = cls._priv_classes[curve_id]
         priv_key = priv_cls.generate()
         priv = priv_key.private_bytes_raw()
 
@@ -109,7 +109,7 @@ class EdDSAPrivateKey(_EdDSAKey):
 class EdDSAPublicKey(_EdDSAKey):
     """A shim around PyCA for EdDSA public keys"""
 
-    _pub_classes: Dict[bytes, object] = {
+    _pub_classes: Dict[bytes, Type[_EdPublicKey]] = {
         b'ed25519': ed25519.Ed25519PublicKey,
         b'ed448': ed448.Ed448PublicKey
     }
@@ -118,7 +118,7 @@ class EdDSAPublicKey(_EdDSAKey):
     def construct(cls, curve_id: bytes, pub: bytes) -> 'EdDSAPublicKey':
         """Construct an EdDSA public key"""
 
-        pub_cls = cast('_EdPublicKey', cls._pub_classes[curve_id])
+        pub_cls = cls._pub_classes[curve_id]
         pub_key = pub_cls.from_public_bytes(pub)
 
         return cls(pub_key, pub)

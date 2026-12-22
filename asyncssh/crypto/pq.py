@@ -67,7 +67,13 @@ _pq_alg_sizes: Mapping[bytes, Tuple[int, int, int, int]] = {
     b'sntrup761': (1158, 1763, 1039, 32)
 }
 
-_pyca_pq_alg_classes: Mapping[bytes, Tuple[Type, Type]] = {
+_PyCAPrivateClass = Union[Type[mlkem.MLKEM768PrivateKey],
+                          Type[mlkem.MLKEM1024PrivateKey]]
+_PyCAPublicClass = Union[Type[mlkem.MLKEM768PublicKey],
+                         Type[mlkem.MLKEM1024PublicKey]]
+
+_pyca_pq_alg_classes: Mapping[bytes, Tuple[_PyCAPrivateClass,
+                                           _PyCAPublicClass]] = {
     b'mlkem768': (mlkem.MLKEM768PrivateKey, mlkem.MLKEM768PublicKey),
     b'mlkem1024': (mlkem.MLKEM1024PrivateKey, mlkem.MLKEM1024PublicKey)
 }

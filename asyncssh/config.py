@@ -33,8 +33,8 @@ import sys
 from hashlib import sha1
 from pathlib import Path, PurePath
 from subprocess import DEVNULL
-from typing import Callable, Dict, Iterator, List, NoReturn, Optional
-from typing import Sequence, Set, Tuple, Union, cast
+from typing import Any, Callable, Dict, Iterator, List, NoReturn
+from typing import Optional, Sequence, Set, Tuple, Union, cast
 
 from .constants import DEFAULT_PORT
 from .logging import logger
@@ -194,6 +194,9 @@ def _get_local_ips() -> Iterator[str]:
                 yield ip.ip
 
 
+_OptionHandler = Callable[[Any, str, List[str]], None]
+
+
 class ConfigParseError(ValueError):
     """Configuration parsing exception"""
 
@@ -207,7 +210,7 @@ class SSHConfig:
     _percent_expand = {'AuthorizedKeysFile'}
     _shell_expand: Set[str] = set()
     _shell_unsafe: Dict[str, 're.Pattern[str]'] = {}
-    _handlers: Dict[str, Tuple[str, Callable]] = {}
+    _handlers: Dict[str, Tuple[str, _OptionHandler]] = {}
 
     # If set, options in Match blocks override global options
     _match_overrides = False
