@@ -356,7 +356,8 @@ def read_file(filename: FilePath, mode: Literal['rb']) -> bytes:
 def read_file(filename: FilePath, mode: Literal['r']) -> str:
     """Read from a text file with home directory expansion"""
 
-def read_file(filename, mode = 'rb'):
+def read_file(filename: FilePath,
+              mode: Literal['rb', 'r'] = 'rb') -> BytesOrStr:
     """Read from a file with home directory expansion"""
 
     with open_file(filename, mode) as f:

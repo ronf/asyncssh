@@ -21,7 +21,7 @@
 """Pattern matching for principal and host names"""
 
 from fnmatch import fnmatchcase
-from typing import Union
+from typing import Any, Union
 
 from .misc import IPAddress, ip_network
 
@@ -128,7 +128,7 @@ class _PatternList:
 
         raise NotImplementedError
 
-    def matches(self, *args) -> bool:
+    def matches(self, *args: Any) -> bool:
         """Match a set of values against positive & negative pattern lists"""
 
         pos_match = any(p.matches(*args) for p in self._pos_patterns)

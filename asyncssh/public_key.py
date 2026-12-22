@@ -29,8 +29,8 @@ import time
 
 from hashlib import md5, sha1, sha256, sha384, sha512
 from pathlib import Path, PurePath
-from typing import Callable, Dict, List, Mapping, Optional, Protocol
-from typing import Sequence, Set, Tuple, Type, Union, cast
+from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Protocol, Sequence, Set, Tuple, Type, Union, cast
 
 from .crypto import ed25519_available, ed448_available
 from .encryption import Encryption
@@ -287,7 +287,7 @@ class SSHKey:
         self._verify_required = False
 
     @classmethod
-    def generate(cls, algorithm: bytes, **kwargs) -> 'SSHKey':
+    def generate(cls, algorithm: bytes, **kwargs: Any) -> 'SSHKey':
         """Generate a new SSH private key"""
 
         raise NotImplementedError
@@ -1315,7 +1315,8 @@ class SSHKey:
         else:
             raise KeyExportError('Unknown export format')
 
-    def write_private_key(self, filename: FilePath, *args, **kwargs) -> None:
+    def write_private_key(self, filename: FilePath, *args: Any,
+                          **kwargs: Any) -> None:
         """Write a private key to a file in the requested format
 
            This method is a simple wrapper around :meth:`export_private_key`
@@ -1337,7 +1338,8 @@ class SSHKey:
         write_file(filename, self.export_private_key(*args, **kwargs),
                    perms=0o600)
 
-    def write_public_key(self, filename: FilePath, *args, **kwargs) -> None:
+    def write_public_key(self, filename: FilePath, *args: Any,
+                         **kwargs: Any) -> None:
         """Write a public key to a file in the requested format
 
            This method is a simple wrapper around :meth:`export_public_key`
@@ -1354,7 +1356,8 @@ class SSHKey:
 
         write_file(filename, self.export_public_key(*args, **kwargs))
 
-    def append_private_key(self, filename: FilePath, *args, **kwargs) -> None:
+    def append_private_key(self, filename: FilePath, *args: Any,
+                           **kwargs: Any) -> None:
         """Append a private key to a file in the requested format
 
            This method is a simple wrapper around :meth:`export_private_key`
@@ -1376,7 +1379,8 @@ class SSHKey:
         write_file(filename, self.export_private_key(*args, **kwargs), 'ab',
                    perms=0o600)
 
-    def append_public_key(self, filename: FilePath, *args, **kwargs) -> None:
+    def append_public_key(self, filename: FilePath, *args: Any,
+                          **kwargs: Any) -> None:
         """Append a public key to a file in the requested format
 
            This method is a simple wrapper around :meth:`export_public_key`
@@ -1420,7 +1424,7 @@ class ModernSSHKey(SSHKey):
         return self._key.public_value
 
     @classmethod
-    def generate(cls, algorithm: bytes, **kwargs) -> SSHKey:
+    def generate(cls, algorithm: bytes, **kwargs: Any) -> SSHKey:
         """Generate a new SSH private key"""
 
         raise NotImplementedError
@@ -3285,7 +3289,7 @@ def decode_ssh_certificate(data: bytes,
 
 
 def generate_private_key(alg_name: str, comment: _Comment = None,
-                         **kwargs) -> SSHKey:
+                         **kwargs: Any) -> SSHKey:
     """Generate a new private key
 
        This function generates a new private key of a type matching

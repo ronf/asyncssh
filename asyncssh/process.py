@@ -865,7 +865,7 @@ class SSHCompletedProcess(Record):
 class SSHProcess(SSHStreamSession, Generic[AnyStr]):
     """SSH process handler"""
 
-    def __init__(self, *args) -> None:
+    def __init__(self, *args: Any) -> None:
         super().__init__(*args)
 
         self._cleanup_tasks: List[Awaitable[None]] = []

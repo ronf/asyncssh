@@ -33,8 +33,8 @@ import shlex
 import string
 import sys
 from types import TracebackType
-from typing import TYPE_CHECKING, AsyncIterator, List, NoReturn, Optional
-from typing import Protocol, Sequence, Tuple, Type, Union, cast
+from typing import TYPE_CHECKING, Any, AsyncIterator, List, NoReturn
+from typing import Optional, Protocol, Sequence, Tuple, Type, Union, cast
 from typing_extensions import Self
 
 from .constants import DEFAULT_LANG
@@ -379,7 +379,7 @@ def _is_remote_path(path: Union[bytes, str]) -> bool:
     return colon > 0 and '/' not in path[:colon]
 
 
-async def _parse_path(path: _SCPConnPath, **kwargs) -> \
+async def _parse_path(path: _SCPConnPath, **kwargs: Any) -> \
         Tuple[Optional['SSHClientConnection'], _SCPPath, bool]:
     """Convert an SCP path into an SSHClientConnection and path"""
 
@@ -1173,7 +1173,8 @@ async def scp(srcpaths: Union[_SCPConnPath, Sequence[_SCPConnPath]],
               recurse: bool = False, check_names: bool = True,
               block_size: int = _SCP_BLOCK_SIZE,
               progress_handler: SFTPProgressHandler = None,
-              error_handler: SFTPErrorHandler = None, **kwargs) -> None:
+              error_handler: SFTPErrorHandler = None,
+              **kwargs: Any) -> None:
     """Copy files using SCP
 
        This function is a coroutine which copies one or more files or

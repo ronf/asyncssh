@@ -22,7 +22,7 @@
 """Logging functions"""
 
 import logging
-from typing import MutableMapping, Optional, Tuple, Union, cast
+from typing import Any, MutableMapping, Optional, Tuple, Union, cast
 
 
 _LogArg = object
@@ -58,7 +58,8 @@ class SSHLogger(logging.LoggerAdapter):
 
         return type(self)(self._logger, child, self._extend_context(context))
 
-    def log(self, level: int, msg: object, *args, **kwargs) -> None:
+    def log(self, level: int, msg: object, *args: object,
+            **kwargs: Any) -> None:
         """Log a message to the underlying logger"""
 
         if not self.isEnabledFor(level):

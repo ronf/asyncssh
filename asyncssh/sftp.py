@@ -1045,7 +1045,7 @@ class _SFTPFileWriter(_SFTPParallelIO[int]):
                                   self._data[pos:pos+size])
         return size, size
 
-    async def run(self):
+    async def run(self) -> None:
         """Perform parallel writes"""
 
         async with aclosing(self.iter()) as results:
@@ -5433,7 +5433,8 @@ class SFTPClient:
                                    flags & FXF_APPEND_DATA),
                               encoding, errors, block_size, max_requests)
 
-    async def stat(self, path: _SFTPPath, flags = FILEXFER_ATTR_DEFINED_V4, *,
+    async def stat(self, path: _SFTPPath,
+                   flags: int = FILEXFER_ATTR_DEFINED_V4, *,
                    follow_symlinks: bool = True) -> SFTPAttrs:
         """Get attributes of a remote file, directory, or symlink
 
@@ -5463,7 +5464,7 @@ class SFTPClient:
                                         follow_symlinks=follow_symlinks)
 
     async def lstat(self, path: _SFTPPath,
-                    flags = FILEXFER_ATTR_DEFINED_V4) -> SFTPAttrs:
+                    flags: int = FILEXFER_ATTR_DEFINED_V4) -> SFTPAttrs:
         """Get attributes of a remote file, directory, or symlink
 
            This method queries the attributes of a remote file,

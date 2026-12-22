@@ -80,7 +80,7 @@ class _HybridKey(ModernSSHKey):
         self._pq_key = pq_key
         self._trad_key = trad_key
 
-    def _build_msg(self, data)-> bytes:
+    def _build_msg(self, data: bytes) -> bytes:
         """Return a message representative for data being signed/verified"""
 
         # This assumes context is always the empty string for now

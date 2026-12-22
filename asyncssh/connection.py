@@ -652,7 +652,7 @@ async def _open_proxy(
 
             self._conn.connection_lost(exc)
 
-        def process_exited(self):
+        def process_exited(self) -> None:
             """Called when the child process has exited"""
 
             self._close_event.set()
@@ -1548,7 +1548,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         return self._logger
 
-    def _decode_utf8(self, msg_bytes) -> str:
+    def _decode_utf8(self, msg_bytes: bytes) -> str:
         """Decode UTF-8 bytes, honoring utf8_decode_errors setting"""
 
         return msg_bytes.decode('utf-8', self._utf8_decode_errors)
@@ -6724,8 +6724,9 @@ class SSHClientConnection(SSHConnection):
     async def start_sftp_client(self, env: DefTuple[Optional[Env]] = (),
                                 send_env: DefTuple[Optional[EnvSeq]] = (),
                                 path_encoding: Optional[str] = 'utf-8',
-                                path_errors = 'strict',
-                                sftp_version = MIN_SFTP_VERSION) -> SFTPClient:
+                                path_errors: str = 'strict',
+                                sftp_version: int = MIN_SFTP_VERSION) -> \
+            SFTPClient:
         """Start an SFTP client
 
            This method is a coroutine which attempts to start a secure
@@ -8662,7 +8663,7 @@ class SSHConnectionOptions(Options, Generic[_Options]):
     rekey_seconds: float
     connect_timeout: Optional[float]
     login_timeout: float
-    keepalive_internal: float
+    keepalive_interval: float
     keepalive_count_max: int
 
     def __init__(self, options: Optional[_Options] = None, **kwargs: object):
@@ -9493,7 +9494,7 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
                 canonical_domains: DefTuple[Sequence[str]] = (),
                 canonicalize_fallback_local: DefTuple[bool] = (),
                 canonicalize_max_dots: DefTuple[int] = (),
-                canonicalize_permitted_cnames: DefTuple[Sequence[str]] = (),
+                canonicalize_permitted_cnames: _CNAMEArg = (),
                 kex_algs: _AlgsArg = (), encryption_algs: _AlgsArg = (),
                 mac_algs: _AlgsArg = (), compression_algs: _AlgsArg = (),
                 signature_algs: _AlgsArg = (),
@@ -10388,7 +10389,7 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
                 canonical_domains: DefTuple[Sequence[str]] = (),
                 canonicalize_fallback_local: DefTuple[bool] = (),
                 canonicalize_max_dots: DefTuple[int] = (),
-                canonicalize_permitted_cnames: DefTuple[Sequence[str]] = (),
+                canonicalize_permitted_cnames: _CNAMEArg = (),
                 kex_algs: _AlgsArg = (), encryption_algs: _AlgsArg = (),
                 mac_algs: _AlgsArg = (), compression_algs: _AlgsArg = (),
                 signature_algs: _AlgsArg = (),
@@ -10777,7 +10778,7 @@ async def run_server(sock: socket.socket, config: DefTuple[ConfigPaths] = (),
 
 
 @async_context_manager
-async def connect(host = '', port: DefTuple[int] = (), *,
+async def connect(host: str = '', port: DefTuple[int] = (), *,
                   tunnel: DefTuple[_TunnelConnector] = (),
                   family: DefTuple[int] = (), flags: int = 0,
                   local_addr: DefTuple[HostPort] = (),
@@ -10897,7 +10898,7 @@ async def connect(host = '', port: DefTuple[int] = (), *,
 
 @async_context_manager
 async def connect_reverse(
-        host = '', port: DefTuple[int] = (), *,
+        host: str = '', port: DefTuple[int] = (), *,
         tunnel: DefTuple[_TunnelConnector] = (),
         family: DefTuple[int] = (), flags: int = 0,
         local_addr: DefTuple[HostPort] = (),
@@ -10997,7 +10998,7 @@ async def connect_reverse(
 
 
 @async_context_manager
-async def listen(host = '', port: DefTuple[int] = (), *,
+async def listen(host: str = '', port: DefTuple[int] = (), *,
                  tunnel: DefTuple[_TunnelListener] = (),
                  family: DefTuple[int] = (), flags:int = socket.AI_PASSIVE,
                  backlog: int = 100, sock: Optional[socket.socket] = None,
@@ -11122,7 +11123,7 @@ async def listen(host = '', port: DefTuple[int] = (), *,
 
 
 @async_context_manager
-async def listen_reverse(host = '', port: DefTuple[int] = (), *,
+async def listen_reverse(host: str = '', port: DefTuple[int] = (), *,
                          tunnel: DefTuple[_TunnelListener] = (),
                          family: DefTuple[int] = (),
                          flags: int = socket.AI_PASSIVE, backlog: int = 100,
@@ -11263,7 +11264,7 @@ async def listen_reverse(host = '', port: DefTuple[int] = (), *,
 
 
 async def create_connection(client_factory: _ClientFactory,
-                            host = '', port: DefTuple[int] = (),
+                            host: str = '', port: DefTuple[int] = (),
                             **kwargs: object) -> \
         Tuple[SSHClientConnection, SSHClient]:
     """Create an SSH client connection
@@ -11289,7 +11290,7 @@ async def create_connection(client_factory: _ClientFactory,
 
 @async_context_manager
 async def create_server(server_factory: _ServerFactory,
-                        host = '', port: DefTuple[int] = (),
+                        host: str = '', port: DefTuple[int] = (),
                         **kwargs: object) -> SSHAcceptor:
     """Create an SSH server
 
@@ -11307,7 +11308,7 @@ async def create_server(server_factory: _ServerFactory,
 
 
 async def get_server_host_key(
-        host = '', port: DefTuple[int] = (), *,
+        host: str = '', port: DefTuple[int] = (), *,
         tunnel: DefTuple[_TunnelConnector] = (),
         proxy_command: DefTuple[_ProxyCommand] = (), family: DefTuple[int] = (),
         flags: int = 0, local_addr: DefTuple[HostPort] = (),
@@ -11451,7 +11452,8 @@ async def get_server_host_key(
 
 
 async def get_server_auth_methods(
-        host = '', port: DefTuple[int] = (), username: DefTuple[str] = (), *,
+        host: str = '', port: DefTuple[int] = (),
+        username: DefTuple[str] = (), *,
         tunnel: DefTuple[_TunnelConnector] = (),
         proxy_command: DefTuple[_ProxyCommand] = (), family: DefTuple[int] = (),
         flags: int = 0, local_addr: DefTuple[HostPort] = (),

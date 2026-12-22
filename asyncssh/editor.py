@@ -23,7 +23,7 @@
 import re
 
 from functools import partial
-from typing import TYPE_CHECKING, Callable, Dict, List
+from typing import TYPE_CHECKING, Any, Callable, Dict, List
 from typing import Optional, Set, Tuple, Union, cast
 from unicodedata import east_asian_width
 
@@ -763,7 +763,7 @@ class SSHLineEditorChannel:
         self._max_line_length = max_line_length
         self._editor: Optional[SSHLineEditor] = None
 
-    def __getattr__(self, attr: str):
+    def __getattr__(self, attr: str) -> Any:
         """Delegate most channel functions to original channel"""
 
         return getattr(self._orig_chan, attr)
@@ -921,7 +921,7 @@ class SSHLineEditorSession:
         self._orig_session = orig_session
         self._editor: Optional[SSHLineEditor] = None
 
-    def __getattr__(self, attr: str):
+    def __getattr__(self, attr: str) -> Any:
         """Delegate most channel functions to original session"""
 
         return getattr(self._orig_session, attr)

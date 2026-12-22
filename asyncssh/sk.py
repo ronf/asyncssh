@@ -59,7 +59,7 @@ def _decode_public_key(alg: int, public_key: Mapping[int, object]) -> bytes:
         return  b'\x04' + result + cast(bytes, public_key[-3])
 
 
-def _verify_rp_id(_rp_id: str, _origin: str):
+def _verify_rp_id(_rp_id: str, _origin: str) -> bool:
     """Allow any relying party name -- SSH encodes the application here"""
 
     return True

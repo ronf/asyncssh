@@ -182,7 +182,7 @@ class SSHReader(Generic[AnyStr]):
         return await self._session.readline(self._datatype)
 
     async def readuntil(self, separator: object,
-                        max_separator_len = 0) -> AnyStr:
+                        max_separator_len: int = 0) -> AnyStr:
         """Read data from the stream until ``separator`` is seen
 
            This method is a coroutine which reads from the stream until
@@ -601,7 +601,7 @@ class SSHStreamSession(Generic[AnyStr]):
             return cast(AnyStr, exc.partial)
 
     async def readuntil(self, separator: object, datatype: DataType,
-                        max_separator_len = 0) -> AnyStr:
+                        max_separator_len: int = 0) -> AnyStr:
         """Read data from the channel until a separator is seen"""
 
         if not separator:
@@ -710,7 +710,7 @@ class SSHServerStreamSession(SSHStreamSession[AnyStr],
 
     def __init__(self, session_factory: _OptServerSessionFactory,
                  sftp_factory: _OptSFTPServerFactory = None,
-                 sftp_version = 0, allow_scp = False):
+                 sftp_version: int = 0, allow_scp: bool = False):
         super().__init__()
 
         self._session_factory = session_factory

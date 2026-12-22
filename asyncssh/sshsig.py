@@ -118,7 +118,7 @@ class SSHAllowedSignersEntry(OptionsParser):
         if not self._bad_option:
             super()._add_option(option)
 
-    def match_options(self, principal: str, namespace: str):
+    def match_options(self, principal: str, namespace: str) -> bool:
         """Match options in entry"""
 
         if not self.principals.matches(principal):
