@@ -3850,7 +3850,7 @@ def load_keypairs(
                     resolved_passphrase = _resolve_passphrase(passphrase,
                                                               key_prefix, loop)
 
-                    key = import_private_key(key_data, passphrase,
+                    key = import_private_key(key_data, resolved_passphrase,
                                              unsafe_skip_rsa_key_validation)
                     key.set_filename(key_prefix)
                 except KeyImportError as exc:
@@ -3891,9 +3891,10 @@ def load_keypairs(
     return result
 
 
-def load_default_keypairs(passphrase: Optional[BytesOrStr] = None,
-                          certlist: CertListArg = ()) -> \
-        Sequence[SSHKeyPair]:
+def load_default_keypairs(
+        passphrase: Optional[BytesOrStr] = None, certlist: CertListArg = (),
+        loop: Optional[asyncio.AbstractEventLoop] = None) -> \
+            Sequence[SSHKeyPair]:
     """Return a list of default keys from the user's home directory"""
 
     result: List[SSHKeyPair] = []
@@ -3903,7 +3904,7 @@ def load_default_keypairs(passphrase: Optional[BytesOrStr] = None,
             try:
                 path = Path('~', '.ssh', file).expanduser()
                 result.extend(load_keypairs(path, passphrase, certlist,
-                                            ignore_encrypted=True))
+                                            ignore_encrypted=True, loop=loop))
             except OSError:
                 pass
 

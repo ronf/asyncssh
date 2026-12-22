@@ -9794,7 +9794,8 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
                               client_certs, identities_only, ignore_encrypted,
                               loop=loop)
         elif client_keys is not None:
-            self.client_keys = load_default_keypairs(passphrase, client_certs)
+            self.client_keys = \
+                load_default_keypairs(passphrase, client_certs, loop)
         else:
             self.client_keys = None
 

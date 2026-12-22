@@ -1892,6 +1892,55 @@ class _TestPublicKeyAuth(ServerTestCase):
             pass
 
     @asynctest
+    async def test_encrypted_client_key_callable_no_public(self):
+        """Test callable passphrase on keys without a public key available"""
+
+        def _passphrase(filename):
+            self.assertEqual(filename, expected_filename)
+            return 'passphrase'
+
+        async def _async_passphrase(filename):
+            return _passphrase(filename)
+
+        ckey = asyncssh.read_private_key('ckey')
+
+        for fmt in ('pkcs1-pem', 'pkcs8-pem', 'openssh'):
+            keydata = ckey.export_private_key(fmt, passphrase='passphrase')
+
+            with open('ckey_no_public', 'wb') as f:
+                f.write(keydata)
+
+            for client_key, expected_filename in (
+                    ('ckey_no_public', 'ckey_no_public'), (keydata, '')):
+                for passphrase in (_passphrase, _async_passphrase):
+                    with self.subTest(format=fmt, filename=expected_filename,
+                                      passphrase=passphrase.__name__):
+                        async with self.connect(username='ckey',
+                                                client_keys=[client_key],
+                                                agent_path=None,
+                                                passphrase=passphrase):
+                            pass
+
+    @asynctest
+    async def test_encrypted_default_client_key_callable(self):
+        """Test callable passphrase on default client keys"""
+
+        def _passphrase(filename):
+            self.assertEqual(os.path.basename(filename), 'id_rsa')
+            return 'passphrase'
+
+        async def _async_passphrase(filename):
+            return _passphrase(filename)
+
+        for passphrase in (_passphrase, _async_passphrase):
+            with self.subTest(passphrase=passphrase.__name__):
+                with patch('asyncssh.public_key._DEFAULT_KEY_FILES',
+                           (('id_rsa', True),)):
+                    async with self.connect(username='ckey', agent_path=None,
+                                            passphrase=passphrase):
+                        pass
+
+    @asynctest
     async def test_encrypted_client_key_bad_passphrase(self):
         """Test wrong passphrase for encrypted client key"""
 
