@@ -7,7 +7,8 @@ This reads the following files from the current directory:
     coverage.json                   Merged coverage report
 
 The results of the other CI jobs are read from the environment variables
-LINT_RESULT, MYPY_RESULT, PYLINT_RESULT, and TEST_RESULT.
+PRE_COMMIT_RESULT, BANDIT_RESULT, MYPY_RESULT, PYLINT_RESULT, and
+TEST_RESULT.
 
 """
 
@@ -23,8 +24,8 @@ import xml.etree.ElementTree as ET
 
 _PLATFORMS = {'linux': 'Linux', 'darwin': 'macOS', 'windows': 'Windows'}
 
-_CHECKS = {'Lint': 'LINT_RESULT', 'mypy': 'MYPY_RESULT',
-           'pylint': 'PYLINT_RESULT'}
+_CHECKS = {'pre-commit': 'PRE_COMMIT_RESULT', 'bandit': 'BANDIT_RESULT',
+           'mypy': 'MYPY_RESULT', 'pylint': 'PYLINT_RESULT'}
 
 _MAX_FAILURES = 50
 _MAX_MESSAGE_LEN = 200
