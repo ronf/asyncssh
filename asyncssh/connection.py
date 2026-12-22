@@ -137,7 +137,8 @@ from .process import SSHClientProcess, SSHServerProcess
 
 from .public_key import CERT_TYPE_HOST, CERT_TYPE_USER, KeyImportError
 from .public_key import CertListArg, IdentityListArg, KeyListArg, SigningKey
-from .public_key import KeyPairListArg, X509CertPurposes, SSHKey, SSHKeyPair
+from .public_key import KeyPairListArg, PassphraseArg, X509CertPurposes
+from .public_key import SSHKey, SSHKeyPair
 from .public_key import SSHCertificate, SSHOpenSSHCertificate
 from .public_key import SSHX509Certificate, SSHX509CertificateChain
 from .public_key import decode_ssh_public_key, decode_ssh_certificate
@@ -8709,7 +8710,7 @@ class SSHConnectionOptions(Options, Generic[_Options]):
     def prepare(self, config: SSHConfig, # type: ignore
                 protocol_factory: _ProtocolFactory, version: _VersionArg,
                 host: str, port: DefTuple[int], tunnel: DefTuple[_Tunnel],
-                passphrase: Optional[BytesOrStr],
+                passphrase: PassphraseArg,
                 proxy_command: DefTuple[_ProxyCommand], family: DefTuple[int],
                 local_addr: DefTuple[HostPort], tcp_keepalive: DefTuple[bool],
                 utf8_decode_errors: str,
@@ -9392,7 +9393,7 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
        :type client_username: `str`
        :type client_keys: *see* :ref:`SpecifyingPrivateKeys`
        :type client_certs: *see* :ref:`SpecifyingCertificates`
-       :type passphrase: `str` or `bytes`
+       :type passphrase: `str`, `bytes`, `callable`, or coroutine
        :type ignore_encrypted: `bool`
        :type host_based_auth: `bool`
        :type public_key_auth: `bool` or `str`
@@ -9551,7 +9552,7 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
                 client_username: DefTuple[str] = (),
                 client_keys: _ClientKeysArg = (),
                 client_certs: Sequence[FilePath] = (),
-                passphrase: Optional[BytesOrStr] = None,
+                passphrase: PassphraseArg = None,
                 ignore_encrypted: DefTuple[bool] = (),
                 gss_host: DefTuple[Optional[str]] = (),
                 gss_store: Optional[Union[BytesOrStr, BytesOrStrDict]] = None,
@@ -10277,7 +10278,7 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
        :type server_host_certs: *see* :ref:`SpecifyingCertificates`
        :type server_host_key_algs: `str` or `list` of `str`
        :type send_server_host_keys: `bool`
-       :type passphrase: `str` or `bytes`
+       :type passphrase: `str`, `bytes`, `callable`, or coroutine
        :type known_client_hosts: *see* :ref:`SpecifyingKnownHosts`
        :type trust_client_host: `bool`
        :type authorized_client_keys: *see* :ref:`SpecifyingAuthorizedKeys`
@@ -10445,7 +10446,7 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
                 server_host_certs: CertListArg = (),
                 server_host_key_algs: _AlgsArg = (),
                 send_server_host_keys: bool = False,
-                passphrase: Optional[BytesOrStr] = None,
+                passphrase: PassphraseArg = None,
                 known_client_hosts: KnownHostsArg = None,
                 trust_client_host: bool = False,
                 authorized_client_keys: _AuthKeysArg = (),

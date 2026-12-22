@@ -29,7 +29,7 @@ import time
 
 from hashlib import md5, sha1, sha256, sha384, sha512
 from pathlib import Path, PurePath
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Coroutine, Dict, List, Mapping, Optional
 from typing import Protocol, Sequence, Set, Tuple, Type, Union, cast
 
 from .crypto import ed25519_available, ed448_available
@@ -91,12 +91,16 @@ IdentityListArg = Union[_IdentityArg, Sequence[_IdentityArg]]
 _KeyArg = Union[bytes, FilePath, 'SSHKey']
 KeyListArg = Union[FilePath, Sequence[_KeyArg]]
 _CertArg = Union[bytes, FilePath, 'SSHCertificate']
-CertListArg = Union[_CertArg, Sequence[_CertArg]]
-_KeyPairArg = Union['SSHKeyPair', _KeyArg, Tuple[_KeyArg, _CertArg]]
+CertListArg = Union[_CertArg, Sequence[Union[_CertArg,
+                                             Sequence['SSHCertificate']]]]
+_KeyPairArg = Union['SSHKeyPair', _KeyArg,
+                    Tuple[Union['SSHKeyPair', _KeyArg],
+                          Union[None, CertListArg, 'SSHKey']]]
 KeyPairListArg = Union[_KeyPairArg, Sequence[_KeyPairArg]]
 
-_PassphraseCallable = Callable[[str], BytesOrStr]
-_PassphraseArg = Optional[Union[_PassphraseCallable, BytesOrStr]]
+_PassphraseResult = Union[BytesOrStr, Coroutine[Any, Any, BytesOrStr]]
+_PassphraseCallable = Callable[[str], _PassphraseResult]
+PassphraseArg = Optional[Union[_PassphraseCallable, BytesOrStr]]
 
 # Default file names in .ssh directory to read private keys from
 _DEFAULT_KEY_FILES = (
@@ -160,11 +164,11 @@ _PEM_WRAP_LEN = 64
 
 
 def _resolve_passphrase(
-        passphrase: _PassphraseArg, filename: str,
+        passphrase: PassphraseArg, filename: str,
         loop: Optional[asyncio.AbstractEventLoop]) -> Optional[BytesOrStr]:
     """Resolve a passphrase used to encrypt/decrypt SSH private keys"""
 
-    resolved_passphrase: Optional[BytesOrStr]
+    resolved_passphrase: Optional[_PassphraseResult]
 
     if callable(passphrase):
         resolved_passphrase = passphrase(filename)
@@ -175,16 +179,16 @@ def _resolve_passphrase(
         resolved_passphrase = asyncio.run_coroutine_threadsafe(
             resolved_passphrase, loop).result()
 
-    return resolved_passphrase
+    return cast(Optional[BytesOrStr], resolved_passphrase)
 
 
 class _EncryptedKey:
     """Encrypted SSH private key, decrypted just prior to use"""
 
     def __init__(self, key_data: bytes, filename: str,
-                 passphrase: _PassphraseArg,
+                 passphrase: PassphraseArg,
                  loop: Optional[asyncio.AbstractEventLoop],
-                 unsafe_skip_rsa_key_validation: bool):
+                 unsafe_skip_rsa_key_validation: Optional[bool]):
         self._key_data = key_data
         self._filename = filename
         self._passphrase = passphrase
@@ -3671,7 +3675,7 @@ def read_certificate_list(filename: FilePath) -> Sequence[SSHCertificate]:
 
 
 def load_keypairs(
-        keylist: KeyPairListArg, passphrase: Optional[BytesOrStr] = None,
+        keylist: KeyPairListArg, passphrase: PassphraseArg = None,
         certlist: CertListArg = (), skip_public: bool = False,
         ignore_encrypted: bool = False,
         unsafe_skip_rsa_key_validation: Optional[bool] = None,
@@ -3702,7 +3706,7 @@ def load_keypairs(
            keys, defaulting to performing these checks unless changed by
            calling :func:`set_default_skip_rsa_key_validation`.
        :type keylist: *see* :ref:`SpecifyingPrivateKeys`
-       :type passphrase: `str` or `bytes`
+       :type passphrase: `str`, `bytes`, or `callable`
        :type certlist: *see* :ref:`SpecifyingCertificates`
        :type skip_public: `bool`
        :type unsafe_skip_rsa_key_validation: bool
@@ -3785,7 +3789,7 @@ def load_keypairs(
 
         if pubkey_or_certs:
             try:
-                certs = load_certificates(pubkey_or_certs)
+                certs = load_certificates(cast(CertListArg, pubkey_or_certs))
             except (TypeError, OSError, KeyImportError) as exc:
                 saved_exc = exc
                 certs = None
@@ -3844,7 +3848,7 @@ def load_keypairs(
                 enc_key = _EncryptedKey(key_data, key_prefix, passphrase, loop,
                                         unsafe_skip_rsa_key_validation)
 
-                key = certs[0].key if certs else pubkey
+                key = certs[0].key if certs else cast(SSHKey, pubkey)
             else:
                 try:
                     resolved_passphrase = _resolve_passphrase(passphrase,
@@ -3892,7 +3896,7 @@ def load_keypairs(
 
 
 def load_default_keypairs(
-        passphrase: Optional[BytesOrStr] = None, certlist: CertListArg = (),
+        passphrase: PassphraseArg = None, certlist: CertListArg = (),
         loop: Optional[asyncio.AbstractEventLoop] = None) -> \
             Sequence[SSHKeyPair]:
     """Return a list of default keys from the user's home directory"""
@@ -4068,7 +4072,7 @@ def load_resident_keys(pin: str, *, application: str = 'ssh:',
        with each key is returned in the key's comment field.
 
        :param pin:
-           The PIN to use to access the security keys, defaulting to `None`.
+           The PIN to use to access the security keys.
        :param application: (optional)
            The application name associated with the keys to load,
            defaulting to ``'ssh:'``.

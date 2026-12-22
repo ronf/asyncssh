@@ -3593,7 +3593,7 @@ class SFTPClientFile:
 
     def __init__(self, handler: SFTPClientHandler, handle: bytes,
                  appending: bool, encoding: Optional[str], errors: str,
-                 block_size: int, max_requests: int):
+                 block_size: Optional[int], max_requests: int):
         self._handler = handler
         self._handle: Optional[bytes] = handle
         self._appending = appending
@@ -5214,7 +5214,7 @@ class SFTPClient:
                    pflags_or_mode: Union[int, str] = FXF_READ,
                    attrs: SFTPAttrs = SFTPAttrs(),
                    encoding: Optional[str] = 'utf-8', errors: str = 'strict',
-                   block_size: int = -1,
+                   block_size: Optional[int] = -1,
                    max_requests: int = -1) -> SFTPClientFile:
         """Open a remote file
 
@@ -5348,7 +5348,7 @@ class SFTPClient:
                      flags: int = FXF_OPEN_EXISTING,
                      attrs: SFTPAttrs = SFTPAttrs(),
                      encoding: Optional[str] = 'utf-8', errors: str = 'strict',
-                     block_size: int = -1,
+                     block_size: Optional[int] = -1,
                      max_requests: int = -1) -> SFTPClientFile:
         """Open a remote file using SFTP v5/v6 flags
 
