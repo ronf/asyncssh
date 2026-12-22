@@ -399,6 +399,9 @@ else:
 def _parse_units(value: str, suffixes: Mapping[str, int], label: str) -> float:
     """Parse a series of integers followed by unit suffixes"""
 
+    if not value:
+        raise ValueError('Invalid ' + label)
+
     matches = _unit_pattern.split(value)
 
     if matches[-1]:

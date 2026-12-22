@@ -117,6 +117,24 @@ class _TestConfig(TempDirTestCase):
         config = self._parse_config('Port 1\nPort 2')
         self.assertEqual(config.get('Port'), 1)
 
+    def _test_time_interval(self, option):
+        """Test a time interval config option"""
+
+        for value, result in (('0', 0), ('30', 30), ('30s', 30), ('2M', 120),
+                              ('1h30m', 5400), ('1m30', 90), ('1.5m', 90),
+                              ('1d', 86400), ('1w', 604800)):
+            with self.subTest(option=option, value=value):
+                config = self._parse_config(f'{option} {value}')
+                self.assertEqual(config.get(option), result)
+
+        config = self._parse_config(f'{option} 1m\n{option} 2m')
+        self.assertEqual(config.get(option), 60)
+
+        for value in ('""', 'xxx', 'm', '1x', '1ms'):
+            with self.subTest(option=option, value=value):
+                with self.assertRaises(asyncssh.ConfigParseError):
+                    self._parse_config(f'{option} {value}')
+
     def test_set_string(self):
         """Test string config option"""
 
@@ -407,6 +425,12 @@ class _TestClientConfig(_TestConfig):
 
         return SSHClientConfig.load(last_config, config, reload, canonical,
                                     final, local_user, user, host, port)
+
+    def test_client_time_intervals(self):
+        """Test client time interval config options"""
+
+        self._test_time_interval('ConnectTimeout')
+        self._test_time_interval('ServerAliveInterval')
 
     def test_set_string_none(self):
         """Test string config option"""
@@ -1119,6 +1143,12 @@ class _TestServerConfig(_TestConfig):
             return SSHServerConfig.load(last_config, config, reload,
                                         canonical, final, local_addr,
                                         local_port, user, host, addr)
+
+    def test_server_time_intervals(self):
+        """Test server time interval config options"""
+
+        self._test_time_interval('ClientAliveInterval')
+        self._test_time_interval('LoginGraceTime')
 
     def test_include_relative(self):
         """Test relative include paths in a server config"""
