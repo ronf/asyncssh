@@ -840,10 +840,14 @@ class SSHClientConfig(SSHConfig):
     def _set_user(self, option: str, args: List[str]) -> None:
         """Set user config option"""
 
-        if option not in self._options and not _expand_pattern.search(args[0]):
-            self._literals.add(option)
+        # As in OpenSSH, 'none' has no special meaning here
+        value = args.pop(0)
 
-        self._set_string(option, args)
+        if option not in self._options:
+            self._options[option] = value
+
+            if not _expand_pattern.search(value):
+                self._literals.add(option)
 
     def _set_request_tty(self, option: str, args: List[str]) -> None:
         """Set a pseudo-terminal request config option"""
@@ -935,7 +939,7 @@ class SSHClientConfig(SSHConfig):
         if self._local_user == _get_os_username():
             self._trusted_tokens.add('u')
 
-        # The local username is used when User isn't set or is 'none'
+        # The local username is used when User isn't set
         if self._options.get('User'):
             if 'User' in self._literals:
                 self._trusted_tokens.add('r')

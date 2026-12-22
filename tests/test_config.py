@@ -612,6 +612,24 @@ class _TestClientConfig(_TestConfig):
         self.assertIsNone(config.get('BindAddress'))
         self.assertIsNone(config.get('Port'))
 
+    def test_user_none(self):
+        """Test 'none' being treated as an ordinary user name"""
+
+        for user in ('none', 'NONE'):
+            with self.subTest(user=user):
+                config = self._parse_config(f'User {user}\n'
+                                            'User newuser\n'
+                                            f'Match user {user}\n'
+                                            '  Port 2222\n'
+                                            'RemoteCommand echo %r')
+
+                self.assertEqual(config.get('User'), user)
+                self.assertEqual(config.get('Port'), 2222)
+                self.assertEqual(config.get('RemoteCommand'), f'echo {user}')
+
+                options = asyncssh.SSHClientConnectionOptions(config='config')
+                self.assertEqual(options.username, user)
+
     def test_set_and_match_user(self):
         """Test setting and matching user"""
 
@@ -988,21 +1006,17 @@ class _TestClientConfig(_TestConfig):
 
         with patch('asyncssh.config._get_os_username',
                    return_value='DOMAIN\\user'):
-            for config_data in ('', 'User none\n'):
-                with self.subTest(config_data=config_data):
-                    config = self._parse_config(
-                        config_data + 'ProxyCommand prog %r %u',
-                        local_user='DOMAIN\\user')
+            config = self._parse_config('ProxyCommand prog %r %u',
+                                        local_user='DOMAIN\\user')
 
-                    self.assertEqual(config.get('ProxyCommand'),
-                                     ['prog', 'DOMAIN\\user', 'DOMAIN\\user'])
+        self.assertEqual(config.get('ProxyCommand'),
+                         ['prog', 'DOMAIN\\user', 'DOMAIN\\user'])
 
     def test_command_local_user_not_from_os(self):
         """Test local username not from the OS being checked"""
 
         for os_user in ('user', None):
             for command in ('ProxyCommand prog %r', 'ProxyCommand prog %u',
-                            'User none\nProxyCommand prog %r',
                             'User user\nProxyCommand prog %u'):
                 with self.subTest(os_user=os_user, command=command):
                     with patch('asyncssh.config._get_os_username',
