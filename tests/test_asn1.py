@@ -226,8 +226,8 @@ class _TestASN1(unittest.TestCase):
     def test_asn1(self):
         """Unit test ASN.1 module"""
 
-        for value, data in self.tests:
-            data = codecs.decode(data, 'hex')
+        for value, hexdata in self.tests:
+            data = codecs.decode(hexdata, 'hex')
 
             with self.subTest(msg='encode', value=value):
                 self.assertEqual(der_encode(value), data)
@@ -244,10 +244,10 @@ class _TestASN1(unittest.TestCase):
                 with self.assertRaises(ASN1EncodeError):
                     der_encode(cls(*args))
 
-        for data in self.decode_errors:
-            with self.subTest(msg='decode error', data=data):
+        for hexdata in self.decode_errors:
+            with self.subTest(msg='decode error', data=hexdata):
                 with self.assertRaises(ASN1DecodeError):
-                    der_decode(codecs.decode(data, 'hex'))
+                    der_decode(codecs.decode(hexdata, 'hex'))
 
         for nested, identifier in ((self._nested_seq, b'\x30'),
                                    (self._nested_tag, b'\xa0')):

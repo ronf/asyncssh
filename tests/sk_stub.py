@@ -399,26 +399,29 @@ class PinProtocolV1:
 def stub_sk(devices, use_webauthn=False):
     """Stub out security key module functions for unit testing"""
 
+    sk_module = asyncssh.sk
+    sk_ecdsa = asyncssh.sk_ecdsa
+
     devices = list(map(Device, devices))
 
-    old_ctap1 = asyncssh.sk.Ctap1
-    old_ctap2 = asyncssh.sk.Ctap2
-    old_windows_client = asyncssh.sk.WindowsClient
-    old_use_webauthn = asyncssh.sk.sk_use_webauthn
-    old_client_pin = asyncssh.sk.ClientPin
-    old_cred_mgmt = asyncssh.sk.CredentialManagement
-    old_pin_proto = asyncssh.sk.PinProtocolV1
-    old_list_devices = asyncssh.sk.CtapHidDevice.list_devices
+    old_ctap1 = sk_module.Ctap1
+    old_ctap2 = sk_module.Ctap2
+    old_windows_client = sk_module.WindowsClient
+    old_use_webauthn = sk_module.sk_use_webauthn
+    old_client_pin = sk_module.ClientPin
+    old_cred_mgmt = sk_module.CredentialManagement
+    old_pin_proto = sk_module.PinProtocolV1
+    old_list_devices = sk_module.CtapHidDevice.list_devices
 
-    asyncssh.sk.Ctap1 = Ctap1
-    asyncssh.sk.Ctap2 = Ctap2
-    asyncssh.sk.WindowsClient = WindowsClient
-    asyncssh.sk.sk_use_webauthn = use_webauthn
-    asyncssh.sk_ecdsa.sk_use_webauthn = use_webauthn
-    asyncssh.sk.ClientPin = ClientPin
-    asyncssh.sk.CredentialManagement = CredentialManagement
-    asyncssh.sk.PinProtocolV1 = PinProtocolV1
-    asyncssh.sk.CtapHidDevice.list_devices = lambda: iter(devices)
+    sk_module.Ctap1 = Ctap1
+    sk_module.Ctap2 = Ctap2
+    sk_module.WindowsClient = WindowsClient
+    sk_module.sk_use_webauthn = use_webauthn
+    sk_ecdsa.sk_use_webauthn = use_webauthn
+    sk_module.ClientPin = ClientPin
+    sk_module.CredentialManagement = CredentialManagement
+    sk_module.PinProtocolV1 = PinProtocolV1
+    sk_module.CtapHidDevice.list_devices = lambda: iter(devices)
 
     poll_patch = patch('asyncssh.sk._CTAP1_POLL_INTERVAL', 0.001)
     poll_patch.start()
@@ -433,15 +436,18 @@ def unstub_sk(old_ctap1, old_ctap2, old_windows_client, old_use_webauthn,
               poll_patch):
     """Restore security key module functions"""
 
-    asyncssh.sk.Ctap1 = old_ctap1
-    asyncssh.sk.Ctap2 = old_ctap2
-    asyncssh.sk.WindowsClient = old_windows_client
-    asyncssh.sk.sk_use_webauthn = old_use_webauthn
-    asyncssh.sk_ecdsa.sk_use_webauthn = old_use_webauthn
-    asyncssh.sk.ClientPin = old_client_pin
-    asyncssh.sk.CredentialManagement = old_cred_mgmt
-    asyncssh.sk.PinProtocolV1 = old_pin_proto
-    asyncssh.sk.CtapHidDevice.list_devices = old_list_devices
+    sk_module = asyncssh.sk
+    sk_ecdsa = asyncssh.sk_ecdsa
+
+    sk_module.Ctap1 = old_ctap1
+    sk_module.Ctap2 = old_ctap2
+    sk_module.WindowsClient = old_windows_client
+    sk_module.sk_use_webauthn = old_use_webauthn
+    sk_ecdsa.sk_use_webauthn = old_use_webauthn
+    sk_module.ClientPin = old_client_pin
+    sk_module.CredentialManagement = old_cred_mgmt
+    sk_module.PinProtocolV1 = old_pin_proto
+    sk_module.CtapHidDevice.list_devices = old_list_devices
 
     poll_patch.stop()
 

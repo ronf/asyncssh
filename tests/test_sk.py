@@ -264,7 +264,7 @@ class _TestSKAuthResidentKeys(_CheckSKAuth):
     async def test_load_resident(self):
         """Test loading resident keys"""
 
-        keys = asyncssh.load_resident_keys(b'123456')
+        keys = asyncssh.load_resident_keys('123456')
 
         async with self.connect(username='ckey', client_keys=[keys[0]]):
             pass
@@ -273,7 +273,7 @@ class _TestSKAuthResidentKeys(_CheckSKAuth):
     async def test_load_resident_user_match(self):
         """Test loading resident keys matching a specific user"""
 
-        keys = asyncssh.load_resident_keys(b'123456', user='AsyncSSH')
+        keys = asyncssh.load_resident_keys('123456', user='AsyncSSH')
 
         async with self.connect(username='ckey', client_keys=[keys[0]]):
             pass
@@ -282,14 +282,14 @@ class _TestSKAuthResidentKeys(_CheckSKAuth):
     async def test_load_resident_user_match_no_connect(self):
         """Test loading resident keys for a specific user without connecting"""
 
-        self.assertIsNotNone(asyncssh.load_resident_keys(b'123456',
+        self.assertIsNotNone(asyncssh.load_resident_keys('123456',
                                                          user='AsyncSSH'))
 
     @asynctest
     async def test_load_resident_no_match(self):
         """Test loading resident keys with no user match"""
 
-        self.assertEqual(asyncssh.load_resident_keys(b'123456',
+        self.assertEqual(asyncssh.load_resident_keys('123456',
                                                      user='xxx'), [])
 
     @asynctest
@@ -297,7 +297,7 @@ class _TestSKAuthResidentKeys(_CheckSKAuth):
         """Test retrieving empty list of resident keys"""
 
         with sk_error('nocred'):
-            self.assertEqual(asyncssh.load_resident_keys(b'123456'), [])
+            self.assertEqual(asyncssh.load_resident_keys('123456'), [])
 
     @asynctest
     async def test_load_resident_ctap2_error(self):
@@ -305,7 +305,7 @@ class _TestSKAuthResidentKeys(_CheckSKAuth):
 
         with sk_error('err'):
             with self.assertRaises(asyncssh.KeyImportError):
-                asyncssh.load_resident_keys(b'123456')
+                asyncssh.load_resident_keys('123456')
 
     @asynctest
     async def test_load_resident_pin_invalid(self):
@@ -313,7 +313,7 @@ class _TestSKAuthResidentKeys(_CheckSKAuth):
 
         with sk_error('badpin'):
             with self.assertRaises(ValueError):
-                asyncssh.load_resident_keys(b'123456')
+                asyncssh.load_resident_keys('123456')
 
     @asynctest
     async def test_pin_not_set(self):
@@ -321,7 +321,7 @@ class _TestSKAuthResidentKeys(_CheckSKAuth):
 
         with sk_error('nopin'):
             with self.assertRaises(ValueError):
-                asyncssh.load_resident_keys(b'123456')
+                asyncssh.load_resident_keys('123456')
 
 
 @unittest.skipUnless(sk_available, 'security key support not available')

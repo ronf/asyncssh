@@ -644,10 +644,10 @@ class _TestChannel(ServerTestCase):
 
         await chan.wait_closed()
 
-        data = ''.join(data)
+        expected = ''.join(data)
 
         for buf in session.recv_buf.values():
-            self.assertEqual(data, ''.join(buf))
+            self.assertEqual(expected, ''.join(buf))
 
         chan.close()
 

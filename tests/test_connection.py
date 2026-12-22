@@ -204,7 +204,7 @@ class _ExtInfoServerConnection(asyncssh.SSHServerConnection):
     def _send_ext_info(self):
         """Send extension information"""
 
-        self._extensions_to_send['xxx'] = b''
+        self._extensions_to_send[b'xxx'] = b''
         super()._send_ext_info()
 
 
@@ -1392,8 +1392,8 @@ class _TestConnection(ServerTestCase):
     async def test_kex_algs(self):
         """Test connecting with different key exchange algorithms"""
 
-        for kex in get_kex_algs():
-            kex = kex.decode('ascii')
+        for kex_alg in get_kex_algs():
+            kex = kex_alg.decode('ascii')
 
             if kex.startswith('gss-') and not gss_available: # pragma: no cover
                 continue
@@ -1643,8 +1643,8 @@ class _TestConnection(ServerTestCase):
     async def test_encryption_algs(self):
         """Test connecting with different encryption algorithms"""
 
-        for enc in get_encryption_algs():
-            enc = enc.decode('ascii')
+        for enc_alg in get_encryption_algs():
+            enc = enc_alg.decode('ascii')
             with self.subTest(encryption_alg=enc):
                 async with self.connect(encryption_algs=[enc]):
                     pass
@@ -1667,8 +1667,8 @@ class _TestConnection(ServerTestCase):
     async def test_mac_algs(self):
         """Test connecting with different MAC algorithms"""
 
-        for mac in get_mac_algs():
-            mac = mac.decode('ascii')
+        for mac_alg in get_mac_algs():
+            mac = mac_alg.decode('ascii')
             with self.subTest(mac_alg=mac):
                 async with self.connect(encryption_algs=['aes128-ctr'],
                                         mac_algs=[mac]):
@@ -1845,8 +1845,8 @@ class _TestConnection(ServerTestCase):
     async def test_compression_algs(self):
         """Test connecting with different compression algorithms"""
 
-        for cmp in get_compression_algs():
-            cmp = cmp.decode('ascii')
+        for cmp_alg in get_compression_algs():
+            cmp = cmp_alg.decode('ascii')
             with self.subTest(cmp_alg=cmp):
                 async with self.connect(compression_algs=[cmp]):
                     pass

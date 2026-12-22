@@ -1,4 +1,4 @@
-# Copyright (c) 2016-2021 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2016-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -133,8 +133,8 @@ class _TestPacket(unittest.TestCase):
         """Unit test SSH packet module"""
 
         for encode, decode, values in self.tests:
-            for value, data in values:
-                data = codecs.decode(data, 'hex')
+            for value, hexdata in values:
+                data = codecs.decode(hexdata, 'hex')
 
                 with self.subTest(msg='encode', value=value):
                     self.assertEqual(encode(value), data)
@@ -152,10 +152,10 @@ class _TestPacket(unittest.TestCase):
                 with self.assertRaises(exc):
                     encode(value)
 
-        for decode, data in self.decode_errors:
-            with self.subTest(msg='decode error', data=data):
+        for decode, hexdata in self.decode_errors:
+            with self.subTest(msg='decode error', data=hexdata):
                 with self.assertRaises(PacketDecodeError):
-                    packet = SSHPacket(codecs.decode(data, 'hex'))
+                    packet = SSHPacket(codecs.decode(hexdata, 'hex'))
                     decode(packet)
                     packet.check_end()
 

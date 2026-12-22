@@ -223,31 +223,31 @@ class _TestPublicKey(TempDirTestCase):
 
         self.assertIsNone(cert.validate(cert_type, name))
 
-    def validate_x509(self, cert, user_principal=None):
+    def validate_x509(self, cert, user_principal=''):
         """Check X.509 certificate validation"""
 
         self.assertIsNone(cert.validate_chain([], [self.rootx509], [], 'any',
-                                              user_principal, None))
+                                              user_principal))
 
         with self.assertRaises(ValueError):
-            cert.validate_chain([self.rootx509], [], [], 'any', None, None)
+            cert.validate_chain([self.rootx509], [], [], 'any')
 
         chain = SSHX509CertificateChain.construct_from_certs([cert])
         self.assertEqual(chain, decode_ssh_certificate(chain.public_data))
 
-        self.assertIsNone(chain.validate_chain([self.rootx509], [], [], 'any',
-                                               user_principal, None))
+        self.assertIsNone(chain.validate_chain([self.rootx509], [], set(),
+                                               'any', user_principal))
 
         self.assertIsNone(chain.validate_chain([self.rootx509],
-                                               [], [self.otherx509], 'any',
-                                               user_principal, None))
+                                               [], {self.otherx509}, 'any',
+                                               user_principal))
 
         with self.assertRaises(ValueError):
-            chain.validate_chain([], [], [], 'any', user_principal, None)
+            chain.validate_chain([], [], set(), 'any', user_principal)
 
         with self.assertRaises(ValueError):
-            chain.validate_chain([self.rootx509], [], [cert], 'any',
-                                 user_principal, None)
+            chain.validate_chain([self.rootx509], [], {cert}, 'any',
+                                 user_principal)
 
     def check_private(self, format_name, passphrase=None):
         """Check for a private key match"""
@@ -324,9 +324,9 @@ class _TestPublicKey(TempDirTestCase):
             newkey.append_private_key('list', format_name)
             write_file('list', b'Extra text at end of key list\n', 'ab')
 
-            keylist = asyncssh.read_private_key_list('list')
-            self.assertEqual(keylist[0].public_data, pubdata)
-            self.assertEqual(keylist[1].public_data, pubdata)
+            privkeys = asyncssh.read_private_key_list('list')
+            self.assertEqual(privkeys[0].public_data, pubdata)
+            self.assertEqual(privkeys[1].public_data, pubdata)
 
             newkey.write_private_key(Path('list'), format_name)
             newkey.append_private_key(Path('list'), format_name)
@@ -363,7 +363,6 @@ class _TestPublicKey(TempDirTestCase):
         """Check for a public key match"""
 
         newkey = asyncssh.read_public_key('new')
-        pubkey = newkey.export_public_key()
         pubdata = newkey.public_data
 
         self.assertEqual(newkey, self.pubkey)
@@ -1370,21 +1369,19 @@ class _TestPublicKey(TempDirTestCase):
 
                             badsig = bytearray(sig)
                             badsig[-1] ^= 0xff
-                            badsig = bytes(badsig)
 
                             with self.subTest('Bad signature'):
-                                self.assertFalse(self.pubkey.verify(data,
-                                                 badsig))
+                                self.assertFalse(self.pubkey.verify(
+                                    data, bytes(badsig)))
 
                             if sig_alg.startswith(b'webauthn-'):
                                 idx = sig.rfind(b'ssh:')
                                 badpfx = bytearray(sig)
                                 badpfx[idx] = ord('x')
-                                badpfx = bytes(badpfx)
 
                                 with self.subTest('Bad prefix'):
-                                    self.assertFalse(self.pubkey.verify(data,
-                                                     badpfx))
+                                    self.assertFalse(self.pubkey.verify(
+                                        data, bytes(badpfx)))
                         except UnsupportedAlgorithm: # pragma: no cover
                             pass
 

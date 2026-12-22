@@ -74,9 +74,9 @@ class _CheckPKCS11Auth(ServerTestCase):
             ca_key.append_public_key('auth_keys')
             cert.write_certificate('pkcs11_cert.pub')
 
-        auth_keys = 'auth_keys' if cls._pkcs11_tokens else ()
+        client_keys = 'auth_keys' if cls._pkcs11_tokens else ()
 
-        return await cls.create_server(authorized_client_keys=auth_keys,
+        return await cls.create_server(authorized_client_keys=client_keys,
                                        x509_trusted_certs=certs)
 
 
@@ -182,8 +182,8 @@ class _TestPKCS11Auth(_CheckPKCS11Auth):
         """Test authenticating with explicitly loaded PKCS#11 keys"""
 
         for key in asyncssh.load_pkcs11_keys('xxx'):
-            for sig_alg in key.sig_algorithms:
-                sig_alg = sig_alg.decode('ascii')
+            for alg in key.sig_algorithms:
+                sig_alg = alg.decode('ascii')
 
                 # Disable unit tests that involve SHA-1 hashes
                 if sig_alg in ('ssh-rsa', 'x509v3-ssh-rsa'):

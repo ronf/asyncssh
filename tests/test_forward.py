@@ -1743,11 +1743,11 @@ class _TestSOCKSParsing(unittest.TestCase):
                 forwarder.connection_made(transport)
 
                 with patch.object(forwarder, 'forward') as forward:
-                    data = codecs.decode(data, 'hex')
+                    request = codecs.decode(data, 'hex')
 
-                    for i in range(len(data)):
+                    for i in range(len(request)):
                         forward.assert_not_called()
-                        forwarder.data_received(data[i:i+1])
+                        forwarder.data_received(request[i:i+1])
 
                     forward.assert_called_once_with(host, port,
                                                     '127.0.0.1', 1234)
@@ -1775,9 +1775,9 @@ class _TestSOCKSParsing(unittest.TestCase):
                 forwarder.connection_made(transport)
 
                 # Feed the data in two parts to test partial messages
-                data = codecs.decode(data, 'hex')
-                forwarder.data_received(data[:10])
-                forwarder.data_received(data[10:])
+                request = codecs.decode(data, 'hex')
+                forwarder.data_received(request[:10])
+                forwarder.data_received(request[10:])
 
                 # Data arriving after the error should also be ignored
                 forwarder.data_received(codecs.decode(valid_socks4, 'hex') +

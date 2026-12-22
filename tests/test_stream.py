@@ -141,9 +141,9 @@ class _TestStream(ServerTestCase):
         stdout_data, stderr_data = await asyncio.gather(stdout.read(),
                                                         stderr.read())
 
-        data = ''.join(data)
-        self.assertEqual(data, stdout_data)
-        self.assertEqual(data, stderr_data)
+        expected = ''.join(data)
+        self.assertEqual(expected, stdout_data)
+        self.assertEqual(expected, stderr_data)
 
         await stdin.drain()
         stdin.close()
