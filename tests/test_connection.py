@@ -2657,8 +2657,10 @@ class _TestConnection(ServerTestCase):
     async def test_invalid_rekey_seconds(self):
         """Test invalid rekey seconds"""
 
-        with self.assertRaises(ValueError):
-            await self.connect(rekey_seconds=-1)
+        for rekey_seconds in (-1, ''):
+            with self.subTest(rekey_seconds=rekey_seconds):
+                with self.assertRaises(ValueError):
+                    await self.connect(rekey_seconds=rekey_seconds)
 
     @asynctest
     async def test_kex_in_progress(self):

@@ -55,11 +55,6 @@ ConfigPaths = Union[None, FilePath, Sequence[FilePath]]
 _expand_pattern = re.compile(r'%(.)|\${(.*?)}')
 _unsafe_user_pattern = re.compile(r'^\.\.?$|^~|^[A-Za-z]:|[/\\]|\$\{.*?\}')
 
-# Time intervals are a series of integers with optional units. Unlike in
-# the AsyncSSH API, OpenSSH doesn't allow decimal or negative values here.
-_time_interval_pattern = re.compile(r'\d+(?:[smhdw]\d+)*[smhdw]?',
-                                    re.ASCII | re.IGNORECASE)
-
 # Host and user names which aren't safe to substitute into a command.
 # Host names can contain only letters, digits, and the punctuation listed
 # here, with no leading '-' and at most one '%', to allow for an IPv6 zone.
@@ -485,11 +480,13 @@ class SSHConfig:
 
         value_str = args.pop(0)
 
-        if not _time_interval_pattern.fullmatch(value_str):
+        try:
+            value = parse_time_interval(value_str)
+        except ValueError:
             self._error(f'Invalid {option} time interval: {value_str}')
 
         if option not in self._options:
-            self._options[option] = parse_time_interval(value_str)
+            self._options[option] = value
 
     def _set_string(self, option: str, args: List[str]) -> None:
         """Set a string config option"""
