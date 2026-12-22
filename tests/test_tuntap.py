@@ -31,7 +31,7 @@ from unittest import skipIf, skipUnless
 from unittest.mock import patch
 
 import asyncssh
-from asyncssh.tuntap import IFF_FMT, LINUX_IFF_TUN
+from asyncssh.tuntap import DARWIN_SYSPROTO_CONTROL, IFF_FMT, LINUX_IFF_TUN
 from asyncssh.tuntap import SSH_TUN_MODE_POINTTOPOINT, create_tuntap
 
 from .server import Server, ServerTestCase
@@ -271,7 +271,7 @@ def _socket(family=socket.AF_INET, type=socket.SOCK_STREAM,
     """Mock socket creation"""
 
     if hasattr(socket, 'PF_SYSTEM') and family == socket.PF_SYSTEM and \
-            type == socket.SOCK_DGRAM and proto == socket.SYSPROTO_CONTROL:
+            type == socket.SOCK_DGRAM and proto == DARWIN_SYSPROTO_CONTROL:
         return _DarwinUTunMock()
     elif family == socket.AF_INET and type == socket.SOCK_DGRAM:
         return _TunTapSocketMock()

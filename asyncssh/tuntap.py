@@ -44,6 +44,8 @@ SSH_TUN_UNIT_ANY = 0x7fffffff   # The server may choose the unit
 SSH_TUN_AF_INET = 2             # IPv4
 SSH_TUN_AF_INET6 = 24           # IPv6
 
+DARWIN_SYSPROTO_CONTROL = 2     # Not defined in socket on PyPy
+
 DARWIN_CTLIOCGINFO = 0xc0644e03
 DARWIN_CTLIOCGINFO_FMT = 'I96s'
 
@@ -267,7 +269,7 @@ class SSHDarwinUTunTransport(SSHTunTapTransport):
 
     def __init__(self, loop: asyncio.AbstractEventLoop, unit: Optional[int]):
         sock = socket.socket(socket.PF_SYSTEM, socket.SOCK_DGRAM,
-                             socket.SYSPROTO_CONTROL)
+                             DARWIN_SYSPROTO_CONTROL)
 
         try:
             arg = struct.pack(DARWIN_CTLIOCGINFO_FMT, 0,

@@ -62,7 +62,7 @@ class _TestASN1(unittest.TestCase):
         (frozenset(),                         '3100'),
         (frozenset({1}),                      '3103020101'),
         (frozenset({1, 2}),                   '3106020101020102'),
-        (frozenset({-128, 127}),              '310602017f020180'),
+        (frozenset({127, -128}),              '310602017f020180'),
 
         (BitString(b''),                      '030100'),
         (BitString(b'\0', 7),                 '03020700'),
