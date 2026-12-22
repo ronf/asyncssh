@@ -37,8 +37,9 @@ from unittest.mock import patch
 try:
     import grp
     import pwd
+    _pwd_available = True
 except ImportError: # pragma: no cover
-    grp = pwd = None
+    _pwd_available = False
 
 import asyncssh
 
@@ -109,13 +110,13 @@ def tuple_to_nsec(sec, nsec):
 def lookup_user(uid):
     """Return the user name associated with a uid"""
 
-    return pwd.getpwuid(uid).pw_name if pwd else ''
+    return pwd.getpwuid(uid).pw_name if _pwd_available else ''
 
 
 def lookup_group(gid):
     """Return the group name associated with a gid"""
 
-    return grp.getgrgid(gid).gr_name if grp else ''
+    return grp.getgrgid(gid).gr_name if _pwd_available else ''
 
 
 def remove(files):

@@ -38,7 +38,6 @@ _PBES2CipherHandler = Callable[[Sequence, str, bytes], _Cipher]
 _PBES2Cipher = Tuple[_PBES2CipherHandler, str]
 
 _PBES2KDFHandler = Callable[[Sequence, BytesOrStr, int], bytes]
-_PBES2KDF = Tuple[_PBES2KDFHandler, Tuple[object, ...]]
 
 
 _ES1_MD5_DES    = ObjectIdentifier('1.2.840.113549.1.5.3')
@@ -77,7 +76,7 @@ _pkcs8_cipher_oid: Dict[Tuple[str, str], ObjectIdentifier] = {}
 _pbes2_cipher: Dict[ObjectIdentifier, _PBES2Cipher] = {}
 _pbes2_cipher_oid: Dict[str, ObjectIdentifier] = {}
 
-_pbes2_kdf: Dict[ObjectIdentifier, _PBES2KDF] = {}
+_pbes2_kdf: Dict[ObjectIdentifier, _PBES2KDFHandler] = {}
 _pbes2_kdf_oid: Dict[str, ObjectIdentifier] = {}
 
 _pbes2_prf: Dict[ObjectIdentifier, str] = {}
@@ -357,11 +356,11 @@ def _pbes2(params: object, passphrase: BytesOrStr) -> _Cipher:
     if enc_alg not in _pbes2_cipher:
         raise KeyEncryptionError('Unknown PBES2 encryption algorithm')
 
-    kdf_handler, kdf_args = _pbes2_kdf[kdf_alg]
+    kdf_handler = _pbes2_kdf[kdf_alg]
     enc_handler, cipher_name = _pbes2_cipher[enc_alg]
     default_key_size, _, _ = get_cipher_params(cipher_name)
 
-    key = kdf_handler(kdf_params, passphrase, default_key_size, *kdf_args)
+    key = kdf_handler(kdf_params, passphrase, default_key_size)
     return enc_handler(enc_params, cipher_name, key)
 
 
@@ -394,10 +393,10 @@ def register_pbes2_cipher(pbes2_cipher_name: str,
 
 
 def register_pbes2_kdf(kdf_name: str, kdf_oid: ObjectIdentifier,
-                       handler: _PBES2KDFHandler, *args: object) -> None:
+                       handler: _PBES2KDFHandler) -> None:
     """Register a PBES2 key derivation function"""
 
-    _pbes2_kdf[kdf_oid] = (handler, args)
+    _pbes2_kdf[kdf_oid] = handler
     _pbes2_kdf_oid[kdf_name] = kdf_oid
 
 

@@ -32,8 +32,8 @@ import tempfile
 import asyncssh
 from asyncssh.misc import async_context_manager
 
-from .util import AsyncTestCase, all_tasks, current_task, get_test_key
-from .util import start_ssh_agent, x509_available
+from .util import AsyncTestCase, get_test_key, start_ssh_agent
+from .util import x509_available
 
 
 def _create_test_files():
@@ -357,8 +357,8 @@ class ServerTestCase(AsyncTestCase):
         cls._server.close()
         await cls._server.wait_closed()
 
-        tasks = all_tasks()
-        tasks.remove(current_task())
+        tasks = asyncio.all_tasks()
+        tasks.remove(asyncio.current_task())
 
         await asyncio.gather(*tasks, return_exceptions=True)
 

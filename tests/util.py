@@ -75,17 +75,6 @@ if gss_available and sys.platform == 'win32': # pragma: cover only win32
 else:
     SSPIAuth = None
 
-# pylint: disable=no-member
-
-if hasattr(asyncio, 'all_tasks'):
-    all_tasks = asyncio.all_tasks
-    current_task = asyncio.current_task
-else: # pragma: no cover
-    all_tasks = asyncio.Task.all_tasks
-    current_task = asyncio.Task.current_task
-
-# pylint: enable=no-member
-
 
 _test_keys = {}
 
@@ -560,34 +549,7 @@ class ConnectionStub:
             self._queue_task = None
 
 
-if hasattr(unittest.TestCase, 'addClassCleanup'):
-    ClassCleanupTestCase = unittest.TestCase
-else: # pragma: no cover
-    class ClassCleanupTestCase(unittest.TestCase):
-        """Stripped down version of class cleanup for Python 3.7 & earlier"""
-
-        _class_cleanups = []
-
-        # pylint: disable=arguments-differ
-
-        @classmethod
-        def addClassCleanup(cls, function, *args, **kwargs):
-            """Add a cleanup to run after tearDownClass"""
-
-            cls._class_cleanups.append((function, args, kwargs))
-
-        @classmethod
-        def tearDownClass(cls):
-            """Run cleanups after tearDown"""
-
-            super().tearDownClass()
-
-            while cls._class_cleanups:
-                function, args, kwargs = cls._class_cleanups.pop()
-                function(*args, **kwargs)
-
-
-class TempDirTestCase(ClassCleanupTestCase):
+class TempDirTestCase(unittest.TestCase):
     """Unit test class which operates in a temporary directory"""
 
     _tempdir = None

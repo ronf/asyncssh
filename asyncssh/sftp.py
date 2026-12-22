@@ -782,16 +782,14 @@ def _to_local_path(path: bytes) -> _LocalPath:
     """Convert SFTP path to local path"""
 
     if sys.platform == 'win32': # pragma: cover only win32
-        path = os.fsdecode(path)
+        local_path = os.fsdecode(path)
 
-        if path[:1] == '/' and path[2:3] == ':':
-            path = path[1:]
+        if local_path[:1] == '/' and local_path[2:3] == ':':
+            local_path = local_path[1:]
 
-        path = path.replace('/', '\\')
+        return local_path.replace('/', '\\')
     else:
-        path = os.fsencode(path)
-
-    return path
+        return os.fsencode(path)
 
 
 def _setstat(path: Union[int, _SFTPPath], attrs: 'SFTPAttrs', *,
@@ -893,7 +891,8 @@ elif hasattr(os, 'SEEK_DATA'):
                 if start >= limit:
                     break
 
-                end = min(file_obj.seek(start, os.SEEK_HOLE), limit)
+                end = file_obj.seek(start, os.SEEK_HOLE)
+                end = min(end, limit)
                 yield start, end - start
         except OSError as exc: # pragma: no cover
             if exc.errno != errno.ENXIO:
@@ -8386,11 +8385,7 @@ class SFTPServer:
 
             with os.scandir(_to_local_path(self.map_path(path))) as entries:
                 for entry in entries:
-                    filename = entry.name
-
-                    if sys.platform == 'win32': # pragma: cover only win32
-                        filename = os.fsencode(filename)
-
+                    filename = os.fsencode(entry.name)
                     attrs = SFTPAttrs.from_local(
                         entry.stat(follow_symlinks=False))
 
@@ -8792,11 +8787,7 @@ class LocalFS:
 
         with os.scandir(_to_local_path(path)) as entries:
             for entry in entries:
-                filename = entry.name
-
-                if sys.platform == 'win32': # pragma: cover only win32
-                    filename = os.fsencode(filename)
-
+                filename = os.fsencode(entry.name)
                 attrs = SFTPAttrs.from_local(entry.stat(follow_symlinks=False))
                 yield SFTPName(filename, attrs=attrs)
 

@@ -29,6 +29,7 @@ import os
 import re
 import shlex
 import socket
+import struct
 import sys
 import time
 
@@ -61,7 +62,6 @@ if sys.platform == 'win32': # pragma: cover only win32
         pass
 else:
     import fcntl
-    import struct
     import termios
 
 
@@ -194,7 +194,7 @@ def lookup_env(patterns: EnvSeq) -> Iterator[Tuple[bytes, bytes]]:
         if isinstance(pattern, str):
             pattern = pattern.encode('utf-8')
 
-        if os.supports_bytes_environ:
+        if sys.platform != 'win32':
             for key_bytes, value_bytes in os.environb.items():
                 if fnmatch.fnmatch(key_bytes, pattern):
                     yield key_bytes, value_bytes
@@ -391,7 +391,8 @@ if sys.platform == 'win32' and _pywin32_available: # pragma: cover only win32
         win32file.DeviceIoControl(handle, winioctlcon.FSCTL_SET_SPARSE,
                                   b'', 0, None)
 else:
-    def make_sparse_file(_file_obj: IO) -> None:
+    # pylint: disable-next=unused-argument
+    def make_sparse_file(file_obj: IO) -> None:
         """Sparse files are automatically enabled on non-Windows systems"""
 
 
@@ -476,7 +477,7 @@ def split_args(command: str) -> Sequence[str]:
     lex.whitespace_split = True
 
     if sys.platform == 'win32': # pragma: cover only win32
-        lex.escape = []
+        lex.escape = ''
 
     return list(lex)
 

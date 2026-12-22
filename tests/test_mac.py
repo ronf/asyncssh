@@ -27,8 +27,9 @@ from asyncssh.mac import get_mac_algs, get_mac_params, get_mac
 
 try:
     from asyncssh.crypto import umac32
+    _umac_available = True
 except ImportError: # pragma: no cover
-    umac32 = None
+    _umac_available = False
 
 
 class _TestMAC(unittest.TestCase):
@@ -62,7 +63,7 @@ class _TestMAC(unittest.TestCase):
     def test_umac_wrapper(self):
         """Unit test some unused parts of the UMAC wrapper code"""
 
-        if not umac32: # pragma: no cover
+        if not _umac_available: # pragma: no cover
             self.skipTest('umac not available')
 
         mac_key = os.urandom(16)
