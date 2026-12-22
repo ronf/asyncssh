@@ -42,7 +42,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, AnyStr, Awaitable, Callable, Dict
 from typing import Generic, List, Mapping, Optional, Protocol, Sequence
-from typing import Set, Tuple, Type, TypeVar, Union, cast
+from typing import Set, Tuple, Type, TypeVar, Union, cast, overload
 from typing_extensions import Self
 
 from .agent import SSHAgentBindForwarder, SSHAgentClient, SSHAgentListener
@@ -5444,6 +5444,30 @@ class SSHClientConnection(SSHConnection):
                 SSHReader(session, chan, EXTENDED_DATA_STDERR))
 
     # pylint: disable=redefined-builtin
+    @overload
+    @async_context_manager
+    async def create_process(self, *args: object, encoding: None,
+                             input: Optional[bytes] = None,
+                             stdin: ProcessSource = PIPE,
+                             stdout: ProcessTarget = PIPE,
+                             stderr: ProcessTarget = PIPE,
+                             bufsize: int = io.DEFAULT_BUFFER_SIZE,
+                             send_eof: bool = True, recv_eof: bool = True,
+                             **kwargs: object) -> \
+        SSHClientProcess[bytes]: ... # pragma: no cover
+
+    @overload
+    @async_context_manager
+    async def create_process(self, *args: object,
+                             input: Optional[AnyStr] = None,
+                             stdin: ProcessSource = PIPE,
+                             stdout: ProcessTarget = PIPE,
+                             stderr: ProcessTarget = PIPE,
+                             bufsize: int = io.DEFAULT_BUFFER_SIZE,
+                             send_eof: bool = True, recv_eof: bool = True,
+                             **kwargs: object) -> \
+        SSHClientProcess[AnyStr]: ... # pragma: no cover
+
     @async_context_manager
     async def create_process(self, *args: object,
                              input: Optional[AnyStr] = None,

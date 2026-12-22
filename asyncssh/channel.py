@@ -1179,7 +1179,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         return self._subsystem
 
 
-class SSHClientChannel(SSHChannel, Generic[AnyStr]):
+class SSHClientChannel(SSHChannel[AnyStr]):
     """SSH client channel"""
 
     _conn: 'SSHClientConnection'
@@ -1559,7 +1559,7 @@ class SSHClientChannel(SSHChannel, Generic[AnyStr]):
         self.send_signal('KILL')
 
 
-class SSHServerChannel(SSHChannel, Generic[AnyStr]):
+class SSHServerChannel(SSHChannel[AnyStr]):
     """SSH server channel"""
 
     _conn: 'SSHServerConnection'
@@ -2131,14 +2131,14 @@ class SSHServerChannel(SSHChannel, Generic[AnyStr]):
             self.close()
 
 
-class SSHForwardChannel(SSHChannel, Generic[AnyStr]):
+class SSHForwardChannel(SSHChannel[AnyStr]):
     """SSH channel for forwarding TCP and UNIX domain connections"""
 
     async def _finish_open_request(
             self, result: MaybeAwait[SSHSession[AnyStr]]) -> None:
         """Finish processing a forward channel open request"""
 
-        await super()._finish_open_request(result)
+        await super()._finish_open_request(result) # type: ignore[arg-type]
 
         if self._session is not None:
             self._session.session_started()
@@ -2164,7 +2164,7 @@ class SSHForwardChannel(SSHChannel, Generic[AnyStr]):
         return self._session
 
 
-class SSHTCPChannel(SSHForwardChannel, Generic[AnyStr]):
+class SSHTCPChannel(SSHForwardChannel[AnyStr]):
     """SSH TCP channel"""
 
     async def _open_tcp(self, session_factory: SSHTCPSessionFactory[AnyStr],
@@ -2207,7 +2207,7 @@ class SSHTCPChannel(SSHForwardChannel, Generic[AnyStr]):
                             remote_peername=(orig_host, orig_port))
 
 
-class SSHUNIXChannel(SSHForwardChannel, Generic[AnyStr]):
+class SSHUNIXChannel(SSHForwardChannel[AnyStr]):
     """SSH UNIX channel"""
 
     async def _open_unix(self, session_factory: SSHUNIXSessionFactory[AnyStr],

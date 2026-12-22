@@ -229,7 +229,7 @@ class SSHSubprocessTransport(SSHClientProcess[AnyStr]):
     def connection_made(self, chan: 'SSHChannel[AnyStr]') -> None:
         """Handle a newly opened channel"""
 
-        super().connection_made(chan)
+        super().connection_made(chan) # type: ignore[arg-type]
 
         self._protocol.connection_made(self)
 

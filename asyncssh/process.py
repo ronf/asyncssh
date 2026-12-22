@@ -862,7 +862,7 @@ class SSHCompletedProcess(Record):
     stderr: Optional[BytesOrStr]
 
 
-class SSHProcess(SSHStreamSession, Generic[AnyStr]):
+class SSHProcess(SSHStreamSession[AnyStr]):
     """SSH process handler"""
 
     def __init__(self, *args: Any) -> None:
@@ -1138,7 +1138,7 @@ class SSHProcess(SSHStreamSession, Generic[AnyStr]):
         if writer:
             writer.write(data)
         else:
-            super().data_received(data, datatype)
+            super().data_received(data, datatype) # type: ignore[arg-type]
 
     def eof_received(self) -> bool:
         """Handle an incoming end of file from the SSH channel"""

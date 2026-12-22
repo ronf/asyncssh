@@ -66,6 +66,8 @@ SFTPServerFactory = Callable[['SSHChannel[bytes]'], MaybeAwait[SFTPServer]]
 _OptSFTPServerFactory = Optional[SFTPServerFactory]
 
 
+_Separator = Union[AnyStr, Iterable[AnyStr], Pattern[AnyStr]]
+
 _NEWLINE = object()
 
 # Maximum number of signals, breaks, and other exceptions which can be
@@ -181,7 +183,7 @@ class SSHReader(Generic[AnyStr]):
 
         return await self._session.readline(self._datatype)
 
-    async def readuntil(self, separator: object,
+    async def readuntil(self, separator: _Separator[AnyStr],
                         max_separator_len: int = 0) -> AnyStr:
         """Read data from the stream until ``separator`` is seen
 
