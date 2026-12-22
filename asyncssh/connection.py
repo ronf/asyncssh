@@ -2109,8 +2109,10 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         """
 
-        with memoryview(self._inpbuf) as view:
-            data = bytes(view[:size])
+        # Release both views explicitly, as PyPy won't allow the buffer
+        # to be resized until they are released or garbage collected
+        with memoryview(self._inpbuf) as view, view[:size] as prefix:
+            data = bytes(prefix)
 
         del self._inpbuf[:size]
         return data
