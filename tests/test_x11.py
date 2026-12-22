@@ -24,6 +24,7 @@ import asyncio
 import contextlib
 import os
 import socket
+from typing import List
 import unittest
 
 from unittest.mock import Mock, patch
@@ -71,7 +72,7 @@ class _X11Peer:
     """Peer representing X server to forward connections to"""
 
     expected_auth = b''
-    received = []
+    received: List[bytes] = []
 
     @classmethod
     async def connect(cls, session_factory, host, port):

@@ -598,7 +598,7 @@ def set_terminal_size(tty: IO[Any], width: int, height: int,
                       pixwidth: int, pixheight: int) -> None:
     """Set the terminal size of a TTY"""
 
-    fcntl.ioctl(tty, termios.TIOCSWINSZ,
+    fcntl.ioctl(tty, termios.TIOCSWINSZ, # type: ignore[name-defined]
                 struct.pack('hhhh', height, width, pixwidth, pixheight))
 
 

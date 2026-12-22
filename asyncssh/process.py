@@ -557,7 +557,8 @@ class _PipeWriter(_UnicodeWriter[AnyStr], asyncio.BaseProtocol):
             if self._tty:
                 set_terminal_size(self._tty, *exc.term_size)
 
-            self._send_signal(signal.SIGWINCH)
+            self._send_signal(
+                signal.SIGWINCH) # type: ignore[attr-defined]
 
     def write_eof(self) -> None:
         """Write EOF to the pipe"""

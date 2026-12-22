@@ -24,6 +24,7 @@ import binascii
 import hashlib
 import hmac
 import os
+from typing import List, Tuple
 
 import asyncssh
 
@@ -47,8 +48,9 @@ def _hash(host):
 class _TestKnownHosts(TempDirTestCase):
     """Unit tests for known_hosts module"""
 
-    keylists = ([], [], [], [], [], [], [])
-    imported_keylists = ([], [], [], [], [], [], [])
+    keylists: Tuple[List[str], ...] = ([], [], [], [], [], [], [])
+    imported_keylists: Tuple[List[object], ...] = \
+        ([], [], [], [], [], [], [])
 
     @classmethod
     def setUpClass(cls):

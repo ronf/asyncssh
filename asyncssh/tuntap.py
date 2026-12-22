@@ -169,13 +169,15 @@ class SSHTunTapOSXTransport(SSHTunTapTransport):
         try:
             ifr = struct.pack(IFF_FMT, name, 0)
             # pylint: disable-next=possibly-used-before-assignment
-            ifr = fcntl.ioctl(sock, DARWIN_SIOCGIFFLAGS, ifr)
+            ifr = fcntl.ioctl( # type: ignore[name-defined]
+                sock, DARWIN_SIOCGIFFLAGS, ifr)
 
             _, flags = struct.unpack(IFF_FMT, ifr)
             flags |= IFF_UP
 
             ifr = struct.pack(IFF_FMT, name, flags)
-            fcntl.ioctl(sock, DARWIN_SIOCSIFFLAGS, ifr)
+            fcntl.ioctl( # type: ignore[name-defined]
+                sock, DARWIN_SIOCSIFFLAGS, ifr)
         finally:
             sock.close()
 
@@ -268,14 +270,16 @@ class SSHDarwinUTunTransport(SSHTunTapTransport):
     """Darwin UTun transport"""
 
     def __init__(self, loop: asyncio.AbstractEventLoop, unit: Optional[int]):
-        sock = socket.socket(socket.PF_SYSTEM, socket.SOCK_DGRAM,
-                             DARWIN_SYSPROTO_CONTROL)
+        sock = socket.socket(
+            socket.PF_SYSTEM, # type: ignore[attr-defined]
+            socket.SOCK_DGRAM, DARWIN_SYSPROTO_CONTROL)
 
         try:
             arg = struct.pack(DARWIN_CTLIOCGINFO_FMT, 0,
                               b'com.apple.net.utun_control')
 
-            ctl_info = fcntl.ioctl(sock, DARWIN_CTLIOCGINFO, arg)
+            ctl_info = fcntl.ioctl( # type: ignore[name-defined]
+                sock, DARWIN_CTLIOCGINFO, arg)
             ctl_id, _ = struct.unpack(DARWIN_CTLIOCGINFO_FMT, ctl_info)
 
             unit = 0 if unit is None else unit - 15
@@ -363,7 +367,8 @@ class SSHLinuxTunTapTransport(SSHTunTapTransport):
         ifr = struct.pack(IFF_FMT, name, flags)
 
         try:
-            ifr = fcntl.ioctl(file, LINUX_TUNSETIFF, ifr)
+            ifr = fcntl.ioctl( # type: ignore[name-defined]
+                file, LINUX_TUNSETIFF, ifr)
         except OSError:
             file.close()
             raise

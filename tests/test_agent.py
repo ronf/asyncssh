@@ -24,6 +24,7 @@ import asyncio
 import functools
 import os
 from pathlib import Path
+from typing import Dict
 import unittest
 from unittest.mock import patch
 
@@ -142,7 +143,7 @@ class _TestAgent(AsyncTestCase):
     """Unit tests for AsyncSSH API"""
 
     _agent_pid = None
-    _public_keys = {}
+    _public_keys: Dict[str, asyncssh.SSHKey] = {}
 
     @staticmethod
     def set_askpass(status):

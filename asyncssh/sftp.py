@@ -540,7 +540,7 @@ def _lookup_uid(user: Optional[str]) -> Optional[int]:
             if not _pwd_available: # pragma: no cover
                 raise KeyError(user)
 
-            uid = pwd.getpwnam(user).pw_uid
+            uid = pwd.getpwnam(user).pw_uid # type: ignore[attr-defined]
         except KeyError:
             try:
                 uid = int(user)
@@ -560,7 +560,7 @@ def _lookup_gid(group: Optional[str]) -> Optional[int]:
             if not _pwd_available: # pragma: no cover
                 raise KeyError(group)
 
-            gid = grp.getgrnam(group).gr_gid
+            gid = grp.getgrnam(group).gr_gid # type: ignore[attr-defined]
         except KeyError:
             try:
                 gid = int(group)
@@ -580,7 +580,7 @@ def _lookup_user(uid: Optional[int]) -> str:
             if not _pwd_available: # pragma: no cover
                 raise KeyError(uid)
 
-            user = pwd.getpwuid(uid).pw_name
+            user = pwd.getpwuid(uid).pw_name # type: ignore[attr-defined]
         except KeyError:
             user = str(uid)
     else:
@@ -597,7 +597,7 @@ def _lookup_group(gid: Optional[int]) -> str:
             if not _pwd_available: # pragma: no cover
                 raise KeyError(gid)
 
-            group = grp.getgrgid(gid).gr_name
+            group = grp.getgrgid(gid).gr_name # type: ignore[attr-defined]
         except KeyError:
             group = str(gid)
     else:
@@ -825,7 +825,8 @@ def _setstat(path: Union[int, _SFTPPath], attrs: 'SFTPAttrs', *,
 
     if uid is not None and gid is not None:
         try:
-            os.chown(path, uid, gid, follow_symlinks=follow_symlinks)
+            os.chown( # type: ignore[attr-defined]
+                path, uid, gid, follow_symlinks=follow_symlinks)
         except (AttributeError, NotImplementedError):
             errors.append('uid/gid')
 
@@ -886,12 +887,15 @@ elif hasattr(os, 'SEEK_DATA'):
 
         try:
             while end < limit:
-                start = file_obj.seek(end, os.SEEK_DATA)
+                start = file_obj.seek(
+                    end, os.SEEK_DATA) # type: ignore[attr-defined]
 
                 if start >= limit:
                     break
 
-                end = file_obj.seek(start, os.SEEK_HOLE)
+                end = file_obj.seek(
+                    start, os.SEEK_HOLE) # type: ignore[attr-defined]
+
                 end = min(end, limit)
                 yield start, end - start
         except OSError as exc: # pragma: no cover
@@ -2244,7 +2248,8 @@ class SFTPAttrs(Record):
         if sys.platform == 'win32': # pragma: cover only win32
             crtime, crtime_ns = ctime, ctime_ns
         elif hasattr(result, 'st_birthtime'): # pragma: no cover
-            crtime, crtime_ns = _float_sec_to_tuple(result.st_birthtime)
+            crtime, crtime_ns = _float_sec_to_tuple(
+                result.st_birthtime) # type: ignore[attr-defined]
         else: # pragma: no cover
             crtime, crtime_ns = mtime, mtime_ns
 
@@ -8637,7 +8642,8 @@ class SFTPServer:
         """
 
         try:
-            return os.statvfs(_to_local_path(self.map_path(path)))
+            return os.statvfs( # type: ignore[attr-defined]
+                _to_local_path(self.map_path(path)))
         except AttributeError: # pragma: no cover
             raise SFTPOpUnsupported('statvfs not supported') from None
 
@@ -8658,7 +8664,7 @@ class SFTPServer:
         file_obj = cast(_SFTPFileObj, file_obj)
 
         try:
-            return os.statvfs(file_obj.fileno())
+            return os.statvfs(file_obj.fileno()) # type: ignore[attr-defined]
         except AttributeError: # pragma: no cover
             raise SFTPOpUnsupported('fstatvfs not supported') from None
 

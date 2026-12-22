@@ -31,6 +31,7 @@ import shutil
 import stat
 import sys
 import time
+from typing import Dict, List, Optional, Tuple
 import unittest
 from unittest.mock import patch
 
@@ -489,7 +490,8 @@ class _StatVFSSFTPServer(SFTPServer):
 class _ChownSFTPServer(SFTPServer):
     """Simulate file ownership changes"""
 
-    _ownership = {}
+    _ownership: Dict[bytes, Tuple[Optional[int], Optional[int],
+                                  Optional[str], Optional[str]]] = {}
 
     def setstat(self, path, attrs):
         """Get attributes of a file or directory, following symlinks"""
@@ -610,8 +612,8 @@ class _ScriptedSymlinkSFTPServer(SFTPServer):
        return the contents of the local file 'srcdata'.
     """
 
-    tree = {}
-    links = {}
+    tree: Dict[bytes, List[Tuple[bytes, int]]] = {}
+    links: Dict[bytes, bytes] = {}
 
     _perms = {FILEXFER_TYPE_DIRECTORY: stat.S_IFDIR | 0o755,
               FILEXFER_TYPE_REGULAR: stat.S_IFREG | 0o644,

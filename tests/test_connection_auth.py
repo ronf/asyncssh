@@ -25,6 +25,7 @@ import os
 import shutil
 import socket
 import sys
+from typing import List
 import unittest
 
 from pathlib import Path
@@ -90,7 +91,7 @@ class _BadAlgClientConnection(asyncssh.SSHClientConnection):
 class _RecordAlgClientConnection(asyncssh.SSHClientConnection):
     """Record the algorithms sent in key-based auth requests"""
 
-    algs = []
+    algs: List[bytes] = []
 
     async def public_key_auth_requested(self):
         """Return a client key to authenticate with"""
@@ -595,7 +596,7 @@ class _TestNullAuth(ServerTestCase):
 class _TestAsyncAuthCompleted(ServerTestCase):
     """Unit tests for an async auth_completed callback"""
 
-    _events = []
+    _events: List[str] = []
     _release = None
     _action = None
 

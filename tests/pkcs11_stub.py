@@ -20,6 +20,8 @@
 
 """Stub PKCS#11 security key module for unit tests"""
 
+from typing import List
+
 import asyncssh
 from asyncssh.asn1 import der_decode
 from asyncssh.pkcs11 import pkcs11_available
@@ -184,9 +186,9 @@ class _PKCS11Token:
 class PKCS11Lib:
     """"Stub for unit testing PKCS#11 providers"""
 
-    tokens = []
-    public_keys = []
-    certs = []
+    tokens: List[_PKCS11Token] = []
+    public_keys: List[asyncssh.SSHKey] = []
+    certs: List[asyncssh.SSHCertificate] = []
 
     @classmethod
     def init_tokens(cls, token_info):

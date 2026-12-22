@@ -34,6 +34,7 @@ import sys
 import tempfile
 import unittest
 
+from typing import Dict, Tuple
 from unittest.mock import patch
 
 from asyncssh import set_default_skip_rsa_key_validation
@@ -41,7 +42,7 @@ from asyncssh.gss import gss_available
 from asyncssh.logging import logger
 from asyncssh.misc import ChannelListenError, ConnectionLost, SignalReceived
 from asyncssh.packet import Byte, String, UInt32, UInt64
-from asyncssh.public_key import generate_private_key
+from asyncssh.public_key import SSHKey, generate_private_key
 
 from .gssapi_stub import Name, Credentials, RequirementFlag, SecurityContext
 
@@ -73,10 +74,10 @@ except ImportError: # pragma: no cover
 if gss_available and sys.platform == 'win32': # pragma: cover only win32
     from .sspi_stub import SSPIAuth
 else:
-    SSPIAuth = None
+    SSPIAuth = None # type: ignore[assignment,misc]
 
 
-_test_keys = {}
+_test_keys: Dict[Tuple[object, ...], SSHKey] = {}
 
 set_default_skip_rsa_key_validation(True)
 

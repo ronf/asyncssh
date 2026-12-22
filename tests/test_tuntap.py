@@ -26,6 +26,7 @@ import errno
 import socket
 import struct
 import sys
+from typing import Any, Callable, Dict
 
 from unittest import skipIf, skipUnless
 from unittest.mock import patch
@@ -41,7 +42,7 @@ if sys.platform != 'win32': # pragma: no branch
     import fcntl
 
 
-_orig_funcs = {}
+_orig_funcs: Dict[str, Callable[..., Any]] = {}
 
 
 class _TunTapSocketMock:
@@ -61,7 +62,7 @@ class _TunTapSocketMock:
 class _TunTapMock:
     """Common TUN/TAP mock"""
 
-    _from_intf = {}
+    _from_intf: Dict[str, '_TunTapMock'] = {}
 
     def __init__(self, interface=None):
         if interface in self._from_intf:

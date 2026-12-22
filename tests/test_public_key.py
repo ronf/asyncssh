@@ -35,6 +35,7 @@ import shutil
 import stat
 import subprocess
 import sys
+from typing import Dict, Optional, Tuple
 import unittest
 from unittest.mock import patch
 
@@ -149,7 +150,7 @@ pkcs8_ciphers = (
     ('des3-cbc',     'sha1',   2, '-v2 des-ede3-cbc',
                               _openssl_available,      False))
 
-openssh_ciphers = (
+openssh_ciphers: Tuple[Tuple[str, bool], ...] = (
     ('aes128-gcm@openssh.com',  _openssh_available),
     ('aes256-gcm@openssh.com',  _openssh_available),
     ('aes128-cbc',              _openssh_available),
@@ -184,13 +185,13 @@ def select_passphrase(cipher, pbe_version=0):
 class _TestPublicKey(TempDirTestCase):
     """Unit tests for public key modules"""
 
-    keyclass = None
-    base_format = None
-    private_formats = ()
-    public_formats = ()
+    keyclass: Optional[str] = None
+    base_format: Optional[str] = None
+    private_formats: Tuple[str, ...] = ()
+    public_formats: Tuple[str, ...] = ()
     default_cert_version = ''
     x509_supported = False
-    generate_args = ()
+    generate_args: Tuple[Tuple[str, Dict[str, int]], ...] = ()
     single_cipher = True
     openssh_rfc4716_cert_import = True
     use_openssh = _openssh_available
