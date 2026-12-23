@@ -9778,6 +9778,9 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
 
         ignore_encrypted: bool
 
+        no_identity_files = client_keys == () and \
+            config.get('IdentityFile') == []
+
         if client_keys == ():
             client_keys = cast(_ClientKeysArg, config.get('IdentityFile', ()))
 
@@ -9786,6 +9789,9 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
                 cast(Sequence[FilePath], config.get('CertificateFile', ()))
 
         identities_only = cast(bool, config.get('IdentitiesOnly'))
+
+        no_agent_keys = no_identity_files and identities_only and \
+            agent_identities == ()
 
         if agent_identities == ():
             if identities_only:
@@ -9807,13 +9813,13 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
                               client_certs, identities_only, ignore_encrypted,
                               loop=loop)
         elif client_keys is not None:
-            self.client_keys = \
+            self.client_keys = [] if no_identity_files else \
                 load_default_keypairs(passphrase, client_certs, loop)
         else:
             self.client_keys = None
 
         if self.client_keys is not None:
-            self.agent_path = agent_path
+            self.agent_path = None if no_agent_keys else agent_path
             self.pkcs11_provider = pkcs11_provider
             self.pkcs11_pin = pkcs11_pin
         else:
