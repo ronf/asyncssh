@@ -24,6 +24,7 @@
 
 import asyncio
 from contextlib import aclosing
+from copy import copy
 import errno
 from fnmatch import fnmatchcase
 import inspect
@@ -110,7 +111,7 @@ from .logging import SSHLogger
 from .misc import BytesOrStr, Error, FilePath, MaybeAwait, OptExcInfo, Record
 from .misc import ConnectionLost
 from .misc import async_context_manager, get_symbol_names, hide_empty
-from .misc import make_sparse_file, plural
+from .misc import make_sparse_file, plural, truncate_file
 
 from .packet import Boolean, Byte, String, UInt16, UInt32, UInt64
 from .packet import PacketDecodeError, SSHPacket, SSHPacketLogger
@@ -815,7 +816,7 @@ def _setstat(path: Union[int, _SFTPPath], attrs: 'SFTPAttrs', *,
 
     if attrs.size is not None:
         if follow_symlinks:
-            os.truncate(path, attrs.size)
+            truncate_file(path, attrs.size)
         else:
             errors.append('size')
 
@@ -8357,6 +8358,14 @@ class SFTPServer:
         file_obj.flush()
 
         if sys.platform == 'win32': # pragma: cover only win32
+            # Set the size using the open file, but other attributes can
+            # only be set by name
+            if attrs.size is not None:
+                truncate_file(file_obj.fileno(), attrs.size)
+
+                attrs = copy(attrs)
+                attrs.size = None
+
             _setstat(file_obj.name, attrs)
         else:
             _setstat(file_obj.fileno(), attrs)

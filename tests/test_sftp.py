@@ -863,6 +863,20 @@ class _CheckSFTP(ServerTestCase):
         if utime is not None:
             os.utime(name, utime)
 
+    def _create_trailing_hole(self, name, data=(), offsets=(0,)):
+        """Create a 32 MB test file which ends in a hole"""
+
+        # APFS doesn't leave holes for gaps of 16 MB or less
+
+        self._create_file(name, data, offsets)
+
+        # Extending with truncate() writes zeros on Windows, so write past
+        # the end of the hole and then shorten the file
+        with open(name, 'r+b') as f:
+            f.seek(64*1024*1024)
+            f.write(b'\0')
+            f.truncate(32*1024*1024)
+
     def _check_attr(self, name1, name2, follow_symlinks, check_atime):
         """Check if attributes on two files are equal"""
 
@@ -2112,6 +2126,20 @@ class _TestSFTP(_CheckSFTP):
                 self.assertEqual(localf.read(), '0123456789')
         finally:
             remove('file')
+
+    @sftp_test
+    async def test_truncate_extend(self, sftp):
+        """Test extending a file with a hole"""
+
+        try:
+            self._create_file('file', 'data')
+            self._create_trailing_hole('expected', 'data')
+
+            await sftp.truncate('file', 32*1024*1024)
+            self._check_file('file', 'expected')
+            await self._check_sparse_file('file', 'expected')
+        finally:
+            remove('file expected')
 
     @unittest.skipIf(sys.platform == 'win32', 'skip chown tests on Windows')
     @sftp_test
@@ -3807,6 +3835,37 @@ class _TestSFTP(_CheckSFTP):
             if f: # pragma: no branch
                 await f.close()
 
+            remove('file')
+
+    @sftp_test
+    async def test_file_truncate_extend(self, sftp):
+        """Test extending an open file with a hole"""
+
+        try:
+            self._create_file('file', 'data')
+            self._create_trailing_hole('expected', 'data')
+
+            async with sftp.open('file', 'r+b') as f:
+                await f.truncate(32*1024*1024)
+
+            self._check_file('file', 'expected')
+            await self._check_sparse_file('file', 'expected')
+        finally:
+            remove('file expected')
+
+    @sftp_test
+    async def test_file_truncate_read_only(self, sftp):
+        """Test truncating a file opened as read-only"""
+
+        try:
+            self._create_file('file', 'data')
+
+            async with sftp.open('file', 'rb') as f:
+                with self.assertRaises(SFTPError):
+                    await f.truncate(2)
+
+            self.assertEqual(os.path.getsize('file'), 4)
+        finally:
             remove('file')
 
     @sftp_test
