@@ -7932,6 +7932,11 @@ class SSHServerConnection(SSHConnection):
         unit: Optional[int] = packet.get_uint32()
         packet.check_end()
 
+        # As in OpenSSH, tunnels can't be granted again after "restrict"
+        if self.get_key_option('restrict'):
+            raise ChannelOpenError(OPEN_ADMINISTRATIVELY_PROHIBITED,
+                                   'TUN/TAP forwarding not permitted')
+
         if unit == SSH_TUN_UNIT_ANY:
             unit = None
 
@@ -8220,6 +8225,10 @@ class SSHServerConnection(SSHConnection):
            The "restrict" option revokes all of these permissions. Any
            of them can then be granted again by specifying an option
            with the permission name and no 'no-' prefix after it.
+
+           As in OpenSSH, the "restrict" option also causes all TUN/TAP
+           tunnel requests to be rejected. There is no permission which
+           allows them again.
 
            Non-standard permissions can also be checked, as long as the
            option follows the convention of starting with 'no-'. As in

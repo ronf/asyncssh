@@ -1026,7 +1026,9 @@ class SSHServer:
            the session itself. This can be either returned directly or as
            a part of a tuple with an :class:`SSHTunTapChannel` object.
 
-           By default, all layer 3 tunnel requests are rejected.
+           By default, all layer 3 tunnel requests are rejected. This
+           method is not called when the client's authorized_keys entry
+           has the "restrict" option, as tunnels are never allowed then.
 
            :param unit:
                The unit number of the requested device, or `None`
@@ -1089,7 +1091,9 @@ class SSHServer:
            the session itself. This can be either returned directly or as
            a part of a tuple with an :class:`SSHTunTapChannel` object.
 
-           By default, all layer 2 tunnel requests are rejected.
+           By default, all layer 2 tunnel requests are rejected. This
+           method is not called when the client's authorized_keys entry
+           has the "restrict" option, as tunnels are never allowed then.
 
            :param unit:
                The unit number of the requested device, or `None`
