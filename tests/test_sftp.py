@@ -5159,6 +5159,24 @@ class _TestSFTPChroot(_CheckSFTP):
             await sftp.realpath('.', check=99)
 
     @sftp_test
+    async def test_chroot_realpath_too_long(self, sftp):
+        """Test canonicalizing a path which is too long"""
+
+        with self.assertRaises(SFTPFailure):
+            await sftp.realpath('a/' * 20000)
+
+    @sftp_test_v6
+    async def test_chroot_realpath_too_long_v6(self, sftp):
+        """Test canonicalizing paths which are too long when composed"""
+
+        with self.assertRaises(SFTPInvalidFilename):
+            await sftp.realpath('a/' * 20000)
+
+        # Make sure composing stops before a later absolute path is reached
+        with self.assertRaises(SFTPInvalidFilename):
+            await sftp.realpath('.', *(20000 * ['a']), '/')
+
+    @sftp_test
     async def test_getcwd_and_chdir(self, sftp):
         """Test changing directory on an SFTP server with a changed root"""
 
@@ -5235,6 +5253,16 @@ class _TestSFTPChroot(_CheckSFTP):
             self._check_link('chroot/link2', 'file')
         finally:
             remove('chroot/link1 chroot/link2')
+
+    @sftp_test
+    async def test_chroot_symlink_too_long(self, sftp):
+        """Test a symlink target too long to resolve with a changed root"""
+
+        with patch('os.path.realpath') as realpath:
+            with self.assertRaises(SFTPFailure):
+                await sftp.symlink('a/' * 20000, 'link')
+
+        realpath.assert_not_called()
 
     @sftp_test
     async def test_chroot_rename_symlink_outside(self, sftp):
@@ -8472,6 +8500,27 @@ class _TestSFTPSymlinkTraversal(_CheckSFTP):
             await sftp.get('src', 'dst', recurse=True)
 
             self.assertTrue(os.path.islink('dst/good'))
+        finally:
+            remove('src dst')
+
+    @sftp_test
+    async def test_symlink_target_too_long_rejected(self, sftp):
+        """A symlink target too long to resolve must be rejected"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.mkdir('src')
+            os.symlink('file1', 'src/link')
+
+            with patch.object(SFTPServer, 'readlink',
+                              return_value=b'../' * 20000):
+                with self.assertRaises(OSError) as exc:
+                    await sftp.get('src', 'dst', recurse=True)
+
+            self.assertEqual(exc.exception.errno, errno.ENAMETOOLONG)
+            self.assertFalse(os.path.lexists('dst/link'))
         finally:
             remove('src dst')
 

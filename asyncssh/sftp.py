@@ -197,6 +197,10 @@ _COPY_DATA_BLOCK_SIZE = 256*1024                    # 256 KiB
 # of stack space when a server returns endlessly nested directories
 _MAX_COPY_DIR_DEPTH = 128
 
+# Limit on the length of paths to resolve, as the time needed to do this
+# grows with the square of the number of path components
+_MAX_RESOLVE_PATH_LEN = 32*1024                     # 32 KiB
+
 _MAX_SFTP_REQUESTS = 128
 _MAX_READDIR_NAMES = 128
 _MAX_SPARSE_RANGES = 128
@@ -667,6 +671,13 @@ def _from_local_path(path: _SFTPPath) -> bytes:
     return path
 
 
+def _check_resolve_path_len(path: Union[bytes, _LocalPath]) -> None:
+    """Confirm a path isn't too long to resolve"""
+
+    if len(path) > _MAX_RESOLVE_PATH_LEN:
+        raise OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG))
+
+
 def _local_realpath(path: _LocalPath) -> _LocalPath:
     """Return the canonical form of a local path for comparison
 
@@ -677,6 +688,8 @@ def _local_realpath(path: _LocalPath) -> _LocalPath:
        resolved again and the remaining components are appended to it.
 
     """
+
+    _check_resolve_path_len(path)
 
     path = os.path.realpath(path)
 
@@ -738,6 +751,8 @@ def _resolve_local_symlink(linkpath: bytes, target: bytes) -> _LocalPath:
        this link resolves.
 
     """
+
+    _check_resolve_path_len(target)
 
     if sys.platform == 'win32': # pragma: cover only win32
         target = target.replace(b'\\', b'/')
@@ -6909,6 +6924,7 @@ class SFTPServerHandler(SFTPHandler):
 
         for cpath in compose_paths:
             path = posixpath.join(path, cpath)
+            _check_resolve_path_len(path)
 
         result = self._server.realpath(path)
 
