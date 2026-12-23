@@ -47,10 +47,16 @@ SSH_SK_EXTENSION_DATA = 0x80
 SSH_SK_ECDSA = -7
 SSH_SK_ED25519 = -8
 SSH_SK_ECDSA_P384 = -35
+SSH_SK_MLDSA44 = -48
+SSH_SK_MLDSA65 = -49
+SSH_SK_MLDSA87 = -50
 
 
 def _decode_public_key(alg: int, public_key: Mapping[int, object]) -> bytes:
     """Decode algorithm and public value from a CTAP public key"""
+
+    if alg in (SSH_SK_MLDSA44, SSH_SK_MLDSA65, SSH_SK_MLDSA87):
+        return cast(bytes, public_key[-1])
 
     result = cast(bytes, public_key[-2])
 

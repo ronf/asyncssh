@@ -1373,10 +1373,10 @@ Supported public key types include DSA, RSA, ECDSA, Ed25519, Ed448,
 ML-DSA, and the hybrid ML-DSA-44/Ed25519 and ML-DSA-87/ECDSA P-384
 composite keys.
 
-On U2F and FIDO2 security keys, Ed25519 and ECDSA keys using the P-256
-and P-384 curves are supported. On PKCS#11 tokens, RSA, Ed25519, Ed448,
-and ECDSA keys using the P-256, P-384, and P-521 curves are supported,
-depending on what the token and python-pkcs11 allow.
+On U2F and FIDO2 security keys, Ed25519, ML-DSA, and ECDSA keys using
+the P-256 and P-384 curves are supported. On PKCS#11 tokens, RSA,
+Ed25519, Ed448, and ECDSA keys using the P-256, P-384, and P-521 curves
+are supported, depending on what the token and python-pkcs11 allow.
 
 Supported certificate types include OpenSSH certificates for all of
 these key types and X.509 certificates for DSA, RSA, ECDSA, Ed25519,
@@ -2574,6 +2574,9 @@ but disabled by default:
   | ssh-mldsa-44
   | ssh-mldsa-65
   | ssh-mldsa-87
+  | sk-mldsa44\@openssh.com
+  | sk-mldsa65\@openssh.com
+  | sk-mldsa87\@openssh.com
 
 The algorithms allowed for public key and host-based authentication
 are set separately, using the ``pubkey_signature_algs`` and
@@ -2639,6 +2642,9 @@ disabled by default:
   | ssh-mldsa-44
   | ssh-mldsa-65
   | ssh-mldsa-87
+  | sk-mldsa44\@openssh.com
+  | sk-mldsa65\@openssh.com
+  | sk-mldsa87\@openssh.com
 
 This setting can be configured using the OpenSSH CASignatureAlgorithms
 config option. When validating SSHSIG signatures made with
@@ -2734,11 +2740,17 @@ AsyncSSH, but disabled by default:
   | ssh-mldsa-44-cert-v01\@golang.org
   | ssh-mldsa-65-cert-v01\@golang.org
   | ssh-mldsa-87-cert-v01\@golang.org
+  | sk-mldsa44-cert-v01\@openssh.com
+  | sk-mldsa65-cert-v01\@openssh.com
+  | sk-mldsa87-cert-v01\@openssh.com
   | ssh-rsa
   | ssh-dss
   | ssh-mldsa-44
   | ssh-mldsa-65
   | ssh-mldsa-87
+  | sk-mldsa44\@openssh.com
+  | sk-mldsa65\@openssh.com
+  | sk-mldsa87\@openssh.com
 
 SHA-1 RSA host key algorithms are only offered when explicitly listed in
 the client or server ``server_host_key_algs`` option, even when an RSA key

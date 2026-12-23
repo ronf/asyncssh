@@ -27,9 +27,10 @@ from unittest.mock import patch
 
 import asyncssh
 from asyncssh.asn1 import der_encode, der_decode
-from asyncssh.crypto import ECDSAPrivateKey, EdDSAPrivateKey
+from asyncssh.crypto import ECDSAPrivateKey, EdDSAPrivateKey, MLDSAPrivateKey
 from asyncssh.packet import Byte, UInt32
 from asyncssh.sk import SSH_SK_ECDSA, SSH_SK_ECDSA_P384, SSH_SK_ED25519
+from asyncssh.sk import SSH_SK_MLDSA44, SSH_SK_MLDSA65, SSH_SK_MLDSA87
 from asyncssh.sk import SSH_SK_USER_PRESENCE_REQD
 from asyncssh.sk import SSH_SK_USER_VERIFICATION_REQD
 from asyncssh.sk import sk_available, sk_webauthn_prefix
@@ -42,6 +43,10 @@ _ecdsa_curves = {
     SSH_SK_ECDSA: (b'nistp256', 'sha256'),
     SSH_SK_ECDSA_P384: (b'nistp384', 'sha384')
 }
+
+_mldsa_dimensions = {SSH_SK_MLDSA44: b'mldsa-44',
+                     SSH_SK_MLDSA65: b'mldsa-65',
+                     SSH_SK_MLDSA87: b'mldsa-87'}
 
 _user_verified = False
 
@@ -76,6 +81,8 @@ class _CredentialData:
     def __init__(self, alg, public_value, key_handle):
         if alg == SSH_SK_ED25519:
             self.public_key = {-2: public_value}
+        elif alg in _mldsa_dimensions:
+            self.public_key = {-1: public_value}
         else:
             size = len(public_value) // 2
             self.public_key = {-2: public_value[1:size+1],
@@ -160,6 +167,8 @@ class _CtapStub:
         if alg in _ecdsa_curves:
             curve_id, _ = _ecdsa_curves[alg]
             key: Any = ECDSAPrivateKey.generate(curve_id)
+        elif alg in _mldsa_dimensions:
+            key = MLDSAPrivateKey.generate(_mldsa_dimensions[alg])
         else:
             key = EdDSAPrivateKey.generate(b'ed25519')
 
@@ -177,6 +186,10 @@ class _CtapStub:
             curve_id, hash_alg = _ecdsa_curves[alg]
             key: Any = ECDSAPrivateKey.construct(
                 curve_id, public_value, int.from_bytes(private_value, 'big'))
+        elif alg in _mldsa_dimensions:
+            key = MLDSAPrivateKey.construct(_mldsa_dimensions[alg],
+                                            private_value)
+            hash_alg = ''
         else:
             key = EdDSAPrivateKey.construct(b'ed25519', private_value)
             hash_alg = None

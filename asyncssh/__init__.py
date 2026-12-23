@@ -122,7 +122,7 @@ from .subprocess import SSHSubprocessReadPipe, SSHSubprocessWritePipe
 from .subprocess import SSHSubprocessProtocol, SSHSubprocessTransport
 
 # Register public key and key exchange algorithms, in order of preference
-for _module_name, *_args in (('hybrid',), ('mldsa',),
+for _module_name, *_args in (('hybrid',), ('mldsa',), ('sk_mldsa',),
                              ('sk_ecdsa', 'nistp384'), ('sk_eddsa',),
                              ('sk_ecdsa', 'nistp256'),
                              ('eddsa', 'ed448'),
