@@ -519,6 +519,15 @@ class _ChannelServer(Server):
             data = '\xff\xff'.encode()
             stdin.channel.send_packet(MSG_CHANNEL_DATA, String(data[:3]))
             stdin.channel.send_packet(MSG_CHANNEL_DATA, String(data[3:]))
+        elif action == 'partial_unicode_with_stderr':
+            data = '\xff\xff'.encode()
+            datatype = UInt32(asyncssh.EXTENDED_DATA_STDERR)
+            stdin.channel.send_packet(MSG_CHANNEL_DATA, String(data[:3]))
+            stdin.channel.send_packet(MSG_CHANNEL_EXTENDED_DATA,
+                                      datatype, String(data[:1]))
+            stdin.channel.send_packet(MSG_CHANNEL_DATA, String(data[3:]))
+            stdin.channel.send_packet(MSG_CHANNEL_EXTENDED_DATA,
+                                      datatype, String(data[1:2]))
         elif action == 'partial_unicode_at_eof':
             data = '\xff\xff'.encode()
             stdin.channel.send_packet(MSG_CHANNEL_DATA, String(data[:3]))
@@ -581,7 +590,7 @@ class _ChannelServer(Server):
         return username not in {'guest', 'conn_close_startup',
                                 'conn_close_open', 'close', 'echo',
                                 'no_channels', 'no_pty', 'request_pty',
-                                'task_error'}
+                                'task_error', 'utf16'}
 
     def session_requested(self):
         """Handle a request to create a new session"""
@@ -597,6 +606,9 @@ class _ChannelServer(Server):
             elif username == 'conn_close_open':
                 return (channel, self._conn_close())
             elif username in {'close', 'echo', 'task_error'}:
+                return (channel, _EchoServerSession())
+            elif username == 'utf16':
+                channel.set_encoding('utf-16')
                 return (channel, _EchoServerSession())
             elif username in {'request_pty', 'no_pty'}:
                 return (channel, _PTYServerSession())
@@ -2009,6 +2021,29 @@ class _TestChannel(ServerTestCase):
 
             result = ''.join(session.recv_buf[None])
             self.assertEqual(result, '\xff\xff')
+
+    @asynctest
+    async def test_partial_unicode_with_stderr(self):
+        """Test receiving stderr data within a split Unicode character"""
+
+        async with self.connect() as conn:
+            chan, session = await _create_session(
+                conn, 'partial_unicode_with_stderr')
+
+            await chan.wait_closed()
+
+            self.assertIsNone(session.exc)
+            self.assertEqual(''.join(session.recv_buf[None]), '\xff\xff')
+
+            result = ''.join(session.recv_buf[asyncssh.EXTENDED_DATA_STDERR])
+            self.assertEqual(result, '\xff')
+
+    @asynctest
+    async def test_utf16_stdout_and_stderr(self):
+        """Test a UTF-16 round trip over both stdout and stderr"""
+
+        async with self.connect(username='utf16') as conn:
+            await self._check_session(conn, encoding='utf-16')
 
     @asynctest
     async def test_partial_unicode_at_eof(self):
