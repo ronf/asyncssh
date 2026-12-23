@@ -216,6 +216,46 @@ class _TestAuthorizedKeys(TempDirTestCase):
                                             '1.2.3.4', None, False)
                 self.assertEqual(result, expected)
 
+    def test_cert_command(self):
+        """Test matching command option against certificate forced command"""
+
+        tests = (
+            ('No commands', ('cert-authority',), None, 0),
+            ('Only certificate command', ('cert-authority',), 'cmd1', 0),
+            ('Only entry command',
+             ('cert-authority,command="cmd1"',), None, 0),
+            ('Identical commands',
+             ('cert-authority,command="cmd1"',), 'cmd1', 0),
+            ('Different commands',
+             ('cert-authority,command="cmd1"',), 'cmd2', None),
+            ('Different case',
+             ('cert-authority,command="cmd1"',), 'CMD1', None),
+            ('Empty certificate command',
+             ('cert-authority,command="cmd1"',), '', None),
+            ('Empty entry command',
+             ('cert-authority,command=""',), 'cmd1', None),
+            ('Match in later entry',
+             ('cert-authority,command="cmd1"',
+              'cert-authority,command="cmd2"'), 'cmd2', 1)
+        )
+
+        for msg, keys, cert_command, match in tests:
+            with self.subTest(msg):
+                auth_keys = self.build_keys(keys)
+                result = auth_keys.validate(self.imported_keylist[1],
+                                            '1.2.3.4', '1.2.3.4', ca=True,
+                                            cert_command=cert_command)
+
+                if match is None:
+                    self.assertIsNone(result)
+                else:
+                    expected = self.build_keys([keys[match]]).validate(
+                        self.imported_keylist[1], '1.2.3.4', '1.2.3.4',
+                        ca=True)
+
+                    self.assertIsNotNone(result)
+                    self.assertEqual(result, expected)
+
     def test_escaped_quotes_before_restriction(self):
         """Test options after a value with an escaped quote are enforced"""
 

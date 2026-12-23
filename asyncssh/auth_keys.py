@@ -232,8 +232,16 @@ class _SSHAuthorizedKeyEntry(OptionsParser):
 
     def match_options(self, client_host: str, client_addr: str,
                       cert_principals: Optional[Sequence[str]],
-                      cert_subject: Optional['X509Name'] = None) -> bool:
-        """Match "expiry-time", "from", "principals" and "subject" options"""
+                      cert_subject: Optional['X509Name'] = None,
+                      cert_command: Optional[str] = None) -> bool:
+        """Match options which restrict when an entry can be used
+
+           This matches the "expiry-time", "from", "principals", and
+           "subject" options. As in OpenSSH, it also requires "command"
+           to be identical to the forced command in a certificate when
+           both are present.
+
+        """
 
         expiry_time = cast(Optional[int], self.options.get('expiry-time'))
 
@@ -265,6 +273,12 @@ class _SSHAuthorizedKeyEntry(OptionsParser):
             if not all(pattern.matches(cert_subject)
                        for pattern in subject_patterns):
                 return False
+
+        command = cast(Optional[str], self.options.get('command'))
+
+        if (cert_command is not None and command is not None and
+                cert_command != command):
+            return False
 
         return True
 
@@ -307,13 +321,16 @@ class SSHAuthorizedKeys:
 
     def validate(self, key: SSHKey, client_host: str, client_addr: str,
                  cert_principals: Optional[Sequence[str]] = None,
-                 ca: bool = False) -> Optional[_EntryOptions]:
+                 ca: bool = False,
+                 cert_command: Optional[str] = None) -> \
+                     Optional[_EntryOptions]:
         """Return whether a public key or CA is valid for authentication"""
 
         for entry in self._ca_entries if ca else self._user_entries:
             if (entry.key == key and
                     entry.match_options(client_host, client_addr,
-                                        cert_principals)):
+                                        cert_principals,
+                                        cert_command=cert_command)):
                 return entry.options
 
         return None

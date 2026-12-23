@@ -7254,9 +7254,12 @@ class SSHServerConnection(SSHConnection):
         options: Optional[_KeyOrCertOptions] = None
 
         if self._authorized_client_keys:
+            cert_command = cast(Optional[str],
+                                cert.options.get('force-command'))
+
             options = self._authorized_client_keys.validate(
-                cert.signing_key, self._peer_host,
-                self._peer_addr, cert.principals, ca=True)
+                cert.signing_key, self._peer_host, self._peer_addr,
+                cert.principals, ca=True, cert_command=cert_command)
 
         if options is None:
             result = self._owner.validate_ca_key(username, cert.signing_key)

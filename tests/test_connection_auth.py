@@ -3007,6 +3007,53 @@ class _TestCertAuthorityPrincipals(_CheckCertPrincipals, ServerTestCase):
         return await cls.create_server(server_factory)
 
 
+class _TestCertAuthorityCommand(ServerTestCase):
+    """Unit tests for cert-authority with a command option"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server with a command in a cert-authority entry"""
+
+        def server_factory():
+            """Return an SSH server with a command in a cert-authority entry"""
+
+            with open('ckey.pub') as f:
+                authorized_keys = asyncssh.import_authorized_keys(
+                    'cert-authority,command="allowed" ' + f.read())
+
+            return _PublicKeyServer(authorized_keys=authorized_keys)
+
+        return await cls.create_server(server_factory)
+
+    async def _connect_cert(self, force_command):
+        """Connect using a user certificate with the given forced command"""
+
+        ckey = asyncssh.read_private_key('ckey')
+        key = asyncssh.generate_private_key('ecdsa-sha2-nistp256')
+        cert = ckey.generate_user_certificate(key, 'name', principals=['ckey'],
+                                              force_command=force_command)
+
+        return await self.connect(username='ckey', client_keys=[(key, cert)],
+                                  agent_path=None)
+
+    @asynctest
+    async def test_command_match(self):
+        """Test certificate with an identical or no forced command"""
+
+        for force_command in (None, 'allowed'):
+            with self.subTest(force_command=force_command):
+                async with await self._connect_cert(force_command):
+                    pass
+
+    @asynctest
+    async def test_command_mismatch(self):
+        """Test certificate with a different forced command being rejected"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with await self._connect_cert('other'):
+                pass # pragma: no cover
+
+
 class _TestValidateCAKeyPrincipals(_CheckCertPrincipals, ServerTestCase):
     """Unit tests for user certificate principals with validate_ca_key"""
 

@@ -1976,8 +1976,10 @@ X11-forwarding, agent-forwarding, pty, and port-forwarding options
 which grant permissions again after restrict, enforcement of
 no-touch-required and verify-required options for security keys and of
 the touch-required and no-verify-required options which override them,
-and support for command and environment options. As in OpenSSH, option
-names are case-insensitive and when options enabling and disabling the
+and support for command and environment options. If a cert-authority
+entry has a command option and a user certificate has a force-command
+option, the entry only matches if the two commands are identical. As in
+OpenSSH, option names are case-insensitive and when options enabling and disabling the
 same permission or requirement are both present, the last one is used.
 
 Unlike OpenSSH, entries with options AsyncSSH doesn't recognize are
