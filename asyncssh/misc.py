@@ -55,6 +55,7 @@ _pywin32_available = False
 if sys.platform == 'win32': # pragma: cover only win32
     try:
         import msvcrt
+        import pywintypes
         import win32file
         import winioctlcon
         _pywin32_available = True
@@ -390,10 +391,36 @@ if sys.platform == 'win32' and _pywin32_available: # pragma: cover only win32
 
         win32file.DeviceIoControl(handle, winioctlcon.FSCTL_SET_SPARSE,
                                   b'', 0, None)
+
+    def truncate_file(file: Union[int, bytes, FilePath], size: int) -> None:
+        """Set the size of a file, extending it without writing zeros"""
+
+        # On Windows, os.truncate() extends a file by writing zeros to it,
+        # which allocates space for them even when the file is sparse
+
+        if isinstance(file, int):
+            try:
+                win32file.SetFileInformationByHandle(
+                    msvcrt.get_osfhandle(file),
+                    win32file.FileEndOfFileInfo, size)
+            except pywintypes.error as exc:
+                raise OSError(0, exc.strerror, None, exc.winerror) from None
+        else:
+            fd = os.open(file, os.O_WRONLY)
+
+            try:
+                truncate_file(fd, size)
+            finally:
+                os.close(fd)
 else:
     # pylint: disable-next=unused-argument
     def make_sparse_file(file_obj: IO[bytes]) -> None:
         """Sparse files are automatically enabled on non-Windows systems"""
+
+    def truncate_file(file: Union[int, bytes, FilePath], size: int) -> None:
+        """Set the size of a file"""
+
+        os.truncate(file, size)
 
 
 def _parse_units(value: str, suffixes: Mapping[str, int], label: str) -> float:

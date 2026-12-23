@@ -24,6 +24,7 @@
 
 import asyncio
 from contextlib import aclosing
+from copy import copy
 import errno
 from fnmatch import fnmatchcase
 import inspect
@@ -110,7 +111,7 @@ from .logging import SSHLogger
 from .misc import BytesOrStr, Error, FilePath, MaybeAwait, OptExcInfo, Record
 from .misc import ConnectionLost
 from .misc import async_context_manager, get_symbol_names, hide_empty
-from .misc import make_sparse_file, plural
+from .misc import make_sparse_file, plural, truncate_file
 
 from .packet import Boolean, Byte, String, UInt16, UInt32, UInt64
 from .packet import PacketDecodeError, SSHPacket, SSHPacketLogger
@@ -196,6 +197,10 @@ _COPY_DATA_BLOCK_SIZE = 256*1024                    # 256 KiB
 # Limit on nested directories in recursive copies, to avoid running out
 # of stack space when a server returns endlessly nested directories
 _MAX_COPY_DIR_DEPTH = 128
+
+# Limit on the length of paths to resolve, as the time needed to do this
+# grows with the square of the number of path components
+_MAX_RESOLVE_PATH_LEN = 32*1024                     # 32 KiB
 
 _MAX_SFTP_REQUESTS = 128
 _MAX_READDIR_NAMES = 128
@@ -667,6 +672,13 @@ def _from_local_path(path: _SFTPPath) -> bytes:
     return path
 
 
+def _check_resolve_path_len(path: Union[bytes, _LocalPath]) -> None:
+    """Confirm a path isn't too long to resolve"""
+
+    if len(path) > _MAX_RESOLVE_PATH_LEN:
+        raise OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG))
+
+
 def _local_realpath(path: _LocalPath) -> _LocalPath:
     """Return the canonical form of a local path for comparison
 
@@ -677,6 +689,8 @@ def _local_realpath(path: _LocalPath) -> _LocalPath:
        resolved again and the remaining components are appended to it.
 
     """
+
+    _check_resolve_path_len(path)
 
     path = os.path.realpath(path)
 
@@ -739,6 +753,8 @@ def _resolve_local_symlink(linkpath: bytes, target: bytes) -> _LocalPath:
 
     """
 
+    _check_resolve_path_len(target)
+
     if sys.platform == 'win32': # pragma: cover only win32
         target = target.replace(b'\\', b'/')
 
@@ -800,7 +816,7 @@ def _setstat(path: Union[int, _SFTPPath], attrs: 'SFTPAttrs', *,
 
     if attrs.size is not None:
         if follow_symlinks:
-            os.truncate(path, attrs.size)
+            truncate_file(path, attrs.size)
         else:
             errors.append('size')
 
@@ -6923,6 +6939,7 @@ class SFTPServerHandler(SFTPHandler):
 
         for cpath in compose_paths:
             path = posixpath.join(path, cpath)
+            _check_resolve_path_len(path)
 
         result = self._server.realpath(path)
 
@@ -8355,6 +8372,14 @@ class SFTPServer:
         file_obj.flush()
 
         if sys.platform == 'win32': # pragma: cover only win32
+            # Set the size using the open file, but other attributes can
+            # only be set by name
+            if attrs.size is not None:
+                truncate_file(file_obj.fileno(), attrs.size)
+
+                attrs = copy(attrs)
+                attrs.size = None
+
             _setstat(file_obj.name, attrs)
         else:
             _setstat(file_obj.fileno(), attrs)

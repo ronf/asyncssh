@@ -393,6 +393,75 @@ class _UpstreamForwardingServer(Server):
         return self._upstream_conn
 
 
+class _TestTunTapKeyOptions(ServerTestCase):
+    """Unit tests for authorized_keys options limiting TUN/TAP requests"""
+
+    _client_keys: Dict[str, Any] = {}
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server with authorized_keys options"""
+
+        entries = []
+
+        for options in ('no-port-forwarding', 'cert-authority',
+                        'RESTRICT', 'restrict,port-forwarding',
+                        'restrict,tunnel="33"', 'cert-authority,restrict'):
+            key = asyncssh.generate_private_key('ssh-ed25519')
+            pubkey = key.export_public_key().decode()
+
+            if options.startswith('cert-authority'):
+                cert = key.generate_user_certificate(key, 'cert',
+                                                     principals=['ckey'])
+                cls._client_keys[options] = (key, cert)
+            else:
+                cls._client_keys[options] = key
+
+            entries.append(options + ' ' + pubkey)
+
+        return await cls.create_server(
+            _TunTapServer, authorized_client_keys=
+                asyncssh.import_authorized_keys(''.join(entries)))
+
+    def _connect_key(self, options):
+        """Connect using the client key with the specified options"""
+
+        return self.connect(username='ckey', agent_path=None,
+                            client_keys=[self._client_keys[options]])
+
+    @asynctest
+    async def test_tunnel_allowed(self):
+        """Test tunnels are allowed without the restrict option"""
+
+        for options in ('no-port-forwarding', 'cert-authority'):
+            async with self._connect_key(options) as conn:
+                for open_func in (conn.open_tun, conn.open_tap):
+                    with self.subTest(options=options,
+                                      func=open_func.__name__):
+                        reader, writer = await open_func(33)
+                        writer.write(b'123')
+                        self.assertEqual((await reader.read()), b'123')
+                        writer.close()
+
+    @asynctest
+    async def test_restrict(self):
+        """Test restrict option disabling tunnels"""
+
+        for options in ('RESTRICT', 'restrict,port-forwarding',
+                        'restrict,tunnel="33"', 'cert-authority,restrict'):
+            async with self._connect_key(options) as conn:
+                for open_func in (conn.open_tun, conn.open_tap):
+                    with self.subTest(options=options,
+                                      func=open_func.__name__):
+                        with self.assertRaises(
+                                asyncssh.ChannelOpenError) as exc:
+                            await open_func(33)
+
+                        self.assertEqual(
+                            exc.exception.code,
+                            asyncssh.OPEN_ADMINISTRATIVELY_PROHIBITED)
+
+
 @skipIf(sys.platform == 'win32', 'skip TUN/TAP tests on Windows')
 @patch_tuntap
 class _TestTunTap(ServerTestCase):

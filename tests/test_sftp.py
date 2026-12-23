@@ -863,6 +863,20 @@ class _CheckSFTP(ServerTestCase):
         if utime is not None:
             os.utime(name, utime)
 
+    def _create_trailing_hole(self, name, data=(), offsets=(0,)):
+        """Create a 32 MB test file which ends in a hole"""
+
+        # APFS doesn't leave holes for gaps of 16 MB or less
+
+        self._create_file(name, data, offsets)
+
+        # Extending with truncate() writes zeros on Windows, so write past
+        # the end of the hole and then shorten the file
+        with open(name, 'r+b') as f:
+            f.seek(64*1024*1024)
+            f.write(b'\0')
+            f.truncate(32*1024*1024)
+
     def _check_attr(self, name1, name2, follow_symlinks, check_atime):
         """Check if attributes on two files are equal"""
 
@@ -2158,6 +2172,20 @@ class _TestSFTP(_CheckSFTP):
                 self.assertEqual(localf.read(), '0123456789')
         finally:
             remove('file')
+
+    @sftp_test
+    async def test_truncate_extend(self, sftp):
+        """Test extending a file with a hole"""
+
+        try:
+            self._create_file('file', 'data')
+            self._create_trailing_hole('expected', 'data')
+
+            await sftp.truncate('file', 32*1024*1024)
+            self._check_file('file', 'expected')
+            await self._check_sparse_file('file', 'expected')
+        finally:
+            remove('file expected')
 
     @unittest.skipIf(sys.platform == 'win32', 'skip chown tests on Windows')
     @sftp_test
@@ -3856,6 +3884,37 @@ class _TestSFTP(_CheckSFTP):
             remove('file')
 
     @sftp_test
+    async def test_file_truncate_extend(self, sftp):
+        """Test extending an open file with a hole"""
+
+        try:
+            self._create_file('file', 'data')
+            self._create_trailing_hole('expected', 'data')
+
+            async with sftp.open('file', 'r+b') as f:
+                await f.truncate(32*1024*1024)
+
+            self._check_file('file', 'expected')
+            await self._check_sparse_file('file', 'expected')
+        finally:
+            remove('file expected')
+
+    @sftp_test
+    async def test_file_truncate_read_only(self, sftp):
+        """Test truncating a file opened as read-only"""
+
+        try:
+            self._create_file('file', 'data')
+
+            async with sftp.open('file', 'rb') as f:
+                with self.assertRaises(SFTPError):
+                    await f.truncate(2)
+
+            self.assertEqual(os.path.getsize('file'), 4)
+        finally:
+            remove('file')
+
+    @sftp_test
     async def test_file_utime(self, sftp):
         """Test changing access and modify times on an open file"""
 
@@ -5205,6 +5264,24 @@ class _TestSFTPChroot(_CheckSFTP):
             await sftp.realpath('.', check=99)
 
     @sftp_test
+    async def test_chroot_realpath_too_long(self, sftp):
+        """Test canonicalizing a path which is too long"""
+
+        with self.assertRaises(SFTPFailure):
+            await sftp.realpath('a/' * 20000)
+
+    @sftp_test_v6
+    async def test_chroot_realpath_too_long_v6(self, sftp):
+        """Test canonicalizing paths which are too long when composed"""
+
+        with self.assertRaises(SFTPInvalidFilename):
+            await sftp.realpath('a/' * 20000)
+
+        # Make sure composing stops before a later absolute path is reached
+        with self.assertRaises(SFTPInvalidFilename):
+            await sftp.realpath('.', *(20000 * ['a']), '/')
+
+    @sftp_test
     async def test_getcwd_and_chdir(self, sftp):
         """Test changing directory on an SFTP server with a changed root"""
 
@@ -5281,6 +5358,16 @@ class _TestSFTPChroot(_CheckSFTP):
             self._check_link('chroot/link2', 'file')
         finally:
             remove('chroot/link1 chroot/link2')
+
+    @sftp_test
+    async def test_chroot_symlink_too_long(self, sftp):
+        """Test a symlink target too long to resolve with a changed root"""
+
+        with patch('os.path.realpath') as realpath:
+            with self.assertRaises(SFTPFailure):
+                await sftp.symlink('a/' * 20000, 'link')
+
+        realpath.assert_not_called()
 
     @sftp_test
     async def test_chroot_rename_symlink_outside(self, sftp):
@@ -8518,6 +8605,27 @@ class _TestSFTPSymlinkTraversal(_CheckSFTP):
             await sftp.get('src', 'dst', recurse=True)
 
             self.assertTrue(os.path.islink('dst/good'))
+        finally:
+            remove('src dst')
+
+    @sftp_test
+    async def test_symlink_target_too_long_rejected(self, sftp):
+        """A symlink target too long to resolve must be rejected"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.mkdir('src')
+            os.symlink('file1', 'src/link')
+
+            with patch.object(SFTPServer, 'readlink',
+                              return_value=b'../' * 20000):
+                with self.assertRaises(OSError) as exc:
+                    await sftp.get('src', 'dst', recurse=True)
+
+            self.assertEqual(exc.exception.errno, errno.ENAMETOOLONG)
+            self.assertFalse(os.path.lexists('dst/link'))
         finally:
             remove('src dst')
 

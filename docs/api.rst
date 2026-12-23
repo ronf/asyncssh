@@ -1973,7 +1973,8 @@ from, principals, and expiry-time options to restrict key matching,
 enforcement of restrict, no-X11-forwarding, no-agent-forwarding, no-pty,
 no-port-forwarding, permitlisten, and permitopen options and of the
 X11-forwarding, agent-forwarding, pty, and port-forwarding options
-which grant permissions again after restrict, enforcement of
+which grant permissions again after restrict, rejection of TUN/TAP
+tunnel requests when restrict is specified, enforcement of
 no-touch-required and verify-required options for security keys and of
 the touch-required and no-verify-required options which override them,
 and support for command and environment options. If a cert-authority
