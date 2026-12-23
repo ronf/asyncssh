@@ -282,6 +282,14 @@ class SFTPFileProtocol(Protocol):
         """Return file ranges containing data"""
         ...
 
+    async def stat(self) -> 'SFTPAttrs':
+        """Get attributes of the local file"""
+        ...
+
+    async def truncate(self, size: int) -> None:
+        """Set the size of the local file"""
+        ...
+
     async def read(self, size: int, offset: int) -> bytes:
         """Read data from the local file"""
         ...
@@ -1136,6 +1144,8 @@ class _SFTPFileCopier(_SFTPParallelIO[int]):
             else:
                 ranges = _request_nonsparse_range(0, self._total_bytes)
 
+            data_end = 0
+
             if self._srcfs == self._dstfs and \
                     isinstance(self._srcfs, SFTPClient) and \
                     self._srcfs.supports_remote_copy:
@@ -1145,6 +1155,7 @@ class _SFTPFileCopier(_SFTPParallelIO[int]):
                         cast(SFTPClientFile, self._dst),
                         offset, length, offset)
 
+                    data_end = offset + length
                     self._bytes_copied += length
 
                     if self._progress_handler:
@@ -1153,6 +1164,8 @@ class _SFTPFileCopier(_SFTPParallelIO[int]):
                                                self._total_bytes)
             else:
                 async for self._offset, self._bytes_left in ranges:
+                    data_end = self._offset + self._bytes_left
+
                     async with aclosing(self.iter()) as results:
                         async for _, datalen in results:
                             self._bytes_copied += datalen
@@ -1170,6 +1183,20 @@ class _SFTPFileCopier(_SFTPParallelIO[int]):
                     setattr(exc, 'offset', self._bytes_copied)
 
                     raise exc
+
+            if self._sparse and data_end < self._total_bytes:
+                # Extend the file over a trailing hole, unless the source
+                # was truncated after its size was read
+                attrs = await self._src.stat()
+                end = min(attrs.size or 0, self._total_bytes)
+
+                if data_end < end:
+                    try:
+                        await self._dst.truncate(end)
+                    except (OSError, SFTPError):
+                        # Not all servers allow a file to be extended this
+                        # way, so fall back to writing the last byte
+                        await self._dst.write(b'\0', end - 1)
         finally:
             if self._src: # pragma: no branch
                 await self._src.close()
@@ -8738,6 +8765,17 @@ class LocalFile:
         """Return data ranges containing data in a local file"""
 
         return _request_ranges(self._file, offset, length)
+
+    async def stat(self) -> SFTPAttrs:
+        """Get attributes of the local file"""
+
+        return SFTPAttrs.from_local(os.fstat(self._file.fileno()))
+
+    async def truncate(self, size: int) -> None:
+        """Set the size of the local file"""
+
+        self._file.flush()
+        truncate_file(self._file.fileno(), size)
 
     async def read(self, size: int, offset: int) -> bytes:
         """Read data from the local file"""

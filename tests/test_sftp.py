@@ -351,6 +351,15 @@ class _TruncateSFTPServer(SFTPServer):
         return super().read(file_obj, offset, size)
 
 
+class _FixedSizeSFTPServer(SFTPServer):
+    """Reject requests to set the size of an open file"""
+
+    async def fsetstat(self, file_obj, attrs):
+        """Return an error when setting attributes of an open file"""
+
+        raise SFTPOpUnsupported('Setting size not supported')
+
+
 class _CopyDataCheckSFTPServer(SFTPServer):
     """Limit file size and track yielding between reads"""
 
@@ -1011,6 +1020,70 @@ class _TestSFTP(_CheckSFTP):
                                         range(24, 3840, 24)))
                     await getattr(sftp, method)('src', 'dst')
                     await self._check_sparse_file('src', 'dst')
+                finally:
+                    remove('src dst')
+
+    @sftp_test
+    async def test_sparse_copy_trailing_hole(self, sftp):
+        """Test copying a sparse file which ends in a hole over SFTP"""
+
+        for method in ('get', 'put', 'copy'):
+            for offsets in ((0,), ()):
+                with self.subTest(method=method, offsets=offsets):
+                    try:
+                        # Use enough data to fill file system blocks, so
+                        # the source and destination ranges match
+                        self._create_trailing_hole('src', 65536*'x', offsets)
+                        await getattr(sftp, method)('src', 'dst')
+                        self._check_file('src', 'dst')
+                        await self._check_sparse_file('src', 'dst')
+                    finally:
+                        remove('src dst')
+
+    @unittest.skipIf(sys.platform == 'win32',
+                     'skip removing open files on Windows')
+    @sftp_test
+    async def test_sparse_copy_removed_source(self, sftp):
+        """Test copying a sparse file which is removed during the copy"""
+
+        def _remove_source(*_args):
+            remove('src')
+
+        for method in ('get', 'put', 'copy'):
+            with self.subTest(method=method):
+                try:
+                    self._create_trailing_hole('src')
+                    self._create_trailing_hole('expected')
+
+                    await getattr(sftp, method)(
+                        'src', 'dst', progress_handler=_remove_source)
+
+                    self._check_file('expected', 'dst')
+                finally:
+                    remove('src dst expected')
+
+    @sftp_test
+    async def test_sparse_copy_shrinking_source(self, sftp):
+        """Test copying a file which shrinks after its size was read"""
+
+        def _truncate_source(srcpath, *_args):
+            if srcpath.endswith(b'a'):
+                os.truncate('src/b', 4)
+
+        for method in ('get', 'put', 'copy'):
+            with self.subTest(method=method):
+                try:
+                    os.mkdir('src')
+                    os.mkdir('dst')
+                    self._create_file('src/a')
+                    self._create_file('src/b', 4096*'b')
+
+                    # Sizes of both files are read before the first copy
+                    await getattr(sftp, method)(
+                        ['src/a', 'src/b'], 'dst',
+                        progress_handler=_truncate_source)
+
+                    self._check_file('src/b', 'dst/b')
                 finally:
                     remove('src dst')
 
@@ -6369,6 +6442,29 @@ class _TestSFTPEOFDuringCopy(_CheckSFTP):
                 await sftp.get('src', 'dst', sparse=False)
         finally:
             remove('src dst')
+
+
+class _TestSFTPFixedSize(_CheckSFTP):
+    """Unit test for SFTP server which can't set the size of open files"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SFTP server which rejects setting the size of files"""
+
+        return await cls.create_server(sftp_factory=_FixedSizeSFTPServer)
+
+    @sftp_test
+    async def test_sparse_copy_trailing_hole(self, sftp):
+        """Test copying a sparse file which ends in a hole"""
+
+        for method in ('put', 'copy'):
+            with self.subTest(method=method):
+                try:
+                    self._create_trailing_hole('src')
+                    await getattr(sftp, method)('src', 'dst')
+                    self._check_file('src', 'dst')
+                finally:
+                    remove('src dst')
 
 
 class _TestSFTPCopyData(_CheckSFTP):
