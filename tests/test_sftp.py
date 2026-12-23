@@ -1001,6 +1001,52 @@ class _TestSFTP(_CheckSFTP):
                     remove('src dst')
 
     @sftp_test
+    async def test_sparse_copy_trailing_hole(self, sftp):
+        """Test copying a sparse file which ends in a hole over SFTP"""
+
+        for method in ('get', 'put', 'copy'):
+            for offsets in ((0,), ()):
+                with self.subTest(method=method, offsets=offsets):
+                    try:
+                        self._create_file('src', offsets=offsets)
+
+                        # Extending with truncate() writes zeros on Windows
+                        with open('src', 'r+b') as f:
+                            f.seek(2*1024*1024)
+                            f.write(b'\0')
+                            f.truncate(1024*1024)
+
+                        await getattr(sftp, method)('src', 'dst')
+                        self._check_file('src', 'dst')
+                    finally:
+                        remove('src dst')
+
+    @sftp_test
+    async def test_sparse_copy_shrinking_source(self, sftp):
+        """Test copying a file which shrinks after its size was read"""
+
+        def _truncate_source(srcpath, *_args):
+            if srcpath.endswith(b'a'):
+                os.truncate('src/b', 4)
+
+        for method in ('get', 'put', 'copy'):
+            with self.subTest(method=method):
+                try:
+                    os.mkdir('src')
+                    os.mkdir('dst')
+                    self._create_file('src/a')
+                    self._create_file('src/b', 4096*'b')
+
+                    # Sizes of both files are read before the first copy
+                    await getattr(sftp, method)(
+                        ['src/a', 'src/b'], 'dst',
+                        progress_handler=_truncate_source)
+
+                    self._check_file('src/b', 'dst/b')
+                finally:
+                    remove('src dst')
+
+    @sftp_test
     async def test_empty_request_range(self, sftp):
         """Test getting ranges from an empty file"""
 
