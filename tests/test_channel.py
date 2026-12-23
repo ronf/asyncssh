@@ -522,6 +522,24 @@ class _ChannelServer(Server):
         elif action == 'partial_unicode_at_eof':
             data = '\xff\xff'.encode()
             stdin.channel.send_packet(MSG_CHANNEL_DATA, String(data[:3]))
+        elif action == 'partial_unicode_interleaved':
+            data = '\u20ac'.encode()
+            stdin.channel.send_packet(MSG_CHANNEL_DATA, String(data[:2]))
+            stdin.channel.send_packet(MSG_CHANNEL_EXTENDED_DATA,
+                                      UInt32(asyncssh.EXTENDED_DATA_STDERR),
+                                      String(data[:1]))
+            stdin.channel.send_packet(MSG_CHANNEL_DATA, String(data[2:]))
+            stdin.channel.send_packet(MSG_CHANNEL_EXTENDED_DATA,
+                                      UInt32(asyncssh.EXTENDED_DATA_STDERR),
+                                      String(data[1:]))
+        elif action == 'partial_unicode_stderr_at_eof':
+            stdin.channel.send_packet(MSG_CHANNEL_EXTENDED_DATA,
+                                      UInt32(asyncssh.EXTENDED_DATA_STDERR),
+                                      String('\u20ac'.encode()[:2]))
+        elif action == 'stateful_encoding':
+            stdin.channel.set_encoding('utf-16')
+            stdout.write('out')
+            stderr.write('err')
         elif action == 'unicode_error':
             stdin.channel.send_packet(MSG_CHANNEL_DATA, String(b'\xff'))
         elif action == 'large_data':
@@ -2020,6 +2038,48 @@ class _TestChannel(ServerTestCase):
 
             await chan.wait_closed()
             self.assertIsInstance(session.exc, asyncssh.ProtocolError)
+
+    @asynctest
+    async def test_partial_unicode_interleaved(self):
+        """Test partial Unicode data interleaved on stdout and stderr"""
+
+        async with self.connect() as conn:
+            chan, session = await _create_session(
+                conn, 'partial_unicode_interleaved')
+
+            await chan.wait_closed()
+
+            self.assertIsNone(session.exc)
+
+            for datatype in (None, asyncssh.EXTENDED_DATA_STDERR):
+                result = ''.join(session.recv_buf[datatype])
+                self.assertEqual(result, '\u20ac')
+
+    @asynctest
+    async def test_partial_unicode_stderr_at_eof(self):
+        """Test receiving partial Unicode data on stderr and then EOF"""
+
+        async with self.connect() as conn:
+            chan, session = await _create_session(
+                conn, 'partial_unicode_stderr_at_eof')
+
+            await chan.wait_closed()
+            self.assertIsInstance(session.exc, asyncssh.ProtocolError)
+
+    @asynctest
+    async def test_stateful_encoding(self):
+        """Test stdout and stderr are encoded independently"""
+
+        async with self.connect() as conn:
+            chan, session = await _create_session(
+                conn, 'stateful_encoding', encoding=None)
+
+            await chan.wait_closed()
+
+            for datatype, expected in (
+                    (None, 'out'), (asyncssh.EXTENDED_DATA_STDERR, 'err')):
+                result = b''.join(session.recv_buf[datatype])
+                self.assertEqual(result, expected.encode('utf-16'))
 
     @asynctest
     async def test_unicode_error(self):

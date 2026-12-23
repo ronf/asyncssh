@@ -186,14 +186,19 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         self._encoding = encoding
         self._errors = errors
 
+        # Each data type is an independent stream, so partial characters
+        # and other codec state must be tracked separately for each one
+        self._encoders: Dict[DataType, codecs.IncrementalEncoder] = {}
+        self._decoders: Dict[DataType, codecs.IncrementalDecoder] = {}
+
         if encoding:
-            self._encoder: Optional[codecs.IncrementalEncoder] = \
-                codecs.getincrementalencoder(encoding)(errors)
-            self._decoder: Optional[codecs.IncrementalDecoder] = \
-                codecs.getincrementaldecoder(encoding)(errors)
-        else:
-            self._encoder = None
-            self._decoder = None
+            encoder = codecs.getincrementalencoder(encoding)
+            decoder = codecs.getincrementaldecoder(encoding)
+
+            self._encoders = {datatype: encoder(errors) for datatype in
+                              (None, *self._write_datatypes)}
+            self._decoders = {datatype: decoder(errors) for datatype in
+                              (None, *self._read_datatypes)}
 
     def get_recv_window(self) -> int:
         """Return the configured receive window for this channel"""
@@ -365,8 +370,8 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
             if self._encoding and not exc and \
                     self._recv_state in ('eof_pending', 'close_pending'):
                 try:
-                    assert self._decoder is not None
-                    self._decoder.decode(b'', True)
+                    for decoder in self._decoders.values():
+                        decoder.decode(b'', True)
                 except UnicodeDecodeError as unicode_exc:
                     raise ProtocolError(str(unicode_exc)) from None
 
@@ -397,8 +402,8 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
 
         if self._encoding:
             try:
-                assert self._decoder is not None
-                decoded_data = cast(AnyStr, self._decoder.decode(data))
+                decoded_data = cast(AnyStr,
+                                    self._decoders[datatype].decode(data))
             except UnicodeDecodeError as unicode_exc:
                 raise ProtocolError(str(unicode_exc)) from None
         else:
@@ -983,8 +988,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
             return
 
         if self._encoding:
-            assert self._encoder is not None
-            encoded_data = self._encoder.encode(cast(str, data))
+            encoded_data = self._encoders[datatype].encode(cast(str, data))
         else:
             encoded_data = cast(bytes, data)
 
