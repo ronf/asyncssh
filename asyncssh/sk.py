@@ -298,7 +298,8 @@ def sk_get_resident(application: str, user: Optional[str],
             ctap2 = Ctap2(dev)
 
             pin_protocol = PinProtocolV1()
-            pin_token = ClientPin(ctap2, pin_protocol).get_pin_token(pin)
+            pin_token = ClientPin(ctap2, pin_protocol).get_pin_token(
+                pin, ClientPin.PERMISSION.CREDENTIAL_MGMT)
             cred_mgmt = CredentialManagement(ctap2, pin_protocol, pin_token)
 
             for cred in cred_mgmt.enumerate_creds(app_hash):

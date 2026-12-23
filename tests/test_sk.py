@@ -273,6 +273,28 @@ class _TestSKAuthResidentKeys(_CheckSKAuth):
             pass
 
     @asynctest
+    async def test_load_resident_pin_permission(self):
+        """Test permission to read resident keys is requested and required"""
+
+        sk_client_pin: Any = asyncssh.sk.ClientPin
+        get_pin_token = sk_client_pin.get_pin_token
+
+        def get_default_pin_token(self, pin, _permissions):
+            """Return a PIN token without requesting any permissions"""
+
+            return get_pin_token(self, pin)
+
+        keys = asyncssh.load_resident_keys('123456')
+
+        self.assertEqual([key.public_data for key in keys],
+                         [self._privkey.public_data])
+
+        with patch.object(sk_client_pin, 'get_pin_token',
+                          get_default_pin_token):
+            with self.assertRaises(asyncssh.KeyImportError):
+                asyncssh.load_resident_keys('123456')
+
+    @asynctest
     async def test_load_resident_user_match(self):
         """Test loading resident keys matching a specific user"""
 

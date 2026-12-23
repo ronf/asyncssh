@@ -356,6 +356,9 @@ class CredentialManagement:
 
         # pylint: disable=unused-argument
 
+        if self.dev.pin_permissions != ClientPin.PERMISSION.CREDENTIAL_MGMT:
+            raise CtapError(CtapError.ERR.PIN_AUTH_INVALID)
+
         return self.dev.resident_keys
 
     def add_resident_key(self, user, cdata):
@@ -373,6 +376,7 @@ class Device:
     def __init__(self, version):
         self.version = version
         self.error = None
+        self.pin_permissions = None
         self.resident_keys = []
 
     def close(self):
@@ -382,11 +386,20 @@ class Device:
 class ClientPin:
     """Stub for unit testing U2F security device PINs"""
 
-    def __init__(self, ctap, protocol):
-        pass
+    class PERMISSION:
+        """PIN token permissions"""
 
-    def get_pin_token(self, pin):
-        """Return a PIN token"""
+        CREDENTIAL_MGMT = 4
+
+    def __init__(self, ctap, protocol):
+        # pylint: disable=unused-argument
+
+        self.dev = ctap.dev
+
+    def get_pin_token(self, pin, permissions=None):
+        """Return a PIN token with the requested permissions"""
+
+        self.dev.pin_permissions = permissions
 
         return pin
 
