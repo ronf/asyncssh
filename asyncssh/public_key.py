@@ -56,16 +56,20 @@ from .encryption import get_encryption_params, get_encryption
 from .misc import AbsTime, BytesOrStr, DefTuple, FilePath, IPNetwork
 from .misc import ip_network, parse_time, read_file, write_file
 from .misc import match_base64, wrap_base64
-from .packet import NameList, String, UInt32, UInt64
+from .packet import Byte, NameList, String, UInt32, UInt64
 from .packet import PacketDecodeError, SSHPacket
 from .pattern import WildcardPattern
 from .pbe import KeyEncryptionError, pkcs1_encrypt, pkcs8_encrypt
 from .pbe import pkcs1_decrypt, pkcs8_decrypt
-from .sk import SSH_SK_USER_PRESENCE_REQD, sk_get_resident
+from .sk import SSH_SK_USER_PRESENCE_REQD, SSH_SK_USER_VERIFICATION_REQD
+from .sk import sk_enroll, sk_get_resident, sk_sign
 
 
 _Comment = Optional[BytesOrStr]
 _CertPrincipals = Union[str, Sequence[str]]
+
+_SKPrivateKeyArgs = Tuple[bytes, str, int, bytes, bytes]
+_SKPublicKeyArgs = Tuple[bytes, str]
 
 _PubKeyAlgMap = Dict[bytes, Type['SSHKey']]
 _CertAlgMap = Dict[bytes, Tuple[Optional[Type['SSHKey']],
@@ -1507,6 +1511,162 @@ class ModernSSHKey(SSHKey):
         packet.check_end()
 
         return self._key.verify(data, sig)
+
+
+class ModernSKKey(SSHKey):
+    """Parent class for modern U2F security keys with a public value field"""
+
+    _key: ModernCryptoKey
+
+    sk_alg: int = 0
+    sk_name: str = ''
+
+    use_executor = True
+
+    def __init__(self, public_value: bytes, application: str,
+                 flags: int = 0, key_handle: Optional[bytes] = None,
+                 reserved: bytes = b''):
+        super().__init__(self.construct_public(public_value))
+
+        self._application = application
+        self._app_hash = sha256(application.encode('utf-8')).digest()
+        self._flags = flags
+        self._key_handle = key_handle
+        self._reserved = reserved
+
+    def __eq__(self, other: object) -> bool:
+        return (isinstance(other, type(self)) and
+                self._key.public_value == other._key.public_value and
+                self._application == other._application and
+                self._flags == other._flags and
+                self._key_handle == other._key_handle and
+                self._reserved == other._reserved)
+
+    def __hash__(self) -> int:
+        return hash((self._key.public_value, self._application, self._flags,
+                     self._key_handle, self._reserved))
+
+    @classmethod
+    def construct_public(cls, public_value: bytes) -> ModernCryptoKey:
+        """Construct the public key used to verify signatures"""
+
+        raise NotImplementedError
+
+    @classmethod
+    def generate(cls, algorithm: bytes, *, # type: ignore
+                 application: str = 'ssh:', user: str = 'AsyncSSH',
+                 pin: Optional[str] = None, resident: bool = False,
+                 touch_required: bool = True) -> 'ModernSKKey':
+        """Generate a new U2F private key"""
+
+        # pylint: disable=arguments-differ
+
+        flags = SSH_SK_USER_PRESENCE_REQD if touch_required else 0
+
+        public_value, key_handle = sk_enroll(cls.sk_alg, application, user,
+                                             pin, resident)
+
+        return cls(public_value, application, flags, key_handle, b'')
+
+    @classmethod
+    def make_private(cls, key_params: object) -> SSHKey:
+        """Construct a U2F private key"""
+
+        public_value, application, flags, key_handle, reserved = \
+            cast(_SKPrivateKeyArgs, key_params)
+
+        try:
+            return cls(public_value, application, flags,
+                       key_handle, reserved)
+        except ValueError:
+            raise KeyImportError(f'Invalid {cls.sk_name} private key') from None
+
+    @classmethod
+    def make_public(cls, key_params: object) -> SSHKey:
+        """Construct a U2F public key"""
+
+        public_value, application = cast(_SKPublicKeyArgs, key_params)
+
+        try:
+            return cls(public_value, application)
+        except ValueError:
+            raise KeyImportError(f'Invalid {cls.sk_name} public key') from None
+
+    @classmethod
+    def decode_ssh_private(cls, packet: SSHPacket) -> _SKPrivateKeyArgs:
+        """Decode an SSH format U2F private key"""
+
+        public_value = packet.get_string()
+        application = packet.get_string().decode('utf-8')
+        flags = packet.get_byte()
+        key_handle = packet.get_string()
+        reserved = packet.get_string()
+
+        return public_value, application, flags, key_handle, reserved
+
+    @classmethod
+    def decode_ssh_public(cls, packet: SSHPacket) -> _SKPublicKeyArgs:
+        """Decode an SSH format U2F public key"""
+
+        public_value = packet.get_string()
+        application = packet.get_string().decode('utf-8')
+
+        return public_value, application
+
+    def encode_ssh_private(self) -> bytes:
+        """Encode an SSH format U2F private key"""
+
+        return String(self._key.public_value) + self.encode_sk_params()
+
+    def encode_ssh_public(self) -> bytes:
+        """Encode an SSH format U2F public key"""
+
+        return b''.join((String(self._key.public_value),
+                         String(self._application)))
+
+    def encode_agent_cert_private(self) -> bytes:
+        """Encode U2F certificate private key data for agent"""
+
+        return self.encode_sk_params()
+
+    def encode_sk_params(self) -> bytes:
+        """Encode the U2F parameters which follow the public value"""
+
+        if self._key_handle is None:
+            raise KeyExportError('Key is not private')
+
+        return b''.join((String(self._application), Byte(self._flags),
+                         String(self._key_handle), String(self._reserved)))
+
+    def sign_ssh(self, data: bytes, sig_algorithm: bytes) -> bytes:
+        """Compute an SSH-encoded signature of the specified data"""
+
+        if self._key_handle is None:
+            raise ValueError('Key handle needed for signing')
+
+        flags, counter, sig, _ = sk_sign(data, self._application,
+                                         self._key_handle, self._flags)
+
+        return String(sig) + Byte(flags) + UInt32(counter)
+
+    def verify_ssh(self, data: bytes, sig_algorithm: bytes,
+                   packet: SSHPacket) -> bool:
+        """Verify an SSH-encoded signature of the specified data"""
+
+        sig = packet.get_string()
+        flags = packet.get_byte()
+        counter = packet.get_uint32()
+        packet.check_end()
+
+        if self._touch_required and not flags & SSH_SK_USER_PRESENCE_REQD:
+            return False
+
+        if self._verify_required and \
+                not flags & SSH_SK_USER_VERIFICATION_REQD:
+            return False
+
+        return self._key.verify(self._app_hash + Byte(flags) +
+                                UInt32(counter) + sha256(data).digest(), sig)
 
 
 class SSHCertificate:
@@ -3315,7 +3475,9 @@ def generate_private_key(alg_name: str, comment: _Comment = None,
            ecdsa-sha2-nistp521, ecdsa-sha2-1.3.132.0.10, ssh-ed25519,
            ssh-ed448, ssh-mldsa-44, ssh-mldsa-65, ssh-mldsa-87,
            ssh-mldsa44-ed25519, ssh-mldsa87-p384,
-           sk-ecdsa-sha2-nistp256\\@openssh.com, sk-ssh-ed25519\\@openssh.com
+           sk-ecdsa-sha2-nistp256\\@openssh.com, sk-ssh-ed25519\\@openssh.com,
+           sk-mldsa44\\@openssh.com, sk-mldsa65\\@openssh.com,
+           sk-mldsa87\\@openssh.com
 
        For dss keys, no parameters are supported. The key size is fixed at
        1024 bits due to the use of SHA1 signatures.

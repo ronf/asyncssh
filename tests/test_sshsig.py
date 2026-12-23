@@ -28,6 +28,7 @@ from typing import Any, Tuple
 
 import asyncssh
 
+from asyncssh.crypto import ed25519_available, mldsa_available
 from asyncssh.packet import String, UInt32
 
 from .sk_stub import sk_available, patch_sk, sk_user_verified
@@ -35,6 +36,23 @@ from .util import TempDirTestCase, get_test_key, x509_available
 
 
 _CertKeyPair = Tuple[asyncssh.SSHKey, asyncssh.SSHCertificate]
+
+_SK_MLDSA_ALGS = ('sk-mldsa44@openssh.com', 'sk-mldsa65@openssh.com',
+                  'sk-mldsa87@openssh.com')
+
+
+def _get_sk_algs():
+    """Return the security key algorithms to test"""
+
+    algs = ['sk-ecdsa-sha2-nistp256@openssh.com']
+
+    if ed25519_available: # pragma: no branch
+        algs.append('sk-ssh-ed25519@openssh.com')
+
+    if mldsa_available: # pragma: no branch
+        algs.extend(_SK_MLDSA_ALGS)
+
+    return algs
 
 
 class _TestSSHSIG(TempDirTestCase):
@@ -497,32 +515,83 @@ class _TestSSHSIG(TempDirTestCase):
     def test_sshsig_verify_required(self):
         """Test SSHSIG cert requiring user verification with an SK key"""
 
-        sk_key = get_test_key('sk-ssh-ed25519@openssh.com')
-
         data = os.urandom(256)
 
-        for verify_required in (False, True):
-            cert = self._ca_key.generate_user_certificate(
-                sk_key, 'id', principals=['principal'],
-                verify_required=verify_required)
+        for alg_name in _get_sk_algs():
+            sk_key = get_test_key(alg_name)
 
-            keypair = (sk_key, cert)
+            for verify_required in (False, True):
+                cert = self._ca_key.generate_user_certificate(
+                    sk_key, 'id', principals=['principal'],
+                    verify_required=verify_required)
 
-            allowed_signers = self._build_signers(
-                (('principal', 'cert-authority', keypair),)).encode()
+                keypair = (sk_key, cert)
 
-            for user_verified in (False, True):
-                with self.subTest(verify_required=verify_required,
-                                  user_verified=user_verified):
-                    if user_verified:
-                        with sk_user_verified():
+                allowed_signers = self._build_signers(
+                    (('principal', 'cert-authority', keypair),)).encode()
+
+                for user_verified in (False, True):
+                    with self.subTest(alg_name=alg_name,
+                                      verify_required=verify_required,
+                                      user_verified=user_verified):
+                        if user_verified:
+                            with sk_user_verified():
+                                sig = asyncssh.create_sshsig(keypair, data)
+                        else:
                             sig = asyncssh.create_sshsig(keypair, data)
-                    else:
-                        sig = asyncssh.create_sshsig(keypair, data)
+
+                        self.assertEqual(asyncssh.validate_sshsig(
+                            data, sig, 'principal', allowed_signers),
+                            user_verified or not verify_required)
+
+    @unittest.skipUnless(sk_available, 'security key support not available')
+    @patch_sk([2])
+    def test_sshsig_sk(self):
+        """Test SSHSIG signatures made with security keys"""
+
+        for alg_name in _get_sk_algs():
+            with self.subTest(alg_name=alg_name):
+                sk_key = get_test_key(alg_name)
+
+                cert = self._ca_key.generate_user_certificate(
+                    sk_key, 'id', principals=['principal'])
+
+                self._check_sshsig(sk_key)
+                self._check_sshsig((sk_key, cert))
+
+                sig = asyncssh.create_sshsig(sk_key, b'data')
+
+                for signer, data, result in (
+                        (sk_key, b'data', True),
+                        (sk_key, b'xxx', False),
+                        (self._ecdsa_keypair, b'data', False)):
+                    signers = self._build_signers((('principal', '', signer),))
 
                     self.assertEqual(asyncssh.validate_sshsig(
-                        data, sig, 'principal', allowed_signers),
-                        user_verified or not verify_required)
+                        data, sig, 'principal', signers.encode()), result)
+
+    @unittest.skipUnless(sk_available and mldsa_available,
+                         'security key ML-DSA support not available')
+    @patch_sk([2])
+    def test_sshsig_sk_mldsa_ca(self):
+        """Test SSHSIG cert signed by a CA algorithm disabled by default"""
+
+        for alg_name in _SK_MLDSA_ALGS:
+            with self.subTest(alg_name=alg_name):
+                ca_key = get_test_key(alg_name)
+
+                cert = ca_key.generate_user_certificate(
+                    self._ecdsa_keypair, 'id', principals=['principal'])
+
+                keypair = (self._ecdsa_keypair, cert)
+
+                signers = self._build_signers(
+                    (('principal', 'cert-authority', keypair),))
+
+                sig = asyncssh.create_sshsig(keypair, b'data')
+
+                self.assertFalse(asyncssh.validate_sshsig(
+                    b'data', sig, 'principal', signers.encode()))
 
     def test_sshsig(self):
         """Test creating and verifying SSHSIG signatures"""

@@ -141,6 +141,17 @@ class _RecordingAgent:
         try_remove(self._path)
 
 
+def _get_sk_algs():
+    """Return the security key algorithms to test"""
+
+    algs = ['sk-ecdsa-sha2-nistp256@openssh.com']
+
+    if mldsa_available: # pragma: no branch
+        algs.append('sk-mldsa44@openssh.com')
+
+    return algs
+
+
 class _TestAgent(AsyncTestCase):
     """Unit tests for AsyncSSH API"""
 
@@ -410,22 +421,24 @@ class _TestAgent(AsyncTestCase):
     async def test_add_sk_keys(self):
         """Test adding U2F security keys"""
 
-        key = get_test_key('sk-ecdsa-sha2-nistp256@openssh.com')
-        cert = key.generate_user_certificate(key, 'test')
+        for alg_name in _get_sk_algs():
+            with self.subTest(alg_name=alg_name):
+                key = get_test_key(alg_name)
+                cert = key.generate_user_certificate(key, 'test')
 
-        mock_agent = _Agent(Byte(SSH_AGENT_SUCCESS))
-        await mock_agent.start('mock_agent')
+                mock_agent = _Agent(Byte(SSH_AGENT_SUCCESS))
+                await mock_agent.start('mock_agent')
 
-        async with asyncssh.connect_agent('mock_agent') as agent:
-            for keypair in asyncssh.load_keypairs([key, (key, cert)]):
-                async with agent:
-                    self.assertIsNone(
-                        await cast(Any, agent).add_keys([keypair]))
+                async with asyncssh.connect_agent('mock_agent') as agent:
+                    for keypair in asyncssh.load_keypairs([key, (key, cert)]):
+                        async with agent:
+                            self.assertIsNone(
+                                await cast(Any, agent).add_keys([keypair]))
 
-            with self.assertRaises(asyncssh.KeyExportError):
-                await agent.add_keys([key.convert_to_public()])
+                    with self.assertRaises(asyncssh.KeyExportError):
+                        await agent.add_keys([key.convert_to_public()])
 
-        await mock_agent.stop()
+                await mock_agent.stop()
 
     @unittest.skipUnless(sk_available, 'security key support not available')
     @patch_sk([2])
@@ -433,19 +446,22 @@ class _TestAgent(AsyncTestCase):
     async def test_get_sk_keys(self):
         """Test getting U2F security keys"""
 
-        key = get_test_key('sk-ecdsa-sha2-nistp256@openssh.com')
-        cert = key.generate_user_certificate(key, 'test')
+        for alg_name in _get_sk_algs():
+            with self.subTest(alg_name=alg_name):
+                key = get_test_key(alg_name)
+                cert = key.generate_user_certificate(key, 'test')
 
-        mock_agent = _Agent(Byte(SSH_AGENT_IDENTITIES_ANSWER) + UInt32(2) +
-                            String(key.public_data) + String('') +
-                            String(cert.public_data) + String(''))
+                mock_agent = _Agent(Byte(SSH_AGENT_IDENTITIES_ANSWER) +
+                                    UInt32(2) + String(key.public_data) +
+                                    String('') +
+                                    String(cert.public_data) + String(''))
 
-        await mock_agent.start('mock_agent')
+                await mock_agent.start('mock_agent')
 
-        async with asyncssh.connect_agent('mock_agent') as agent:
-            await agent.get_keys()
+                async with asyncssh.connect_agent('mock_agent') as agent:
+                    await agent.get_keys()
 
-        await mock_agent.stop()
+                await mock_agent.stop()
 
     @asynctest
     async def test_get_certs(self):

@@ -2452,6 +2452,35 @@ class TestSKEd25519(_TestPublicKey):
         self.addCleanup(unstub_sk, *stub_sk([2]))
 
 
+@unittest.skipUnless(sk_available, 'security key support not available')
+@unittest.skipUnless(mldsa_available, 'mldsa not available')
+class TestSKMLDSA(_TestPublicKey):
+    """Test U2F ML-DSA keys"""
+
+    keyclass = 'sk-mldsa'
+    base_format = 'openssh'
+    private_formats = ('openssh',)
+    public_formats = ('openssh',)
+    generate_args = (('sk-mldsa44@openssh.com', {}),
+                     ('sk-mldsa65@openssh.com', {}),
+                     ('sk-mldsa87@openssh.com', {}))
+    single_cipher = False
+    use_openssh = False
+
+    def setUp(self):
+        """Set up ML-DSA security key test"""
+
+        super().setUp()
+        self.addCleanup(unstub_sk, *stub_sk([2]))
+
+    @property
+    def default_cert_version(self): # type: ignore[override]
+        """Return default SSH certificate version"""
+
+        return self.privkey.algorithm.decode('ascii')[:-12] + \
+            '-cert-v01@openssh.com'
+
+
 @unittest.skipUnless(mldsa_available, 'mldsa not available')
 class TestMLDSA(_TestPublicKey):
     """Test ML-DSA keys"""
@@ -2748,6 +2777,20 @@ class _TestPublicKeyTopLevel(TempDirTestCase):
                  _openssh_public(mldsa87_p384, String(
                      mldsa87_pub + String(b'\x02' + 48*b'\0'))))))
 
+            for sk_mldsa in (b'sk-mldsa44@openssh.com',
+                             b'sk-mldsa65@openssh.com',
+                             b'sk-mldsa87@openssh.com'):
+                private_keys.append(
+                    (sk_mldsa.decode(),
+                     _openssh_private(sk_mldsa, b''.join((
+                         String(b'\0'), String('ssh:'), Byte(0),
+                         String(b''), String(b''))))))
+
+                public_keys.append(
+                    (sk_mldsa.decode(),
+                     _openssh_public(sk_mldsa, String(b'\0') +
+                                     String('ssh:'))))
+
         for desc, data in private_keys:
             with self.subTest(f'Import private key ({desc})'):
                 with self.assertRaises(asyncssh.KeyImportError):
@@ -2837,6 +2880,14 @@ class _TestPublicKeyTopLevel(TempDirTestCase):
                 String(b''), app, Byte(0), String(b''), String(b'')))))
 
             public_keys.append(_openssh_public(sk_ed25519, String(b'') + app))
+
+        if mldsa_available: # pragma: no branch
+            sk_mldsa = b'sk-mldsa44@openssh.com'
+
+            private_keys.append(_openssh_private(sk_mldsa, b''.join((
+                String(b''), app, Byte(0), String(b''), String(b'')))))
+
+            public_keys.append(_openssh_public(sk_mldsa, String(b'') + app))
 
         for data in private_keys:
             with self.subTest('Import private key', data=data):

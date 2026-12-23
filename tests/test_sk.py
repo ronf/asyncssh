@@ -22,12 +22,13 @@
 
 from base64 import urlsafe_b64encode
 from hashlib import sha256
-from typing import Any
+from typing import Any, Dict
 import unittest
 from unittest.mock import patch
 
 import asyncssh
 from asyncssh.connection import _verify_auth_sig
+from asyncssh.crypto import mldsa_available
 from asyncssh.packet import Byte, String, UInt32, SSHPacket
 
 from .server import ServerTestCase
@@ -40,6 +41,9 @@ _SK_ECDSA_ALG = b'sk-ecdsa-sha2-nistp256@openssh.com'
 _SK_ECDSA_CERT_ALG = b'sk-ecdsa-sha2-nistp256-cert-v01@openssh.com'
 _WEBAUTHN_ALG = b'webauthn-' + _SK_ECDSA_ALG
 _WEBAUTHN_CERT_ALG = b'webauthn-' + _SK_ECDSA_CERT_ALG
+
+_SK_MLDSA_ALGS = ('sk-mldsa44@openssh.com', 'sk-mldsa65@openssh.com',
+                  'sk-mldsa87@openssh.com')
 
 
 class _WebAuthnCertClientConnection(asyncssh.SSHClientConnection):
@@ -362,6 +366,134 @@ class _TestSKAuthTouchNotRequired(_CheckSKAuth):
 
         async with self.connect(username='ckey', client_keys=[self._privkey]):
             pass
+
+
+@unittest.skipUnless(sk_available and mldsa_available,
+                     'security key ML-DSA support not available')
+class _TestSKMLDSAAuth(ServerTestCase):
+    """Unit tests for ML-DSA security key authentication"""
+
+    _privkeys: Dict[str, Any] = {}
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which supports ML-DSA security keys"""
+
+        cls.addClassCleanup(unstub_sk, *stub_sk([2]))
+
+        cls._privkeys = {alg: asyncssh.generate_private_key(alg, resident=True)
+                         for alg in _SK_MLDSA_ALGS}
+
+        auth_keys = []
+
+        for key in cls._privkeys.values():
+            pubkey = key.export_public_key().decode('ascii')
+            auth_keys.extend([pubkey, 'cert-authority ' + pubkey])
+
+        # ML-DSA security key algorithms are disabled by default
+        return await cls.create_server(
+            server_host_keys=['skey', *cls._privkeys.values()],
+            authorized_client_keys=asyncssh.import_authorized_keys(
+                ''.join(auth_keys)),
+            pubkey_signature_algs='+' + ','.join(_SK_MLDSA_ALGS),
+            ca_signature_algs='+' + ','.join(_SK_MLDSA_ALGS))
+
+    async def _check_auth(self, alg, client_key):
+        """Check host and client authentication with an ML-DSA algorithm"""
+
+        host_key = self._privkeys[alg]
+
+        async with self.connect(username='ckey', client_keys=[client_key],
+                                known_hosts=([host_key.convert_to_public()],
+                                             [], []),
+                                server_host_key_algs=[alg],
+                                pubkey_signature_algs=[alg]) as conn:
+            self.assertEqual(conn.get_server_host_key().public_data,
+                             host_key.public_data)
+
+    @asynctest
+    async def test_auth(self):
+        """Test authenticating with ML-DSA security keys"""
+
+        for alg, key in self._privkeys.items():
+            with self.subTest(alg=alg):
+                await self._check_auth(alg, key)
+
+    @asynctest
+    async def test_cert_auth(self):
+        """Test authenticating with ML-DSA security key certificates"""
+
+        for alg, key in self._privkeys.items():
+            cert = key.generate_user_certificate(key, 'name',
+                                                 principals='ckey')
+
+            with self.subTest(alg=alg):
+                await self._check_auth(alg, (key, cert))
+
+    @asynctest
+    async def test_load_resident(self):
+        """Test loading resident ML-DSA security keys"""
+
+        keys = asyncssh.load_resident_keys('123456')
+
+        self.assertEqual([key.get_algorithm() for key in keys],
+                         list(_SK_MLDSA_ALGS))
+
+        for key in keys:
+            with self.subTest(alg=key.get_algorithm()):
+                await self._check_auth(key.get_algorithm(), key)
+
+    @asynctest
+    async def test_disabled_by_default(self):
+        """Test ML-DSA security keys aren't used by default"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            await self.connect(username='ckey',
+                               client_keys=list(self._privkeys.values()))
+
+    def test_agent_cert_private(self):
+        """Test encoding certificate private keys for an agent"""
+
+        # OpenSSH leaves out the public key for ML-DSA, but not Ed25519
+        for key in self._privkeys.values():
+            with self.subTest(alg=key.get_algorithm()):
+                packet = SSHPacket(key.encode_ssh_private())
+                packet.get_string()
+
+                self.assertEqual(key.encode_agent_cert_private(),
+                                 packet.get_remaining_payload())
+
+        key = get_test_key('sk-ssh-ed25519@openssh.com')
+        self.assertEqual(key.encode_agent_cert_private(),
+                         key.encode_ssh_private())
+
+    def test_flags_required(self):
+        """Test checking of user presence and verification flags"""
+
+        for alg, key in self._privkeys.items():
+            sig_alg = alg.encode()
+
+            with self.subTest(alg=alg):
+                pubkey: Any = key.convert_to_public()
+                sig = key.sign(b'data', sig_alg)
+
+                self.assertTrue(pubkey.verify(b'data', sig))
+                self.assertFalse(pubkey.verify(b'xxx', sig))
+
+                pubkey.set_verify_required(True)
+                self.assertFalse(pubkey.verify(b'data', sig))
+
+                with sk_user_verified():
+                    sig = key.sign(b'data', sig_alg)
+
+                self.assertTrue(pubkey.verify(b'data', sig))
+
+                # Clear the user presence flag
+                sig = sig[:-5] + Byte(sig[-5] & ~1) + sig[-4:]
+                self.assertFalse(pubkey.verify(b'data', sig))
+
+                with self.assertRaises(ValueError):
+                    pubkey.sign(b'data', sig_alg)
 
 
 @unittest.skipUnless(sk_available, 'security key support not available')
