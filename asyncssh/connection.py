@@ -673,7 +673,7 @@ async def _open_proxy(
         def close(self) -> None:
             """Close this tunnel"""
 
-            if self._transport: # pragma: no cover
+            if self._transport:
                 self._transport.close()
                 self._transport = None
 
@@ -1048,7 +1048,7 @@ def _get_auth_alg(keypair: _ClientHostKey, sig_alg: bytes) -> bytes:
             if get_signature_alg(cert_alg) == sig_alg:
                 return cert_alg
 
-        return b'' # pragma: no cover
+        return b''
     else:
         return sig_alg
 
@@ -1592,7 +1592,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
             self._wait = None
 
-        if self._owner: # pragma: no branch
+        if self._owner:
             # pylint: disable=broad-exception-caught
             try:
                 self._owner.connection_lost(exc)
@@ -1930,12 +1930,12 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         sockname = cast(SockAddr, transport.get_extra_info('sockname'))
 
-        if sockname: # pragma: no branch
+        if sockname:
             self._local_addr, self._local_port = sockname[:2]
 
         peername = cast(SockAddr, transport.get_extra_info('peername'))
 
-        if peername: # pragma: no branch
+        if peername:
             self._peer_addr, self._peer_port = peername[:2]
 
         if not self._claim_startup_slot():
@@ -2006,7 +2006,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
             raise ChannelOpenError(OPEN_CONNECT_FAILED,
                                    'SSH connection closed')
 
-        while self._next_recv_chan in self._channels: # pragma: no cover
+        while self._next_recv_chan in self._channels:
             self._next_recv_chan = (self._next_recv_chan + 1) & 0xffffffff
 
         recv_chan = self._next_recv_chan
@@ -2929,7 +2929,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         _, _, want_reply = self._global_request_queue.pop(0)
 
-        if want_reply: # pragma: no branch
+        if want_reply:
             if result:
                 response = b'' if result is True else cast(bytes, result)
                 self.send_packet(MSG_REQUEST_SUCCESS, response)
@@ -3003,7 +3003,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         # Work around missing payload bytes in an ignore message
         # in some Cisco SSH servers
-        if b'Cisco' not in self._server_version: # pragma: no branch
+        if b'Cisco' not in self._server_version:
             _ = packet.get_string()     # data
             packet.check_end()
 
@@ -5838,7 +5838,7 @@ class SSHClientConnection(SSHConnection):
                 # to contain an extra uint32 value of 0 when non-dynamic
                 # ports are requested, causing the check_end() call below
                 # to fail. This check works around this problem.
-                if len(packet.get_remaining_payload()) == 4: # pragma: no cover
+                if len(packet.get_remaining_payload()) == 4:
                     packet.get_uint32()
 
                 dynamic = False

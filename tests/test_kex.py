@@ -26,12 +26,14 @@ import unittest
 
 from hashlib import sha1
 from typing import Any
+from unittest.mock import patch
 
 import asyncssh
 
 from asyncssh.crypto import curve25519_available, curve448_available
 from asyncssh.crypto import mlkem_available, sntrup_available
 from asyncssh.crypto import Curve25519DH, Curve448DH, ECDH, MLKEM, SNTRUP
+from asyncssh.crypto.pq import _OQSKEM, _PyCAKEM
 from asyncssh.kex_dh import MSG_KEXDH_INIT, MSG_KEXDH_REPLY
 from asyncssh.kex_dh import MSG_KEX_DH_GEX_REQUEST, MSG_KEX_DH_GEX_GROUP
 from asyncssh.kex_dh import MSG_KEX_DH_GEX_INIT, MSG_KEX_DH_GEX_REPLY, _KexDHGex
@@ -748,3 +750,20 @@ class _TestKex(AsyncTestCase):
 
         with self.assertRaisesRegex(ValueError, 'Unknown PQ algorithm invalid'):
             MLKEM(b'invalid')
+
+    def test_unsupported_pq_alg(self):
+        """Test providing a PQ algorithm a crypto library doesn't support"""
+
+        with patch.dict('asyncssh.crypto.pq._pq_alg_sizes',
+                        {b'invalid': (0, 0, 0, 0)}):
+            for cls in (_PyCAKEM, _OQSKEM):
+                with self.subTest(cls=cls.__name__):
+                    with self.assertRaisesRegex(
+                            ValueError, 'Unknown PQ algorithm invalid'):
+                        cls(b'invalid')
+
+    def test_invalid_ec_curve(self):
+        """Test providing an invalid EC curve"""
+
+        with self.assertRaisesRegex(ValueError, 'Unknown EC curve invalid'):
+            ECDH(b'invalid')

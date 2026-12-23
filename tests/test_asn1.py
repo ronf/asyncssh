@@ -286,3 +286,11 @@ class _TestASN1(unittest.TestCase):
 
             with self.assertRaises(ASN1EncodeError):
                 der_encode(value)
+
+    def test_compare_other_type(self):
+        """Test comparing ASN.1 objects against other types"""
+
+        for value in (RawDERObject(0, b'', PRIVATE), TaggedDERObject(0, None),
+                      BitString(b''), IA5String(b''), ObjectIdentifier('1.1')):
+            with self.subTest(cls=type(value).__name__):
+                self.assertNotEqual(value, None)

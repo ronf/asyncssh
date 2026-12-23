@@ -344,7 +344,7 @@ class SSHAuthorizedKeys:
             if (entry.cert and 'cert-authority' not in entry.options and
                     (cert.key != entry.cert.key or
                      cert.subject != entry.cert.subject)):
-                continue # pragma: no cover (work around bug in coverage tool)
+                continue
 
             if entry.match_options(client_host, client_addr,
                                    cert.user_principals, cert.subject):

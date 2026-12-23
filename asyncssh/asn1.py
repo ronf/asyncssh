@@ -189,7 +189,7 @@ class RawDERObject:
                f'{self.tag}, {self.content!r})'
 
     def __eq__(self, other: object) -> bool:
-        if not isinstance(other, RawDERObject): # pragma: no cover
+        if not isinstance(other, RawDERObject):
             return NotImplemented
 
         return (self.asn1_class == other.asn1_class and
@@ -237,7 +237,7 @@ class TaggedDERObject:
                    f'{self.tag}, {self.value!r})'
 
     def __eq__(self, other: object) -> bool:
-        if not isinstance(other, TaggedDERObject): # pragma: no cover
+        if not isinstance(other, TaggedDERObject):
             return NotImplemented
 
         return (self.asn1_class == other.asn1_class and
@@ -460,7 +460,7 @@ class BitString(DERType):
         return f"BitString('{self}')"
 
     def __eq__(self, other: object) -> bool:
-        if not isinstance(other, BitString): # pragma: no cover
+        if not isinstance(other, BitString):
             return NotImplemented
 
         return self.value == other.value and self.unused == other.unused
@@ -510,7 +510,7 @@ class IA5String(DERType):
     def __repr__(self) -> str:
         return f'IA5String({self.value!r})'
 
-    def __eq__(self, other: object) -> bool: # pragma: no cover
+    def __eq__(self, other: object) -> bool:
         if not isinstance(other, IA5String):
             return NotImplemented
 
@@ -569,7 +569,7 @@ class ObjectIdentifier(DERType):
         return f"ObjectIdentifier('{self.value}')"
 
     def __eq__(self, other: object) -> bool:
-        if not isinstance(other, ObjectIdentifier): # pragma: no cover
+        if not isinstance(other, ObjectIdentifier):
             return NotImplemented
 
         return self.value == other.value

@@ -105,7 +105,7 @@ class _PyCAKEM(_KEM):
 
         try:
             self._priv_cls, self._pub_cls = _pyca_pq_alg_classes[alg_name]
-        except KeyError: # pragma: no cover
+        except KeyError:
             raise ValueError('Unknown PQ algorithm ' +
                              alg_name.decode()) from None
 
@@ -137,7 +137,7 @@ class _OQSKEM(_KEM):
 
         try:
             oqs_name = _oqs_pq_alg_names[alg_name]
-        except KeyError: # pragma: no cover
+        except KeyError:
             raise ValueError('Unknown PQ algorithm ' +
                              alg_name.decode()) from None
 

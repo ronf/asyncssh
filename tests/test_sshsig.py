@@ -31,7 +31,7 @@ import asyncssh
 from asyncssh.packet import String, UInt32
 
 from .sk_stub import sk_available, patch_sk, sk_user_verified
-from .util import TempDirTestCase, get_test_key
+from .util import TempDirTestCase, get_test_key, x509_available
 
 
 _CertKeyPair = Tuple[asyncssh.SSHKey, asyncssh.SSHCertificate]
@@ -307,6 +307,16 @@ class _TestSSHSIG(TempDirTestCase):
                     else:
                         asyncssh.create_sshsig(self._rsa_keypair,
                                                b'', **kwargs)
+
+    @unittest.skipUnless(x509_available, 'X.509 not available')
+    def test_sshsig_x509_cert(self):
+        """Test SSHSIG create error with an X.509 certificate"""
+
+        key = self._rsa_keypair
+        cert = key.generate_x509_user_certificate(key, 'OU=name')
+
+        with self.assertRaises(ValueError):
+            asyncssh.create_sshsig((key, cert), b'')
 
     def test_sshsig_namespace(self):
         """Test SSHSIG namespace matching"""

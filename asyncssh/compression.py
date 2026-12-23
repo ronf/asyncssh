@@ -82,7 +82,7 @@ class _ZLibDecompress(Decompressor):
 
         try:
             result = self._decomp.decompress(data, max_length + 1)
-        except zlib.error: # pragma: no cover
+        except zlib.error:
             return None
 
         return None if len(result) > max_length else result

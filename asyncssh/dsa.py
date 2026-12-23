@@ -225,7 +225,7 @@ class _DSAKey(SSHKey):
         if not self._key.x:
             raise KeyExportError('Key is not private')
 
-        return MPInt(self._key.x) # pragma: no cover
+        return MPInt(self._key.x)
 
     def sign_ssh(self, data: bytes, sig_algorithm: bytes) -> bytes:
         """Compute an SSH-encoded signature of the specified data"""

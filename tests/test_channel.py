@@ -937,6 +937,24 @@ class _TestChannel(ServerTestCase):
             await chan.wait_closed()
 
     @asynctest
+    async def test_channel_number_in_use(self):
+        """Test skipping a channel number which is still in use"""
+
+        async with self.connect() as conn:
+            chan1, _ = await _create_session(conn, 'echo')
+
+            # pylint: disable-next=protected-access
+            recv_chan = chan1._recv_chan
+
+            # pylint: disable-next=protected-access
+            conn._next_recv_chan = recv_chan
+
+            chan2, _ = await _create_session(conn, 'echo')
+
+            # pylint: disable-next=protected-access
+            self.assertEqual(chan2._recv_chan, recv_chan + 1)
+
+    @asynctest
     async def test_unknown_channel_request(self):
         """Test sending unknown channel request"""
 

@@ -167,7 +167,7 @@ class SSHTCPClientListener(SSHClientListener, Generic[AnyStr]):
     async def _close(self) -> None:
         """Close this listener"""
 
-        if self._conn: # pragma: no branch
+        if self._conn:
             await self._conn.close_client_tcp_listener(self._listen_host,
                                                        self._listen_port)
 
@@ -301,7 +301,7 @@ async def _bind_tcp_local_listeners(
     for addrinfo_entry in addrinfo:
         # Work around an issue where getaddrinfo() on some systems may
         # return duplicate results, causing bind to fail.
-        if addrinfo_entry in seen_addrinfo: # pragma: no cover
+        if addrinfo_entry in seen_addrinfo:
             continue
 
         seen_addrinfo.add(addrinfo_entry)
@@ -310,7 +310,7 @@ async def _bind_tcp_local_listeners(
 
         try:
             sock = socket.socket(family, socktype, proto)
-        except OSError: # pragma: no cover
+        except OSError:
             continue
 
         if reuse_addr:
@@ -333,7 +333,7 @@ async def _bind_tcp_local_listeners(
             for server in servers:
                 server.close()
 
-            if isinstance(exc, OverflowError): # pragma: no cover
+            if isinstance(exc, OverflowError):
                 exc.errno = errno.EOVERFLOW # type: ignore
                 exc.strerror = str(exc) # type: ignore
 
@@ -362,7 +362,7 @@ async def create_tcp_local_listener(
                                       type=socket.SOCK_STREAM,
                                       flags=socket.AI_PASSIVE)
 
-    if not addrinfo: # pragma: no cover
+    if not addrinfo:
         raise OSError('getaddrinfo() returned empty list')
 
     # If a dynamic port was requested and it is available on some

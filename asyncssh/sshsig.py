@@ -325,7 +325,7 @@ def create_sshsig(key: KeyPairListArg, data: BytesOrFilePath, *,
     except IndexError:
         raise ValueError('No signing key specified') from None
 
-    if keypair.has_x509_chain: # pragma: no cover
+    if keypair.has_x509_chain:
         raise ValueError('X.509 certificates not supported')
 
     if keypair.has_cert:

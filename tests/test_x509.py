@@ -389,3 +389,9 @@ class _TestX509(unittest.TestCase):
         pattern = X509NamePattern('O=Org,*')
         self.assertTrue(pattern.matches(X509Name('O=Org,OU=Unit')))
         self.assertFalse(pattern.matches(X509Name('O=Org2,OU=Unit')))
+
+    def test_compare_other_type(self):
+        """Test comparing X.509 objects against other types"""
+
+        self.assertNotEqual(X509NamePattern('O=Org'), None)
+        self.assertNotEqual(self.generate_certificate(), None)

@@ -97,7 +97,7 @@ class SSHSession(Generic[AnyStr]):
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def pause_writing(self) -> None:
         """Called when the write buffer becomes full
@@ -291,7 +291,7 @@ class SSHServerSession(SSHSession[AnyStr]):
 
         """
 
-        return True # pragma: no cover
+        return True
 
     def terminal_size_changed(self, width: int, height: int,
                               pixwidth: int, pixheight: int) -> None:
@@ -339,7 +339,7 @@ class SSHServerSession(SSHSession[AnyStr]):
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def exec_requested(self, command: str) -> bool:
         """The client has requested to execute a command
@@ -364,7 +364,7 @@ class SSHServerSession(SSHSession[AnyStr]):
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def subsystem_requested(self, subsystem: str) -> bool:
         """The client has requested to start a subsystem
@@ -389,7 +389,7 @@ class SSHServerSession(SSHSession[AnyStr]):
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def break_received(self, msec: int) -> bool:
         """The client has sent a break
@@ -411,7 +411,7 @@ class SSHServerSession(SSHSession[AnyStr]):
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def signal_received(self, signal: str) -> None:
         """The client has sent a signal

@@ -984,6 +984,46 @@ class _TestTCPForwarding(_CheckForwarding):
                     await listener.wait_closed()
                     self.fail('Second bind of specific port succeeded')
 
+    @asynctest
+    async def test_forward_getaddrinfo_results(self):
+        """Test handling of unusual results from getaddrinfo"""
+
+        def _addrinfo(port, family=socket.AF_INET):
+            """Return a getaddrinfo result entry"""
+
+            return family, socket.SOCK_STREAM, 0, '', ('127.0.0.1', port)
+
+        async def _getaddrinfo(*_args, **_kwargs):
+            """Return a fixed set of getaddrinfo results"""
+
+            return addrinfo
+
+        loop = asyncio.get_event_loop()
+
+        async with self.connect() as conn:
+            with patch.object(loop, 'getaddrinfo', _getaddrinfo):
+                with self.subTest('Unsupported family and duplicate address'):
+                    addrinfo = [_addrinfo(0, 255), _addrinfo(0), _addrinfo(0)]
+
+                    async with conn.forward_local_port(
+                            '127.0.0.1', 0, '', 7) as listener:
+                        self.assertNotEqual(listener.get_port(), 0)
+
+                with self.subTest('Port out of range'):
+                    addrinfo = [_addrinfo(65536)]
+
+                    with self.assertRaises(OSError) as exc:
+                        await conn.forward_local_port(
+                            '127.0.0.1', 65536, '', 7)
+
+                    self.assertEqual(exc.exception.errno, errno.EOVERFLOW)
+
+                with self.subTest('No results'):
+                    addrinfo = []
+
+                    with self.assertRaises(OSError):
+                        await conn.forward_local_port('127.0.0.1', 0, '', 7)
+
     @unittest.skipIf(sys.platform == 'win32',
                      'skip UNIX domain socket tests on Windows')
     @asynctest
@@ -1085,6 +1125,30 @@ class _TestTCPForwarding(_CheckForwarding):
 
         server.close()
         await server.wait_closed()
+
+    @asynctest
+    async def test_forward_remote_port_extra_reply_data(self):
+        """Test OpenSSH 6.8 workaround for extra data in listen reply"""
+
+        def _report_response(self, result):
+            """Add an extra uint32 to successful responses"""
+
+            report_response(self, UInt32(0) if result is True else result)
+
+        # pylint: disable-next=protected-access
+        report_response = asyncssh.SSHServerConnection._report_global_response
+
+        sock = socket.socket()
+        sock.bind(('', 0))
+        remote_port = sock.getsockname()[1]
+        sock.close()
+
+        with patch('asyncssh.connection.SSHServerConnection.'
+                   '_report_global_response', _report_response):
+            async with self.connect() as conn:
+                async with conn.forward_remote_port(
+                        '', remote_port, '', 7) as listener:
+                    self.assertEqual(listener.get_port(), remote_port)
 
     @also_async
     @asynctest

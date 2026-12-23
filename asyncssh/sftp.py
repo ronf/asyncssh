@@ -537,7 +537,7 @@ def _lookup_uid(user: Optional[str]) -> Optional[int]:
 
     if user is not None:
         try:
-            if not _pwd_available: # pragma: no cover
+            if not _pwd_available:
                 raise KeyError(user)
 
             uid = pwd.getpwnam(user).pw_uid # type: ignore[attr-defined]
@@ -557,7 +557,7 @@ def _lookup_gid(group: Optional[str]) -> Optional[int]:
 
     if group is not None:
         try:
-            if not _pwd_available: # pragma: no cover
+            if not _pwd_available:
                 raise KeyError(group)
 
             gid = grp.getgrnam(group).gr_gid # type: ignore[attr-defined]
@@ -577,7 +577,7 @@ def _lookup_user(uid: Optional[int]) -> str:
 
     if uid is not None:
         try:
-            if not _pwd_available: # pragma: no cover
+            if not _pwd_available:
                 raise KeyError(uid)
 
             user = pwd.getpwuid(uid).pw_name # type: ignore[attr-defined]
@@ -594,7 +594,7 @@ def _lookup_group(gid: Optional[int]) -> str:
 
     if gid is not None:
         try:
-            if not _pwd_available: # pragma: no cover
+            if not _pwd_available:
                 raise KeyError(gid)
 
             group = grp.getgrgid(gid).gr_name # type: ignore[attr-defined]
@@ -2859,7 +2859,7 @@ class SFTPHandler(SSHPacketLogger):
         """Receive and process SFTP packets"""
 
         try:
-            while self._reader: # pragma: no branch
+            while self._reader:
                 packet = await self.recv_packet()
 
                 pkttype = packet.get_byte()
@@ -6548,7 +6548,7 @@ class SFTPServerHandler(SFTPHandler):
                 code = FX_FAILURE
 
             response = SFTPError(code, reason).encode(self._version)
-        except Exception as exc: # pragma: no cover
+        except Exception as exc:
             return_type = FXP_STATUS
             reason = f'Uncaught exception: {exc}'
 
@@ -7057,7 +7057,7 @@ class SFTPServerHandler(SFTPHandler):
         if file_obj:
             result = self._server.lock(file_obj, offset, length, flags)
 
-            if inspect.isawaitable(result): # pragma: no branch
+            if inspect.isawaitable(result):
                 await result
         else:
             raise SFTPInvalidHandle('Invalid file handle')
@@ -7078,7 +7078,7 @@ class SFTPServerHandler(SFTPHandler):
         if file_obj:
             result = self._server.unlock(file_obj, offset, length)
 
-            if inspect.isawaitable(result): # pragma: no branch
+            if inspect.isawaitable(result):
                 await result
         else:
             raise SFTPInvalidHandle('Invalid file handle')

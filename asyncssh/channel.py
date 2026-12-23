@@ -243,7 +243,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
 
         self._close_event.set()
 
-        if self._conn: # pragma: no branch
+        if self._conn:
             self.logger.info('Channel closed%s',
                              ': ' + str(exc) if exc else '')
 
@@ -1295,7 +1295,7 @@ class SSHClientChannel(SSHChannel[AnyStr]):
                     UInt32(screen))
 
                 if not result:
-                    if self._conn: # pragma: no branch
+                    if self._conn:
                         self._conn.detach_x11_listener(self)
 
                     if x11_forwarding != 'ignore_failure':

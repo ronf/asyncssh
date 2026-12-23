@@ -214,7 +214,7 @@ class X509NamePattern:
             self._prefix_len = None
 
     def __eq__(self, other: object) -> bool:
-        if not isinstance(other, X509NamePattern): # pragma: no cover
+        if not isinstance(other, X509NamePattern):
             return NotImplemented
 
         return (self._pattern == other._pattern and
@@ -284,7 +284,7 @@ class X509Certificate:
             raise ValueError('Invalid X.509 certificate comment')
 
     def __eq__(self, other: object) -> bool:
-        if not isinstance(other, X509Certificate): # pragma: no cover
+        if not isinstance(other, X509Certificate):
             return NotImplemented
 
         return self.data == other.data

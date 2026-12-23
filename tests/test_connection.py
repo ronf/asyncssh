@@ -522,6 +522,51 @@ class _VersionReportingServer(Server):
         return False
 
 
+class _TestDefaultCallbacks(unittest.TestCase):
+    """Unit test for default client, server, and session callbacks"""
+
+    def test_client_defaults(self):
+        """Test default client callbacks decline authentication"""
+
+        client = asyncssh.SSHClient()
+
+        self.assertIs(client.password_change_requested('', ''),
+                      NotImplemented)
+        self.assertIsNone(client.kbdint_challenge_received('', '', '', []))
+
+    def test_server_defaults(self):
+        """Test default server callbacks reject requests"""
+
+        server = asyncssh.SSHServer()
+
+        for method, args in (
+                ('validate_password', ('user', 'pw')),
+                ('change_password', ('user', 'pw', 'new_pw')),
+                ('get_kbdint_challenge', ('user', '', '')),
+                ('validate_kbdint_response', ('user', [])),
+                ('session_requested', ()),
+                ('connection_requested', ('host', 1, 'orig', 2)),
+                ('server_requested', ('host', 1)),
+                ('unix_connection_requested', ('path',)),
+                ('unix_server_requested', ('path',)),
+                ('tun_requested', (None,)),
+                ('tap_requested', (None,))):
+            with self.subTest(method=method):
+                self.assertIs(getattr(server, method)(*args), False)
+
+    def test_session_defaults(self):
+        """Test default server session callbacks reject requests"""
+
+        session = asyncssh.SSHServerSession()
+
+        for method, args in (('shell_requested', ()),
+                             ('exec_requested', ('cmd',)),
+                             ('subsystem_requested', ('sftp',)),
+                             ('break_received', (0,))):
+            with self.subTest(method=method):
+                self.assertIs(getattr(session, method)(*args), False)
+
+
 @patch_gss
 @patch('asyncssh.connection.SSHClientConnection', _CheckAlgsClientConnection)
 class _TestConnection(ServerTestCase):
@@ -4512,6 +4557,29 @@ class _TestCustomServerVersion(ServerTestCase):
 
         with self.assertRaises(ValueError):
             await self.create_server(server_version='xxx\0')
+
+
+class _TestCiscoServerVersion(ServerTestCase):
+    """Unit test for Cisco SSH server workaround"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which reports a Cisco version"""
+
+        def send_empty_ignore(conn):
+            """Send an ignore message without its data field"""
+
+            conn.send_packet(MSG_IGNORE)
+
+        return await cls.create_server(server_version='Cisco-1.25',
+                                       acceptor=send_empty_ignore)
+
+    @asynctest
+    async def test_empty_ignore(self):
+        """Test receiving an ignore message with no data"""
+
+        async with self.connect() as conn:
+            await sync_with_server(conn)
 
 
 @patch_getnameinfo

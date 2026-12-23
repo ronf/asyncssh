@@ -191,7 +191,7 @@ class ECDH:
     def __init__(self, curve_id: bytes):
         try:
             curve = _curves[curve_id]
-        except KeyError: # pragma: no cover, other curves not registered
+        except KeyError:
             raise ValueError(f'Unknown EC curve {curve_id.decode()}') from None
 
         self._priv_key = ec.generate_private_key(curve())

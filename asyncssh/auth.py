@@ -117,7 +117,7 @@ class Auth(SSHPacketHandler):
     def cancel(self) -> None:
         """Cancel any authentication in progress"""
 
-        if self._task: # pragma: no branch
+        if self._task:
             self._task.cancel()
             self._task = None
 

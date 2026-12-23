@@ -411,7 +411,7 @@ class SSHKey:
             'SSHX509Certificate':
         """Generate a new X.509 certificate"""
 
-        if not _x509_available: # pragma: no cover
+        if not _x509_available:
             raise KeyGenerationError('X.509 certificate generation '
                                      'requires PyOpenSSL')
 
@@ -1219,7 +1219,7 @@ class SSHKey:
                     raise KeyEncryptionError('Unknown cipher: ' +
                                              cipher_name) from None
 
-                if not _bcrypt_available: # pragma: no cover
+                if not _bcrypt_available:
                     raise KeyExportError('OpenSSH private key encryption '
                                          'requires bcrypt with KDF support')
 
@@ -1247,7 +1247,7 @@ class SSHKey:
                 mac = b''
 
             pad = len(data) % block_size
-            if pad: # pragma: no branch
+            if pad:
                 data = data + bytes(range(1, block_size + 1 - pad))
 
             if cipher:
@@ -2718,7 +2718,7 @@ def _decode_openssh_private(
                 raise KeyEncryptionError(
                     'Unknown kdf: ' + kdf.decode('ascii', errors='replace'))
 
-            if not _bcrypt_available: # pragma: no cover
+            if not _bcrypt_available:
                 raise KeyEncryptionError('OpenSSH private key encryption '
                                          'requires bcrypt with KDF support')
 
@@ -3143,7 +3143,7 @@ def register_public_key_alg(algorithm: bytes, handler: Type[SSHKey],
     if handler.pem_name:
         _pem_map[handler.pem_name] = handler
 
-    if handler.pkcs8_oid: # pragma: no branch
+    if handler.pkcs8_oid:
         _pkcs8_oid_map[handler.pkcs8_oid] = handler
 
 

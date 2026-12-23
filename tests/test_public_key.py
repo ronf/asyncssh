@@ -2680,6 +2680,39 @@ class _TestPublicKeyTopLevel(TempDirTestCase):
                 with self.assertRaises(asyncssh.KeyImportError):
                     asyncssh.import_public_key(data)
 
+    def test_dsa_agent_cert_private(self):
+        """Test encoding DSA certificate private keys for an agent"""
+
+        key = asyncssh.generate_private_key('ssh-dss')
+
+        self.assertEqual(key.encode_ssh_public() +
+                         key.encode_agent_cert_private(),
+                         key.encode_ssh_private())
+
+    @unittest.skipUnless(bcrypt_available, 'bcrypt not available')
+    def test_bcrypt_unavailable(self):
+        """Test OpenSSH key encryption when bcrypt isn't available"""
+
+        key = get_test_key('ecdsa-sha2-nistp256')
+        data = key.export_private_key('openssh', 'x', rounds=1,
+                                      ignore_few_rounds=True)
+
+        with patch('asyncssh.public_key._bcrypt_available', False):
+            with self.assertRaises(asyncssh.KeyExportError):
+                key.export_private_key('openssh', 'x')
+
+            with self.assertRaises(asyncssh.KeyEncryptionError):
+                asyncssh.import_private_key(data, 'x')
+
+    def test_x509_unavailable(self):
+        """Test generating a certificate when X.509 isn't available"""
+
+        key = get_test_key('ecdsa-sha2-nistp256')
+
+        with patch('asyncssh.public_key._x509_available', False):
+            with self.assertRaises(asyncssh.KeyGenerationError):
+                key.generate_x509_user_certificate(key, 'OU=name')
+
     @unittest.skipUnless(mldsa_available, 'mldsa not available')
     def test_hybrid_agent_cert_private(self):
         """Test encoding hybrid certificate private keys for an agent"""

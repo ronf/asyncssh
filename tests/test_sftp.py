@@ -84,6 +84,7 @@ from asyncssh.scp import _get_name_patterns, _is_remote_path, _start_remote
 
 from asyncssh.sftp import SAFE_SFTP_READ_LEN, SAFE_SFTP_WRITE_LEN
 from asyncssh.sftp import LocalFile, SFTPHandler, SFTPLimits, SFTPServerHandler
+from asyncssh.sftp import _lookup_gid, _lookup_group, _lookup_uid, _lookup_user
 
 from .server import ServerTestCase
 from .util import add_async_tests, also_async, asynctest
@@ -415,6 +416,25 @@ class _NotImplSFTPServer(SFTPServer):
         """Return that symlinks aren't implemented"""
 
         raise NotImplementedError
+
+
+class _UncaughtErrorSFTPServer(SFTPServer):
+    """Raise an unexpected exception when processing a request"""
+
+    def stat(self, path):
+        """Raise an exception which isn't an SFTP or OS error"""
+
+        raise RuntimeError('Unexpected error')
+
+
+class _LockSFTPServer(SFTPServer):
+    """Accept byte range lock requests using non-async callbacks"""
+
+    def lock(self, file_obj, offset, length, flags):
+        """Acquire a byte range lock on an open file"""
+
+    def unlock(self, file_obj, offset, length):
+        """Release a byte range lock on an open file"""
 
 
 class _FileTypeSFTPServer(SFTPServer):
@@ -6556,6 +6576,48 @@ class _TestSFTPNotImplemented(_CheckSFTP):
             await sftp.symlink('file', 'link')
 
 
+class _TestSFTPUncaughtError(_CheckSFTP):
+    """Unit test for SFTP server raising an unexpected exception"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SFTP server which raises an unexpected exception"""
+
+        return await cls.create_server(sftp_factory=_UncaughtErrorSFTPServer)
+
+    @sftp_test
+    async def test_uncaught_error(self, sftp):
+        """Test an unexpected exception is reported as a failure"""
+
+        with self.assertRaisesRegex(SFTPFailure, 'Unexpected error'):
+            await sftp.stat('file')
+
+        # Make sure the session is still usable
+        self.assertTrue(await sftp.realpath('/'))
+
+
+class _TestSFTPLock(_CheckSFTP):
+    """Unit test for SFTP server supporting byte range locks"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SFTP server which accepts byte range locks"""
+
+        return await cls.create_server(sftp_factory=_LockSFTPServer,
+                                       sftp_version=6)
+
+    @sftp_test_v6
+    async def test_lock(self, sftp):
+        """Test locking and unlocking with non-async server callbacks"""
+
+        try:
+            async with sftp.open('file', 'w') as f:
+                await f.lock(0, 0, FXF_BLOCK_READ)
+                await f.unlock(0, 0)
+        finally:
+            remove('file')
+
+
 class _TestSFTPFileType(_CheckSFTP):
     """Unit test for SFTP server formatting directory listings"""
 
@@ -6747,6 +6809,15 @@ class _TestSFTPChown(_CheckSFTP):
 
 class _TestSFTPAttrs(unittest.TestCase):
     """Unit test for SFTPAttrs object"""
+
+    def test_owner_group_lookup_unavailable(self):
+        """Test owner and group lookup without the pwd and grp modules"""
+
+        with patch('asyncssh.sftp._pwd_available', False):
+            self.assertEqual(_lookup_uid('1'), 1)
+            self.assertEqual(_lookup_gid('2'), 2)
+            self.assertEqual(_lookup_user(1), '1')
+            self.assertEqual(_lookup_group(2), '2')
 
     def test_socket_type(self):
         """Test encoding of socket file type, which was added in SFTPv5"""
