@@ -47,6 +47,16 @@ class _StreamServer(Server):
             # Send each piece of the input in a separate message
             for piece in (await stdin.read()).split('|'):
                 stdout.write(piece)
+        elif action == 'fill_stderr':
+            stdout.write('abc')
+            stderr.write(4*1024*1024*'e')
+            stdout.write('def\nghi\n')
+        elif action == 'fill_both':
+            # Together, these fill the window without either line ending
+            stdout.write(1536*1024*'o')
+            stderr.write(1536*1024*'e')
+            stdout.write('\n')
+            stderr.write('\n')
         elif action == 'close':
             await stdin.read(1)
             stdout.write('\n')
@@ -347,6 +357,48 @@ class _TestStream(ServerTestCase):
             stdin.close()
 
         await conn.wait_closed()
+
+    @asynctest
+    async def test_readline_other_stream_fills_window(self):
+        """Test readline when unread data on another stream fills the window"""
+
+        async with self.connect() as conn:
+            with track_calls('asyncssh.channel.SSHClientChannel.'
+                             'pause_reading') as paused:
+                _, stdout, stderr = await conn.open_session('fill_stderr')
+
+                async def read_lines():
+                    """Read lines from stdout until EOF"""
+
+                    return [line async for line in stdout]
+
+                await wait_for_condition(lambda: paused)
+
+                task = asyncio.create_task(read_lines())
+                await asyncio.sleep(0.1)
+                self.assertFalse(task.done())
+
+                self.assertEqual(len(await stderr.read()), 4*1024*1024)
+                self.assertEqual(await task, ['abcdef\n', 'ghi\n'])
+                self.assertTrue(stdout.at_eof())
+
+    @asynctest
+    async def test_readline_partial_lines_fill_window(self):
+        """Test readline when partial lines on two streams fill the window"""
+
+        async def read_all(reader):
+            """Read lines from a stream until EOF"""
+
+            return ''.join([line async for line in reader])
+
+        async with self.connect() as conn:
+            _, stdout, stderr = await conn.open_session('fill_both')
+
+            output, errors = await asyncio.wait_for(
+                asyncio.gather(read_all(stdout), read_all(stderr)), 10)
+
+            self.assertEqual(output, 1536*1024*'o' + '\n')
+            self.assertEqual(errors, 1536*1024*'e' + '\n')
 
     @asynctest
     async def test_readline_timeout(self):

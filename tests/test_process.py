@@ -1321,6 +1321,24 @@ class _TestProcessRedirection(_TestProcess):
         self.assertEqual(result.stderr, data+data)
 
     @asynctest
+    async def test_readline_when_redirect_paused(self):
+        """Test readline when a redirect of another stream is paused"""
+
+        async with self.connect() as conn:
+            async with conn.create_process('echo') as process:
+                process.pause_feeding(asyncssh.EXTENDED_DATA_STDERR)
+
+                task = asyncio.create_task(process.stdout.readline())
+                await asyncio.sleep(0.1)
+                self.assertFalse(task.done())
+
+                process.resume_feeding(asyncssh.EXTENDED_DATA_STDERR)
+                process.stdin.write('abc\n')
+                self.assertEqual(await task, 'abc\n')
+
+                process.stdin.write_eof()
+
+    @asynctest
     async def test_redirect_process_when_paused(self):
         """Test redirecting away from a process when write is paused"""
 

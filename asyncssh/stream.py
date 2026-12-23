@@ -172,8 +172,16 @@ class SSHReader(Generic[AnyStr]):
            line is returned. If EOF is received and the receive buffer
            is empty, an empty `bytes` or `str` object is returned.
 
+           If the line is too long to fit in the channel's receive
+           window, the part of it received so far is returned.
+
            If the next data in the stream is a signal, the signal is
            delivered as a raised exception.
+
+           .. note:: The receive window is shared by all of the streams
+                     on a channel. If unread data on another stream
+                     such as stderr fills the window, this call will
+                     block until that data is read.
 
            .. note:: In Python 3.5 and later, :class:`SSHReader` objects
                      can also be used as async iterators, returning input
@@ -216,7 +224,14 @@ class SSHReader(Generic[AnyStr]):
            If EOF or a signal is received before a match occurs, an
            :exc:`IncompleteReadError <asyncio.IncompleteReadError>`
            is raised and its ``partial`` attribute will contain the
-           data in the stream prior to the EOF or signal.
+           data in the stream prior to the EOF or signal. This also
+           occurs if the receive window fills up before a match is
+           found, with ``partial`` set to the data received so far.
+
+           .. note:: The receive window is shared by all of the streams
+                     on a channel. If unread data on another stream
+                     such as stderr fills the window, this call will
+                     block until that data is read.
 
            If the next data in the stream is a signal, the signal is
            delivered as a raised exception.
@@ -447,6 +462,32 @@ class SSHStreamSession(Generic[AnyStr]):
 
         return bool(self._limit) and self._recv_buf_len >= self._limit
 
+    def _is_window_stuck(self, datatype: DataType, buflen: int) -> bool:
+        """Return whether a partial read is needed to receive more data
+
+           The receive window is shared by all of the streams on a
+           channel. If it is full, more data can still arrive after data
+           is read from another stream. This isn't possible when a stream
+           fills the window by itself or when the other streams with
+           data are also blocked waiting for a separator.
+
+        """
+
+        if not self._limit or self._recv_buf_len < self._limit:
+            return False
+
+        if buflen >= self._limit:
+            return True
+
+        for other, recv_buf in self._recv_buf.items():
+            if other != datatype and recv_buf:
+                waiter = self._read_waiters[other]
+
+                if not waiter or waiter.done():
+                    return False
+
+        return True
+
     def _maybe_pause_reading(self) -> bool:
         """Pause reading if necessary"""
 
@@ -671,7 +712,8 @@ class SSHStreamSession(Generic[AnyStr]):
                     buflen += len(newbuf)
                     curbuf += 1
 
-                if self._read_paused or self._eof_received:
+                if self._eof_received or \
+                        self._is_window_stuck(datatype, buflen):
                     recv_buf[:curbuf] = []
                     self._recv_buf_len -= buflen
                     self._maybe_resume_reading()
