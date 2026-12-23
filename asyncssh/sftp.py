@@ -202,6 +202,10 @@ _MAX_COPY_DIR_DEPTH = 128
 # grows with the square of the number of path components
 _MAX_RESOLVE_PATH_LEN = 32*1024                     # 32 KiB
 
+# Limit on symlinks to follow when checking if a path can be resolved. No
+# supported POSIX system will open a path which follows more than this.
+_MAX_RESOLVE_LINKS = 40
+
 _MAX_SFTP_REQUESTS = 128
 _MAX_READDIR_NAMES = 128
 _MAX_SPARSE_RANGES = 128
@@ -687,6 +691,59 @@ def _check_resolve_path_len(path: Union[bytes, _LocalPath]) -> None:
         raise OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG))
 
 
+def _check_resolve_links(path: bytes) -> None:
+    """Confirm all of the symlinks in a local path can be resolved
+
+       When a path becomes longer than the OS allows as symlinks in it are
+       resolved, os.path.realpath() stops following links, but doesn't
+       report an error. The OS can still follow these links when it is
+       given a shorter path to the same place, so the result can't be
+       trusted. This walks the path the same way, raising an error if
+       any component is too long to look up.
+
+    """
+
+    if not path.startswith(b'/'):
+        path = os.path.join(os.getcwdb(), path)
+
+    resolved = b'/'
+    remaining = path.split(b'/')[::-1]
+    links = 0
+
+    while remaining:
+        name = remaining.pop()
+
+        if name in (b'', b'.'):
+            continue
+
+        if name == b'..':
+            resolved = os.path.dirname(resolved)
+            continue
+
+        newpath = os.path.join(resolved, name)
+
+        try:
+            target = os.readlink(newpath)
+        except OSError as exc:
+            if exc.errno == errno.ENAMETOOLONG:
+                raise
+
+            # This component is missing or isn't a symlink
+            resolved = newpath
+            continue
+
+        links += 1
+
+        if links > _MAX_RESOLVE_LINKS:
+            # The OS won't follow this path, so there's no more to check
+            break
+
+        if target.startswith(b'/'):
+            resolved = b'/'
+
+        remaining.extend(target.split(b'/')[::-1])
+
+
 def _local_realpath(path: _LocalPath) -> _LocalPath:
     """Return the canonical form of a local path for comparison
 
@@ -699,6 +756,10 @@ def _local_realpath(path: _LocalPath) -> _LocalPath:
     """
 
     _check_resolve_path_len(path)
+
+    # On Windows, the OS resolves the links, so this check isn't needed
+    if sys.platform != 'win32': # pragma: no branch
+        _check_resolve_links(os.fsencode(path))
 
     path = os.path.realpath(path)
 

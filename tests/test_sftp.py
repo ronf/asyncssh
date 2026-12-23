@@ -5396,6 +5396,46 @@ class _TestSFTPChroot(_CheckSFTP):
 
         realpath.assert_not_called()
 
+    @unittest.skipIf(sys.platform == 'win32', 'skip path limit test on Windows')
+    @sftp_test
+    async def test_chroot_symlink_beyond_path_max(self, sftp):
+        """Test symlinks can't escape when resolved paths are too long"""
+
+        levels = 17
+        name = 250 * 'd'
+        path = ''
+
+        try:
+            with self.assertRaises(SFTPFailure):
+                # Each path sent is short, but resolves to a long one
+                for _ in range(levels):
+                    await sftp.mkdir(path + name)
+                    await sftp.symlink(name, path + 's')
+                    path += 's/'
+
+                await sftp.symlink('/', path + 'up')
+                await sftp.symlink(levels * '../' + '..', path + 'up/link')
+
+            self.assertFalse(os.path.lexists('chroot/link'))
+        finally:
+            remove('chroot/link chroot/s chroot/' + name)
+
+    @unittest.skipIf(sys.platform == 'win32', 'skip symlink loop on Windows')
+    @sftp_test
+    async def test_chroot_symlink_loop(self, sftp):
+        """Test a symlink loop doesn't block resolving a path"""
+
+        try:
+            await sftp.symlink('link2', 'link1')
+            await sftp.symlink('link1', 'link2')
+
+            self.assertEqual(await sftp.readlink('link1'), '/link2')
+
+            with self.assertRaises(SFTPFailure):
+                await sftp.stat('link1')
+        finally:
+            remove('chroot/link1 chroot/link2')
+
     @sftp_test
     async def test_chroot_rename_symlink_outside(self, sftp):
         """Test renaming a symlink pointing outside the root is refused"""
@@ -8981,6 +9021,47 @@ class _TestSFTPChainedSymlink(_CheckSFTP):
                 self.assertFalse(os.path.lexists('f'))
             finally:
                 remove('srcdata src f')
+
+    @unittest.skipIf(sys.platform == 'win32', 'skip path limit test on Windows')
+    @sftp_test
+    async def test_symlink_escape_beyond_path_max(self, sftp):
+        """Symlinks must not escape when resolved paths are too long"""
+
+        levels = 17
+        tree = {}
+        links = {b'up': b'/'.join(levels * [b'..']), b'out': b'../../outside'}
+        parent = b'src'
+
+        # Each directory is sent again under a short name linked to it, so
+        # paths which are written remain short, but resolve to long ones
+        for i in range(levels):
+            name = b'%02d' % i + 240 * b'd'
+            alias = b's%02d' % i
+
+            tree[parent] = [(name, FILEXFER_TYPE_DIRECTORY),
+                            (alias, FILEXFER_TYPE_SYMLINK),
+                            (alias, FILEXFER_TYPE_DIRECTORY)]
+
+            links[alias] = name
+            parent = alias
+
+        tree[parent] = [(b'up', FILEXFER_TYPE_SYMLINK),
+                        (b'up', FILEXFER_TYPE_DIRECTORY)]
+        tree[b'up'] = [(b'out', FILEXFER_TYPE_SYMLINK),
+                       (b'out', FILEXFER_TYPE_DIRECTORY)]
+        tree[b'out'] = [(b'f', FILEXFER_TYPE_REGULAR)]
+
+        try:
+            os.mkdir('dst')
+            os.mkdir('outside')
+
+            with self.assertRaises(OSError) as exc:
+                await self._get_scripted(sftp, tree, links)
+
+            self.assertEqual(exc.exception.errno, errno.ENAMETOOLONG)
+            self.assertEqual(os.listdir('outside'), [])
+        finally:
+            remove('srcdata dst outside')
 
     @sftp_test
     async def test_glob_duplicate_symlink(self, sftp):
