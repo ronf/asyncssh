@@ -5413,12 +5413,96 @@ class _TestSFTPChroot(_CheckSFTP):
                     await sftp.symlink(name, path + 's')
                     path += 's/'
 
-                await sftp.symlink('/', path + 'up')
-                await sftp.symlink(levels * '../' + '..', path + 'up/link')
+                # This is only reached if the long paths weren't rejected
+                await sftp.symlink('/', path + 'up') # pragma: no cover
+                await sftp.symlink(levels * '../' + '..',
+                                   path + 'up/link') # pragma: no cover
 
             self.assertFalse(os.path.lexists('chroot/link'))
         finally:
             remove('chroot/link chroot/s chroot/' + name)
+
+    @unittest.skipIf(sys.platform == 'win32', 'skip link limit test on Windows')
+    @sftp_test
+    async def test_chroot_too_many_symlinks(self, sftp):
+        """Test resolving a path which follows too many symlinks"""
+
+        try:
+            await sftp.symlink('/', 'link')
+
+            self.assertEqual(await sftp.realpath(40 * 'link/'), '/')
+
+            with self.assertRaises(SFTPFailure):
+                await sftp.realpath(41 * 'link/')
+        finally:
+            remove('chroot/link')
+
+    @unittest.skipIf(sys.platform == 'win32', 'skip link limit test on Windows')
+    @sftp_test
+    async def test_chroot_resolve_cost(self, sftp):
+        """Test resolving a path which takes too much work"""
+
+        path = 30 * 'dir/'
+
+        try:
+            os.makedirs('chroot/' + path)
+            await sftp.symlink(path, 'link')
+
+            self.assertEqual(await sftp.realpath('link'), '/' + path[:-1])
+
+            with patch('asyncssh.sftp._MAX_RESOLVE_COST', 1000):
+                with self.assertRaises(SFTPFailure):
+                    await sftp.realpath('link')
+        finally:
+            remove('chroot/link chroot/dir')
+
+    @unittest.skipUnless(sys.platform == 'win32', 'only test this on Windows')
+    @sftp_test
+    async def test_chroot_component_limit(
+            self, sftp): # pragma: cover only win32
+        """Test resolving a path with too many components on Windows"""
+
+        self.assertEqual(await sftp.realpath(100 * 'a/' + 100 * '../'), '/')
+
+        with self.assertRaises(SFTPFailure):
+            await sftp.realpath(300 * 'a/')
+
+    @unittest.skipIf(sys.platform == 'win32', 'skip link limit test on Windows')
+    @sftp_test
+    async def test_chroot_rename_dir_resolve_cost(self, sftp):
+        """Test moving a directory with links which take too much work"""
+
+        path = 30 * 'dir/'
+
+        try:
+            os.makedirs('chroot/' + path)
+            os.mkdir('chroot/a')
+            os.mkdir('chroot/b')
+
+            for i in range(20):
+                await sftp.symlink('../' + path, f'a/link{i}')
+
+            target = os.readlink('chroot/a/link0')
+
+            # Nothing should be changed if the limit is reached
+            with patch('asyncssh.sftp._MAX_MOVE_RESOLVE_COST', 1000):
+                with self.assertRaises(SFTPFailure):
+                    await sftp.rename('a', 'b/a')
+
+            self.assertFalse(os.path.lexists('chroot/b/a'))
+            self.assertEqual(os.readlink('chroot/a/link0'), target)
+
+            # Links to the same place should share the work done
+            with patch('os.readlink', side_effect=os.readlink) as readlink:
+                await sftp.rename('a', 'b/a')
+
+            self.assertLess(readlink.call_count, 100)
+
+            for i in range(20):
+                self.assertEqual(os.readlink(f'chroot/b/a/link{i}'),
+                                 '../' + target)
+        finally:
+            remove('chroot/a chroot/b chroot/dir')
 
     @unittest.skipIf(sys.platform == 'win32', 'skip symlink loop on Windows')
     @sftp_test

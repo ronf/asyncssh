@@ -202,9 +202,20 @@ _MAX_COPY_DIR_DEPTH = 128
 # grows with the square of the number of path components
 _MAX_RESOLVE_PATH_LEN = 32*1024                     # 32 KiB
 
-# Limit on symlinks to follow when checking if a path can be resolved. No
-# supported POSIX system will open a path which follows more than this.
+# Limit on symlinks to follow when resolving a path. No supported POSIX
+# system will open a path which follows more than this.
 _MAX_RESOLVE_LINKS = 40
+
+# Limits on the total length of the paths looked up when resolving a path
+# or when finding the symlinks to update when a directory is moved, to
+# bound the time these can take. A lookup which was already done costs less.
+_MAX_RESOLVE_COST = 8*1024*1024                     # 8 MiB
+_MAX_MOVE_RESOLVE_COST = 32*1024*1024               # 32 MiB
+_RESOLVE_CACHE_DISCOUNT = 16
+
+# Limit on components in paths to resolve on Windows, where the OS follows
+# the symlinks but may need to be called once for each component
+_MAX_WIN32_RESOLVE_COMPONENTS = 256
 
 _MAX_SFTP_REQUESTS = 128
 _MAX_READDIR_NAMES = 128
@@ -687,65 +698,114 @@ def _from_local_path(path: _SFTPPath) -> bytes:
 def _check_resolve_path_len(path: Union[bytes, _LocalPath]) -> None:
     """Confirm a path isn't too long to resolve"""
 
-    if len(path) > _MAX_RESOLVE_PATH_LEN:
+    too_long = len(path) > _MAX_RESOLVE_PATH_LEN
+
+    if sys.platform == 'win32': # pragma: cover only win32
+        components = os.fsencode(path).replace(b'\\', b'/').count(b'/')
+        too_long = too_long or components > _MAX_WIN32_RESOLVE_COMPONENTS
+
+    if too_long:
         raise OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG))
 
 
-def _check_resolve_links(path: bytes) -> None:
-    """Confirm all of the symlinks in a local path can be resolved
+class _PathResolver:
+    """Resolve symlinks in local POSIX paths
 
-       When a path becomes longer than the OS allows as symlinks in it are
-       resolved, os.path.realpath() stops following links, but doesn't
-       report an error. The OS can still follow these links when it is
-       given a shorter path to the same place, so the result can't be
-       trusted. This walks the path the same way, raising an error if
-       any component is too long to look up.
+       This is similar to os.path.realpath(), but it raises an error when
+       a path becomes longer than the OS allows as symlinks in it are
+       resolved. In that case, os.path.realpath() stops following links
+       without reporting an error. The OS can still follow these links
+       when it is given a shorter path to the same place, so the result
+       can't be trusted.
+
+       It also limits the work done, as the event loop is blocked while
+       paths are resolved. Lookups are remembered, so an instance can be
+       used to resolve multiple paths, but only while nothing is changing
+       the symlinks in them.
 
     """
 
-    if not path.startswith(b'/'):
-        path = os.path.join(os.getcwdb(), path)
+    def __init__(self, max_cost: Optional[int] = None):
+        self._cost = _MAX_RESOLVE_COST if max_cost is None else max_cost
+        self._targets: Dict[bytes, Optional[bytes]] = {}
 
-    resolved = b'/'
-    remaining = path.split(b'/')[::-1]
-    links = 0
+    def _readlink(self, path: bytes) -> Optional[bytes]:
+        """Return the target of a symlink, or None if it isn't a symlink"""
 
-    while remaining:
-        name = remaining.pop()
+        cached = path in self._targets
 
-        if name in (b'', b'.'):
-            continue
+        self._cost -= len(path) // (_RESOLVE_CACHE_DISCOUNT if cached else 1)
 
-        if name == b'..':
-            resolved = os.path.dirname(resolved)
-            continue
+        if self._cost < 0:
+            raise OSError(errno.ELOOP, 'Too much work to resolve symlinks')
 
-        newpath = os.path.join(resolved, name)
+        if not cached:
+            try:
+                self._targets[path] = os.readlink(path)
+            except OSError as exc:
+                if exc.errno == errno.ENAMETOOLONG:
+                    raise
 
-        try:
-            target = os.readlink(newpath)
-        except OSError as exc:
-            if exc.errno == errno.ENAMETOOLONG:
-                raise
+                # This component is missing or isn't a symlink
+                self._targets[path] = None
 
-            # This component is missing or isn't a symlink
-            resolved = newpath
-            continue
+        return self._targets[path]
 
-        links += 1
+    def resolve(self, path: bytes) -> bytes:
+        """Return a path with all of the symlinks in it resolved"""
 
-        if links > _MAX_RESOLVE_LINKS:
-            # The OS won't follow this path, so there's no more to check
-            break
+        if not path.startswith(b'/'):
+            path = os.path.join(os.getcwdb(), path)
 
-        if target.startswith(b'/'):
-            resolved = b'/'
+        resolved = b'/'
+        remaining = path.split(b'/')[::-1]
+        links = 0
 
-        remaining.extend(target.split(b'/')[::-1])
+        # Links being followed, and how much was left to do after each
+        active: List[Tuple[bytes, int]] = []
+
+        while remaining:
+            name = remaining.pop()
+
+            while active and len(remaining) < active[-1][1]:
+                active.pop()
+
+            if name in (b'', b'.'):
+                continue
+
+            if name == b'..':
+                resolved = os.path.dirname(resolved)
+                continue
+
+            newpath = os.path.join(resolved, name)
+            target = self._readlink(newpath)
+
+            # Like os.path.realpath(), don't follow a link leading to itself
+            if target is None or any(newpath == link for link, _ in active):
+                resolved = newpath
+                continue
+
+            links += 1
+
+            if links > _MAX_RESOLVE_LINKS:
+                raise OSError(errno.ELOOP, os.strerror(errno.ELOOP))
+
+            if target.startswith(b'/'):
+                resolved = b'/'
+
+            active.append((newpath, len(remaining)))
+            remaining.extend(target.split(b'/')[::-1])
+
+        return resolved
 
 
-def _local_realpath(path: _LocalPath) -> _LocalPath:
+def _local_realpath(path: _LocalPath,
+                    resolver: Optional[_PathResolver] = None) -> _LocalPath:
     """Return the canonical form of a local path for comparison
+
+       A resolver can be provided to share the work done when resolving
+       multiple paths. It is not used on Windows, where the OS resolves
+       the symlinks.
 
        On Windows, realpath() doesn't normalize the part of a path ahead
        of a missing component, such as the target of a dangling symlink,
@@ -757,13 +817,8 @@ def _local_realpath(path: _LocalPath) -> _LocalPath:
 
     _check_resolve_path_len(path)
 
-    # On Windows, the OS resolves the links, so this check isn't needed
-    if sys.platform != 'win32': # pragma: no branch
-        _check_resolve_links(os.fsencode(path))
-
-    path = os.path.realpath(path)
-
     if sys.platform == 'win32': # pragma: cover only win32
+        path = os.path.realpath(path)
         head = path
         tail: List[_LocalPath] = []
 
@@ -775,9 +830,10 @@ def _local_realpath(path: _LocalPath) -> _LocalPath:
 
             tail.append(name)
 
-        path = os.path.join(os.path.realpath(head), *reversed(tail))
-
-    return path
+        return os.path.join(os.path.realpath(head), *reversed(tail))
+    else:
+        result = (resolver or _PathResolver()).resolve(os.fsencode(path))
+        return result if isinstance(path, bytes) else os.fsdecode(result)
 
 
 def _check_local_containment(path: _LocalPath, dstroot: bytes,
@@ -838,7 +894,8 @@ def _resolve_local_symlink(linkpath: bytes, target: bytes) -> _LocalPath:
     if target.startswith(b'/'):
         raise SFTPBadMessage('Symlink target is an absolute path')
 
-    path = _local_realpath(os.path.dirname(_to_local_path(linkpath)))
+    resolver = _PathResolver()
+    path = _local_realpath(os.path.dirname(_to_local_path(linkpath)), resolver)
     exists = True
 
     for comp in target.split(b'/'):
@@ -856,7 +913,7 @@ def _resolve_local_symlink(linkpath: bytes, target: bytes) -> _LocalPath:
             # A dangling link is treated like a missing component, as
             # its target could later be created as a symlink
             if os.path.lexists(path):
-                path = _local_realpath(path)
+                path = _local_realpath(path, resolver)
 
             exists = os.path.lexists(path)
 
@@ -7825,7 +7882,11 @@ class SFTPServer:
            as relative targets then still resolve to the same place.
 
            An error is raised before anything is changed if a target
-           is outside the chroot or a link can't be read or updated.
+           is outside the chroot, a link can't be read or updated, or
+           too much work is needed to resolve the links. This must not
+           yield to the event loop, as links added by other sessions
+           while it is running could be missed.
+
            Otherwise, a list of (new link path, old target, new target)
            tuples is returned for the links which need to change.
 
@@ -7834,8 +7895,9 @@ class SFTPServer:
         def _raise(exc: OSError) -> None:
             raise exc
 
-        old_root = _local_realpath(local_oldpath)
-        new_parent = _local_realpath(os.path.dirname(local_newpath))
+        resolver = _PathResolver(_MAX_MOVE_RESOLVE_COST)
+        old_root = _local_realpath(local_oldpath, resolver)
+        new_parent = _local_realpath(os.path.dirname(local_newpath), resolver)
 
         if new_parent == os.path.dirname(old_root):
             return []
@@ -7855,7 +7917,8 @@ class SFTPServer:
                     continue
 
                 old_target = self._read_local_symlink(path)
-                abs_target = _local_realpath(os.path.join(dirpath, old_target))
+                abs_target = _local_realpath(
+                    os.path.join(dirpath, old_target), resolver)
 
                 if abs_target == old_root or \
                         abs_target.startswith(old_root + _LocalSep):
