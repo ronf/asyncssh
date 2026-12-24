@@ -49,6 +49,9 @@ async def _handle_session(stdin, stdout, stderr):
                 stdin.channel.set_echo(True)
             elif exc.signal == 'LINE_OFF':
                 stdin.channel.set_line_mode(False)
+            elif exc.signal == 'LINE_TOGGLE':
+                stdin.channel.set_line_mode(False)
+                stdin.channel.set_line_mode(True)
             else:
                 break
         except asyncssh.BreakReceived:
@@ -345,6 +348,26 @@ class _TestEditor(_CheckEditor):
             output_data = (await process.wait()).stdout
 
         self.assertEqual(output_data, '>>>abc\r\n')
+
+    @asynctest
+    async def test_editor_line_mode_toggle(self):
+        """Test editing after line mode is disabled with pending input"""
+
+        async with self.connect() as conn:
+            process = await conn.create_process(term_type='ansi')
+
+            process.stdin.write('abc')
+
+            process.send_signal('LINE_TOGGLE')
+            await process.stderr.readexactly(1)
+
+            process.stdin.write('x\x08y\n')
+            await process.stderr.readexactly(1)
+
+            process.stdin.write_eof()
+            output_data = (await process.wait()).stdout
+
+        self.assertTrue(output_data.endswith('>>>abcy\r\n'))
 
     @asynctest
     async def test_unknown_signal(self):
