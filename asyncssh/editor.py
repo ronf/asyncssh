@@ -247,12 +247,8 @@ class SSHLineEditor:
             if new_pos < line_len:
                 new_pos += 1
 
-            pos = self._pos
-            column = self._cursor
-
-            while pos < new_pos:
-                column += self._char_width(pos)
-                pos += 1
+            column = self._start_column + \
+                sum(map(self._char_width, range(self._left_pos, new_pos)))
 
             if column >= self._width:
                 while column >= self._width:
@@ -330,7 +326,7 @@ class SSHLineEditor:
     def _erase_input(self) -> None:
         """Erase current input line"""
 
-        self._move_cursor(self._start_column)
+        self._move_back(self._start_column)
         self._clear_to_end()
         self._early_wrap.clear()
 
