@@ -2159,6 +2159,50 @@ class _TestPublicKeyAuth(ServerTestCase):
             pass
 
     @asynctest
+    async def test_agent_identities_config_empty_client_keys(self):
+        """Test IdentitiesOnly allowing default keys with empty client keys"""
+
+        if not self.agent_available(): # pragma: no cover
+            self.skipTest('ssh-agent not available')
+
+        write_file('config', 'IdentitiesOnly True\n', 'w')
+
+        async with self.connect(username='ckey', config='config',
+                                client_keys=[]):
+            pass
+
+        options = asyncssh.SSHClientConnectionOptions(
+            config='config', client_keys=[], agent_path='agent')
+
+        self.assertEqual(options.agent_path, 'agent')
+        self.assertTrue(options.agent_identities)
+
+    @asynctest
+    async def test_agent_identities_config_none_usable(self):
+        """Test ssh-agent keys aren't used when IdentitiesOnly matches none"""
+
+        if not self.agent_available(): # pragma: no cover
+            self.skipTest('ssh-agent not available')
+
+        ckey = asyncssh.read_private_key('ckey')
+        ckey.write_private_key('ckey_encrypted.pem', 'pkcs8-pem',
+                               passphrase='passphrase')
+
+        for desc, config, home in (
+                ('No default keys', '', 'xxx'),
+                ('Encrypted key', 'IdentityFile ckey_encrypted.pem\n', '.'),
+                ('No identity file', 'IdentityFile none\n', '.')):
+            with self.subTest(desc):
+                write_file('config', 'IdentitiesOnly True\n' + config, 'w')
+
+                with patch.dict(os.environ, HOME=home, USERPROFILE=home):
+                    with self.assertRaises(asyncssh.PermissionDenied):
+                        async with self.connect(
+                                username='ckey', config='config',
+                                known_hosts='.ssh/known_hosts'):
+                            pass # pragma: no cover
+
+    @asynctest
     async def test_agent_signature_algs(self):
         """Test ssh-agent keys with specific signature algorithms"""
 
