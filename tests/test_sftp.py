@@ -2783,6 +2783,44 @@ class _TestSFTP(_CheckSFTP):
         self.assertEqual(errors[0][2][0], SFTPNoSuchFile)
 
     @sftp_test
+    async def test_rmtree_depth_limit(self, sftp):
+        """Test a reduced limit on nested directories in rmtree"""
+
+        def _error_handler(*args):
+            errors.append(args)
+
+        sftp_module = sys.modules['asyncssh.sftp']
+        errors: List[Any] = []
+
+        try:
+            os.makedirs('dir/d/d')
+            self._create_file('dir/file')
+
+            with patch.object(sftp_module, '_MAX_RMTREE_DEPTH', 2):
+                with self.assertRaises(SFTPFailure):
+                    await sftp.rmtree('dir')
+
+                self.assertTrue(os.path.isdir('dir/d/d'))
+
+                # The directory which is too deep is empty here, so it is
+                # still removed when the error is handled
+                await sftp.rmtree('dir', onerror=_error_handler)
+
+            self.assertEqual([(args[0], args[1], args[2][0])
+                              for args in errors],
+                             [(sftp.scandir, b'dir/d/d', SFTPFailure)])
+            self.assertFalse(os.path.exists('dir'))
+
+            os.makedirs('dir/d/d')
+
+            with patch.object(sftp_module, '_MAX_RMTREE_DEPTH', 3):
+                await sftp.rmtree('dir')
+
+            self.assertFalse(os.path.exists('dir'))
+        finally:
+            remove('dir')
+
+    @sftp_test
     async def test_rmtree_file(self, sftp):
         """Test passing a file to rmtree"""
 
@@ -7439,6 +7477,22 @@ class _TestSFTPEndlessDir(_CheckSFTP):
                     await getattr(sftp, method)('**', *args)
 
                 self.assertEqual(_EndlessDirSFTPServer.listings, 129)
+
+    @sftp_test
+    async def test_endless_dir_rmtree(self, sftp):
+        """Test limiting rmtree on endlessly nested directories"""
+
+        for ignore_errors in (False, True):
+            with self.subTest(ignore_errors=ignore_errors):
+                _EndlessDirSFTPServer.listings = 0
+
+                if ignore_errors:
+                    await sftp.rmtree('dir', ignore_errors=True)
+                else:
+                    with self.assertRaises(SFTPFailure):
+                        await sftp.rmtree('dir')
+
+                self.assertEqual(_EndlessDirSFTPServer.listings, 128)
 
 
 class _CheckSCP(_CheckSFTP):

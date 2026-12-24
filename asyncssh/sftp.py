@@ -202,6 +202,10 @@ _MAX_COPY_DIR_DEPTH = 128
 # avoid running out of stack space
 _MAX_GLOB_DEPTH = 128
 
+# Limit on nested directories when removing a directory tree, to avoid
+# running forever when a server returns endlessly nested directories
+_MAX_RMTREE_DEPTH = 128
+
 # Limit on the length of paths to resolve, as the time needed to do this
 # grows with the square of the number of path components
 _MAX_RESOLVE_PATH_LEN = 32*1024                     # 32 KiB
@@ -5285,7 +5289,8 @@ class SFTPClient:
                      onerror: _SFTPOnErrorHandler = None) -> None:
         """Recursively delete a directory tree
 
-           This method removes all the files in a directory tree.
+           This method removes all the files in a directory tree, up
+           to a limit of 128 levels of directories.
 
            If ignore_errors is set, errors are ignored. Otherwise,
            if onerror is set, it will be called with arguments of
@@ -5320,7 +5325,7 @@ class SFTPClient:
             except SFTPError:
                 onerror(self.unlink, path, sys.exc_info())
 
-        async def _rmtree(path: bytes) -> None:
+        async def _rmtree(path: bytes, depth: int = 0) -> None:
             """Internal helper for rmtree recursion"""
 
             assert onerror is not None
@@ -5328,6 +5333,11 @@ class SFTPClient:
             tasks = []
 
             try:
+                if depth >= _MAX_RMTREE_DEPTH:
+                    raise SFTPFailure(
+                        path.decode('utf-8', 'backslashreplace') +
+                        ' exceeds maximum directory depth')
+
                 async with sem:
                     async for entry in self.scandir(path):
                         filename = cast(bytes, entry.filename)
@@ -5341,7 +5351,7 @@ class SFTPClient:
                         filename = posixpath.join(path, filename)
 
                         if entry.attrs.type == FILEXFER_TYPE_DIRECTORY:
-                            task = _rmtree(filename)
+                            task = _rmtree(filename, depth + 1)
                         else:
                             task = _unlink(filename)
 
