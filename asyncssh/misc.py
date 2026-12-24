@@ -74,7 +74,7 @@ TermSize = Tuple[int, int, int, int]
 TermSizeArg = Union[None, Tuple[int, int], TermSize]
 
 
-_abs_time_pattern = re.compile(r'(\d{8,14})(Z?)')
+_abs_time_pattern = re.compile(r'(\d{8}(?:\d{4}(?:\d{2})?)?)(Z?)')
 
 _DEFAULT_WRAP_LEN = 70
 
