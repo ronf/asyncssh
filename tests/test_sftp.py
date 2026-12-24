@@ -1951,6 +1951,37 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('file2')
 
+    @sftp_test
+    async def test_glob_depth_limit(self, sftp):
+        """Test a reduced limit on the depth of a glob pattern match"""
+
+        sftp_module = sys.modules['asyncssh.sftp']
+        errors: List[Any] = []
+
+        try:
+            os.makedirs('src/d/d')
+            self._create_file('src/file')
+            self._create_file('file2')
+
+            with patch.object(sftp_module, '_MAX_GLOB_DEPTH', 2):
+                self.assertEqual(sorted(await sftp.glob('src/**')),
+                                 ['src', 'src/d', 'src/d/d', 'src/file'])
+
+            with patch.object(sftp_module, '_MAX_GLOB_DEPTH', 1):
+                for pattern in ('src/**', 'src/*/*/*', 'src/**/**/**'):
+                    with self.subTest(pattern=pattern):
+                        with self.assertRaises(SFTPFailure):
+                            await sftp.glob(pattern)
+
+                self.assertEqual(await sftp.glob(['src/**/d/**', 'file2'],
+                                                 error_handler=errors.append),
+                                 ['file2'])
+
+            self.assertEqual([exc.srcpath for exc in errors],
+                             [b'src/**/d/**'])
+        finally:
+            remove('src file2')
+
     @also_async
     @sftp_test
     async def test_stat(self, sftp):
@@ -7364,6 +7395,52 @@ class _TestSFTPInvalidFilename(_CheckSFTP):
             remove('src')
 
 
+class _EndlessDirSFTPServer(SFTPServer):
+    """Return an endless tree of nested directories"""
+
+    _attrs = SFTPAttrs(type=FILEXFER_TYPE_DIRECTORY,
+                       permissions=stat.S_IFDIR | 0o755)
+
+    listings = 0
+
+    def stat(self, path):
+        """Report all paths as being directories"""
+
+        return self._attrs
+
+    lstat = stat
+
+    async def scandir(self, path):
+        """Return a single subdirectory in every directory"""
+
+        type(self).listings += 1
+        yield SFTPName(b'd', attrs=self._attrs)
+
+
+class _TestSFTPEndlessDir(_CheckSFTP):
+    """Unit test for a server returning endlessly nested directories"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SFTP server for the tests to use"""
+
+        return await cls.create_server(sftp_factory=_EndlessDirSFTPServer)
+
+    @sftp_test
+    async def test_endless_dir_glob(self, sftp):
+        """Test limiting glob matches on endlessly nested directories"""
+
+        for method, args in (('glob', ()), ('glob_sftpname', ()),
+                             ('mget', ('dst',)), ('mcopy', ('dst',))):
+            with self.subTest(method=method):
+                _EndlessDirSFTPServer.listings = 0
+
+                with self.assertRaises(SFTPFailure):
+                    await getattr(sftp, method)('**', *args)
+
+                self.assertEqual(_EndlessDirSFTPServer.listings, 129)
+
+
 class _CheckSCP(_CheckSFTP):
     """Utility functions for AsyncSSH SCP unit tests"""
 
@@ -8208,6 +8285,29 @@ class _TestSCPServerRequests(_CheckSCP):
         """Test the default limit on nested directories"""
 
         await self._check_dir_depth(128)
+
+    @asynctest
+    async def test_glob_depth_limit(self):
+        """Test the limit on the depth of a glob pattern match"""
+
+        try:
+            os.mkdir('src')
+
+            async with self.connect() as conn:
+                process = await conn.create_process(
+                    'scp -f src' + 1000*'/**', encoding=None)
+
+                process.stdin.write(b'\0')
+
+                self.assertIn(b'exceeds maximum glob depth',
+                              await process.stdout.readline())
+
+                process.stdin.write_eof()
+                await process.wait()
+
+                await self._check_conn(conn)
+        finally:
+            remove('src')
 
 
 class _TestSCPIOError(_CheckSCP):
