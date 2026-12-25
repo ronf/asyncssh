@@ -1441,6 +1441,78 @@ class _TestTCPForwarding(_CheckForwarding):
         server.close()
         await server.wait_closed()
 
+    async def _disconnect_while_connecting(self, tracker_factory=None):
+        """Disconnect SSH while a remote forward is still connecting"""
+
+        connecting = asyncio.Event()
+        finish_connect = asyncio.Event()
+        dest_closed = self.loop.create_future()
+
+        async def wait_eof(reader, writer):
+            """Check that the forwarder closes the destination"""
+
+            try:
+                await asyncio.wait_for(reader.read(), 5)
+                dest_closed.set_result(True)
+            except asyncio.TimeoutError: # pragma: no cover
+                dest_closed.set_result(False)
+            finally:
+                writer.close()
+
+        async def create_connection(factory, host, port, **kwargs):
+            """Delay connecting to the destination"""
+
+            if port == server_port:
+                connecting.set()
+                await finish_connect.wait()
+
+            return await orig_connect(factory, host, port, **kwargs)
+
+        orig_connect = self.loop.create_connection
+
+        server = await asyncio.start_server(wait_eof, '127.0.0.1', 0)
+        server_port = server.sockets[0].getsockname()[1]
+
+        with patch.object(self.loop, 'create_connection', create_connection):
+            async with self.connect() as conn:
+                listener = await conn.forward_remote_port(
+                    '', 0, '127.0.0.1', server_port, tracker_factory)
+
+                _, writer = await asyncio.open_connection(
+                    '127.0.0.1', listener.get_port())
+
+                await asyncio.wait_for(connecting.wait(), 5)
+                conn.abort()
+
+            finish_connect.set()
+
+            closed = await asyncio.wait_for(dest_closed, 10)
+
+        writer.close()
+        await maybe_wait_closed(writer)
+
+        server.close()
+        await server.wait_closed()
+
+        self.assertTrue(closed)
+
+    @asynctest
+    async def test_disconnect_while_connecting(self):
+        """Test closing a destination opened after SSH disconnects"""
+
+        await self._disconnect_while_connecting()
+
+    @asynctest
+    async def test_tracker_disconnect_while_connecting(self):
+        """Test a tracker when SSH disconnects while connecting"""
+
+        trackers, factory = _recording(_PortRecorder)
+
+        await self._disconnect_while_connecting(factory)
+        await asyncio.wait_for(trackers[0].lost.wait(), 5)
+
+        self._check_made_lost(trackers, asyncssh.ChannelOpenError)
+
     @also_async
     @unittest.skipIf(sys.platform == 'win32',
                      'skip UNIX domain socket tests on Windows')

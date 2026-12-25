@@ -44,6 +44,8 @@ from .constants import OPEN_REQUEST_PTY_FAILED, OPEN_REQUEST_SESSION_FAILED
 
 from .editor import SSHLineEditorChannel, SSHLineEditorSession
 
+from .forward import SSHForwarder
+
 from .logging import SSHLogger
 
 from .misc import ChannelOpenError, EnvMap, MaybeAwait, ProtocolError
@@ -532,8 +534,14 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
                 session = cast(SSHSession[AnyStr], result)
 
             if not self._conn:
-                raise ChannelOpenError(OPEN_CONNECT_FAILED,
+                exc = ChannelOpenError(OPEN_CONNECT_FAILED,
                                        'SSH connection closed')
+
+                # Close the other end of a forwarded connection
+                if isinstance(session, SSHForwarder):
+                    session.connection_lost(exc)
+
+                raise exc
 
             chan, self._session = self._wrap_session(session)
 
