@@ -2826,6 +2826,12 @@ class _TestPublicKeyTopLevel(TempDirTestCase):
         with self.assertRaises(ValueError):
             privca.generate_user_certificate(pubkey, 'name', valid_after='xxx')
 
+        for valid_before in ('202612241', '202612241230450'):
+            with self.subTest(valid_before=valid_before):
+                with self.assertRaises(ValueError):
+                    privca.generate_user_certificate(
+                        pubkey, 'name', valid_before=valid_before)
+
         with self.assertRaises(ValueError):
             privca.generate_user_certificate(pubkey, 'name', valid_after='now',
                                              valid_before='-1m')

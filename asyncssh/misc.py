@@ -74,7 +74,7 @@ TermSize = Tuple[int, int, int, int]
 TermSizeArg = Union[None, Tuple[int, int], TermSize]
 
 
-_abs_time_pattern = re.compile(r'(\d{8}(?:\d{4}(?:\d{2})?)?)(Z?)')
+_abs_time_pattern = re.compile(r'(\d{8,})(Z?)')
 
 _DEFAULT_WRAP_LEN = 70
 
@@ -465,7 +465,7 @@ def parse_abs_time(t: str) -> int:
 
     match = _abs_time_pattern.fullmatch(t)
 
-    if not match:
+    if not match or len(match.group(1)) not in (8, 12, 14):
         raise ValueError('Unrecognized absolute time value')
 
     dt = datetime.strptime(match.group(1).ljust(14, '0'), '%Y%m%d%H%M%S')
