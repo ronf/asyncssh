@@ -339,7 +339,9 @@ class _TestAuthorizedKeys(TempDirTestCase):
         """Test error on invalid option values in an entry with a key"""
 
         for options in ('permitlisten="xxx:yyy"', 'PermitListen="yyy"',
-                        'expiry-time="xxx"', 'Expiry-Time="20261399"'):
+                        'expiry-time="xxx"', 'Expiry-Time="20261399"',
+                        'expiry-time="202612241"',
+                        'expiry-time="2026122412304Z"'):
             with self.subTest(options=options):
                 with self.assertRaises(ValueError):
                     self.build_keys((options,))

@@ -252,7 +252,10 @@ class _TestSSHSIG(TempDirTestCase):
             ('Duplicate option with different case',
              'valid-after=19700101Z,VALID-AFTER=29990101Z'),
             ('Bad option after good ones',
-             'cert-authority,namespaces="file",valid_after=19700101Z')
+             'cert-authority,namespaces="file",valid_after=19700101Z'),
+            ('Malformed valid-before', 'valid-before=202612241'),
+            ('Overlong valid-before', 'valid-before=202612241230450'),
+            ('Valid-before with only a few digits', 'valid-before=3600')
         )
 
         for msg, options in tests:
