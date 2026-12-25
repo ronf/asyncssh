@@ -47,7 +47,7 @@ from asyncssh.asn1 import der_encode, der_decode, BitString, ObjectIdentifier
 from asyncssh.asn1 import TaggedDERObject
 from asyncssh.crypto import chacha_available, ed25519_available
 from asyncssh.crypto import ed448_available, mldsa_available
-from asyncssh.misc import write_file
+from asyncssh.misc import parse_time, write_file
 from asyncssh.packet import Byte, MPInt, String, UInt32, SSHPacket
 from asyncssh.pbe import pkcs1_decrypt
 from asyncssh.public_key import CERT_TYPE_USER, CERT_TYPE_HOST, SSHKey
@@ -2852,6 +2852,34 @@ class _TestPublicKeyTopLevel(TempDirTestCase):
         with patch.object(privca, 'x509_algorithms', None):
             with self.assertRaises(asyncssh.KeyGenerationError):
                 privca.generate_x509_user_certificate(pubkey, 'OU=user')
+
+    def test_time_values(self):
+        """Test parsing of time values"""
+
+        for value, expected in (('20160101Z', 1451606400),
+                                ('201601011234Z', 1451651640),
+                                ('20160101123456Z', 1451651696),
+                                (1451651696, 1451651696),
+                                (1451651696.5, 1451651696)):
+            with self.subTest('Absolute time', value=value):
+                self.assertEqual(parse_time(value), expected)
+
+        with patch('time.time', return_value=1000000000):
+            for value, expected in (('3600s', 1000003600),
+                                    ('+3600', 1000003600),
+                                    ('-3600', 999996400),
+                                    ('1h', 1000003600),
+                                    ('+1700000000', 2700000000),
+                                    ('1700000000s', 2700000000)):
+                with self.subTest('Relative time', value=value):
+                    self.assertEqual(parse_time(value), expected)
+
+        for value in ('', '0', '3600', '2016010', '201601011', '2016010112',
+                      '20160101123', '2016010112345', '201601011234567',
+                      '1700000000', '3600Z', '2016010112Z', '20161301'):
+            with self.subTest('Invalid time', value=value):
+                with self.assertRaises(ValueError):
+                    parse_time(value)
 
     def test_rsa_encrypt_error(self):
         """Test RSA encryption error"""

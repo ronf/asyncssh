@@ -254,7 +254,8 @@ class _TestSSHSIG(TempDirTestCase):
             ('Bad option after good ones',
              'cert-authority,namespaces="file",valid_after=19700101Z'),
             ('Malformed valid-before', 'valid-before=202612241'),
-            ('Overlong valid-before', 'valid-before=202612241230450')
+            ('Overlong valid-before', 'valid-before=202612241230450'),
+            ('Valid-before with only a few digits', 'valid-before=3600')
         )
 
         for msg, options in tests:

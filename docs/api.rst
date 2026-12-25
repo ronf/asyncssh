@@ -1453,18 +1453,20 @@ and :meth:`generate_host_certificate() <SSHKey.generate_host_certificate>`
 methods. These values can be specified in any of the following ways:
 
     * An int or float UNIX epoch time, such as what is returned by
-      :func:`time.time`.
+      :func:`time.time`. This must be passed as a number, not a string.
     * A :class:`datetime.datetime` value.
     * A string value of ``now`` to request the current time.
     * A string value in the form ``YYYYMMDD[Z]`` to specify midnight on the
       requested date. If Z is present, the time will be based on the UTC time
       zone. Otherwise, it will be based on the system's local time zone.
-    * A string value in the form ``YYYYMMDDHHMMSS[Z]`` to specify an
-      absolute date and time with the optional Z meaning the same as above.
+    * A string value in the form ``YYYYMMDDHHMM[Z]`` or ``YYYYMMDDHHMMSS[Z]``
+      to specify an absolute date and time with the optional Z meaning the
+      same as above.
     * A time interval described in :ref:`SpecifyingTimeIntervals` which is
       interpreted as a relative time from now. This value can be negative
       to refer to times in the past or positive to refer to times in the
-      future.
+      future. A string containing only digits is always treated as an
+      absolute time, so an interval must include a sign or units.
 
 Key and certificate classes/functions
 -------------------------------------
