@@ -131,6 +131,14 @@ def _handle_key(_line, pos):
         return False
 
 
+async def _handle_full_prompt(stdin, stdout, _stderr):
+    """Accept input after a prompt which nearly fills the terminal width"""
+
+    stdout.write(79*'>')
+    stdout.write(await stdin.readline())
+    stdout.close()
+
+
 class _LineModeSession(asyncssh.SSHServerSession):
     """Server session which disables line mode after reading a line"""
 
@@ -650,6 +658,49 @@ class _TestEditorLineEcho(_CheckEditor):
             self.assertEqual(output,
                              '> abc\x1b[3D   \x1b[3Ddef\x1b[3D   \x1b[3D'
                              'abc\r\n> def\r\n> ghi\r\n> ')
+
+
+class _TestEditorFullPrompt(ServerTestCase):
+    """Unit tests for AsyncSSH line editor with little room for input"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server for the tests to use"""
+
+        return await cls.create_server(session_factory=_handle_full_prompt)
+
+    @asynctest
+    async def test_editor_full_prompt(self):
+        """Test editing after a prompt which nearly fills the width"""
+
+        for term_type in ('ansi', 'dumb'):
+            with self.subTest(term_type=term_type):
+                async with self.connect() as conn:
+                    process = await conn.create_process(term_type=term_type)
+
+                    await process.stdout.readexactly(79)
+                    process.stdin.write('ab\x12\x02\x08c\n')
+                    process.stdin.write_eof()
+
+                    output_data = (await process.wait()).stdout
+
+                self.assertTrue(output_data.endswith('cb\r\n'))
+
+    @asynctest
+    async def test_editor_erase_wrapped_wide_char(self):
+        """Test cursor position after erasing a wide character which wrapped"""
+
+        async with self.connect() as conn:
+            process = await conn.create_process(term_type='ansi')
+
+            await process.stdout.readexactly(79)
+            process.stdin.write('\u4e2d\x15ab\n')
+            process.stdin.write_eof()
+
+            output_data = (await process.wait()).stdout
+
+        self.assertEqual(output_data, ' \u4e2d\x1b[1A\x1b[77C   '
+                                      '\x1b[1A\x1b[77Cab\r\nab\r\n')
 
 
 class _TestEditorLineModeCallback(ServerTestCase):

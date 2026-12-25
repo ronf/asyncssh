@@ -240,6 +240,7 @@ class SSHLineEditor:
         """Update visible input window when not wrapping onto multiple lines"""
 
         line_len = len(self._line)
+        max_left_pos = new_pos
 
         if new_pos < self._left_pos:
             self._left_pos = new_pos
@@ -247,20 +248,21 @@ class SSHLineEditor:
             if new_pos < line_len:
                 new_pos += 1
 
-            pos = self._pos
-            column = self._cursor
+            pos = self._left_pos
+            column = self._start_column
 
             while pos < new_pos:
                 column += self._char_width(pos)
                 pos += 1
 
             if column >= self._width:
-                while column >= self._width:
+                while column >= self._width and \
+                        self._left_pos < max_left_pos:
                     column -= self._char_width(self._left_pos)
                     self._left_pos += 1
             else:
                 while self._left_pos > 0:
-                    column += self._char_width(self._left_pos)
+                    column += self._char_width(self._left_pos - 1)
 
                     if column < self._width:
                         self._left_pos -= 1
@@ -342,6 +344,7 @@ class SSHLineEditor:
                 self._output(self._line[:self._pos], 0)
                 column = self._cursor
                 self._output(self._line[self._pos:], self._pos)
+                column += self._pos in self._early_wrap
             else:
                 self._update_input_window(self._pos)
                 self._output(self._line[self._left_pos:self._pos])
@@ -367,15 +370,21 @@ class SSHLineEditor:
 
         if self._echo:
             if self._wrap:
-                if pos in self._early_wrap:
+                if pos == 0:
+                    column = self._start_column
+                elif pos in self._early_wrap:
                     column -= 1
 
                 self._move_cursor(column)
-                prev_wrap = new_pos in self._early_wrap
                 self._output(self._line[pos:new_pos], pos)
                 column = self._cursor
                 self._output(self._line[new_pos:], new_pos)
-                column += (new_pos in self._early_wrap) - prev_wrap
+
+                line_len = len(self._line)
+                self._early_wrap = {wrap_pos for wrap_pos in self._early_wrap
+                                    if wrap_pos < line_len}
+
+                column += new_pos in self._early_wrap
             else:
                 self._update_input_window(new_pos)
                 self._move_back(self._start_column)
@@ -566,7 +575,7 @@ class SSHLineEditor:
     def _move_to_start(self) -> None:
         """Move to start of input line"""
 
-        self._reposition(0, self._start_column)
+        self._reposition(0, self._start_column + (0 in self._early_wrap))
 
     def _move_to_end(self) -> None:
         """Move to end of input line"""
