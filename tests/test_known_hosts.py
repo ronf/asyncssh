@@ -1,4 +1,4 @@
-# Copyright (c) 2015-2024 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2015-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -24,6 +24,7 @@ import binascii
 import hashlib
 import hmac
 import os
+from typing import Any, List, Tuple
 
 import asyncssh
 
@@ -47,8 +48,9 @@ def _hash(host):
 class _TestKnownHosts(TempDirTestCase):
     """Unit tests for known_hosts module"""
 
-    keylists = ([], [], [], [], [], [], [])
-    imported_keylists = ([], [], [], [], [], [], [])
+    keylists: Tuple[List[str], ...] = ([], [], [], [], [], [], [])
+    imported_keylists: Tuple[List[object], ...] = \
+        ([], [], [], [], [], [], [])
 
     @classmethod
     def setUpClass(cls):
@@ -97,14 +99,10 @@ class _TestKnownHosts(TempDirTestCase):
                     as_callable=False, as_tuple=False):
         """Check a known_hosts file built from the specified patterns"""
 
-        def call_match(host, addr, port):
-            """Test passing callable as known_hosts"""
-
-            return asyncssh.match_known_hosts(_known_hosts, host, addr, port)
-
         prefixes = ('', '@cert-authority ', '@revoked ',
                     '', '@revoked ', '', '@revoked ')
-        known_hosts = '# Comment line\n   # Comment line with whitespace\n\n'
+        known_hosts: Any = \
+            '# Comment line\n   # Comment line with whitespace\n\n'
 
         for prefix, patlist, keys in zip(prefixes, patlists, self.keylists):
             for pattern, key in zip(patlist, keys):
@@ -119,6 +117,13 @@ class _TestKnownHosts(TempDirTestCase):
             known_hosts = known_hosts.encode()
         elif as_callable:
             _known_hosts = asyncssh.import_known_hosts(known_hosts)
+
+            def call_match(host, addr, port):
+                """Test passing callable as known_hosts"""
+
+                return asyncssh.match_known_hosts(_known_hosts, host,
+                                                  addr, port)
+
             known_hosts = call_match
         elif as_tuple:
             known_hosts = asyncssh.import_known_hosts(known_hosts)
@@ -132,7 +137,7 @@ class _TestKnownHosts(TempDirTestCase):
     def test_match(self):
         """Test known host matching"""
 
-        matches = (
+        matches: Tuple[Any, ...] = (
             ('Empty file', ([], [], [], [], [], [], []),
              ([], [], [], [], [], [], [])),
             ('Exact host and port', (['[host]:22'], [], [], [], [], [], []),
@@ -198,16 +203,81 @@ class _TestKnownHosts(TempDirTestCase):
         self.check_hosts((['[host]:22'], [], [], [], [], [], []),
                          ([], [], [], [], [], [], []), port=None)
 
+    def test_port_revoked(self):
+        """Test revocations specific to a non-default port"""
+
+        matches: Tuple[Any, ...] = (
+            ('Port revoked, host trusted',
+             (['host'], [], ['[host]:2222'], [], [], [], []),
+             ([0], [], [0], [], [], [], [])),
+            ('Port revoked, host CA trusted',
+             ([], ['host'], ['[host]:2222'], [], [], [], []),
+             ([], [0], [0], [], [], [], [])),
+            ('Port revoked only',
+             ([], [], ['[host]:2222'], [], [], [], []),
+             ([], [], [0], [], [], [], [])),
+            ('Port and host revoked',
+             (['host'], [], ['[host]:2222', 'host'], [], [], [], []),
+             ([0], [], [0, 1], [], [], [], [])),
+            ('Host revoked, port trusted',
+             (['[host]:2222'], [], ['host'], [], [], [], []),
+             ([0], [], [], [], [], [], []))
+        )
+
+        if x509_available: # pragma: no branch
+            matches += (
+                ('Port X.509 revoked, host trusted',
+                 ([], [], [], ['host'], ['[host]:2222'], [], []),
+                 ([], [], [], [0], [0], [], [])),
+                ('Port subject revoked, host trusted',
+                 ([], [], [], [], [], ['host'], ['[host]:2222']),
+                 ([], [], [], [], [], [0], [0])),
+            )
+
+        for testname, patlists, result in matches:
+            with self.subTest(testname):
+                self.check_hosts(patlists, result, port=2222)
+
     def test_no_match(self):
         """Test for cases where no match is found"""
 
-        no_match = (([], [], [], [], [], [], []),
+        no_match: Tuple[Any, ...] = (
+                    ([], [], [], [], [], [], []),
                     (['host1', 'host2'], [], [], [], [], [], []),
                     (['2.3.4.5', '3.4.5.6'], [], [], [], [], [], []),
                     (['[host]:2222', '[host]:22222'], [], [], [], [], [], []))
 
         for patlists in no_match:
             self.check_hosts(patlists, ([], [], [], [], [], [], []))
+
+    def test_host_case(self):
+        """Test host names are matched without regard to case"""
+
+        matches: Tuple[Any, ...] = (
+            ('Exact host', (['HOST'], [], [], [], [], [], []),
+             ([0], [], [], [], [], [], [])),
+            ('Exact host and port', (['[HOST]:2222'], [], [], [], [], [], []),
+             ([0], [], [], [], [], [], [])),
+            ('Wildcard host', (['HOS*'], [], [], [], [], [], []),
+             ([0], [], [], [], [], [], [])),
+            ('Negated host', (['hos*,!HOST'], [], [], [], [], [], []),
+             ([], [], [], [], [], [], [])),
+            ('Hashed host', ([_hash('host')], [], [], [], [], [], []),
+             ([0], [], [], [], [], [], [])),
+            ('Revoked host', (['host'], [], ['HOST'], [], [], [], []),
+             ([0], [], [0], [], [], [], []))
+        )
+
+        self.check_hosts(([_hash('Host')], [], [], [], [], [], []),
+                         ([0], [], [], [], [], [], []), host='Host')
+        self.check_hosts(([_hash('Host')], [], [], [], [], [], []),
+                         ([], [], [], [], [], [], []), host='host')
+
+        for testname, patlists, result in matches:
+            for host in ('host', 'Host'):
+                with self.subTest(testname, host=host):
+                    port = 2222 if 'port' in testname else 22
+                    self.check_hosts(patlists, result, host=host, port=port)
 
     def test_scoped_addr(self):
         """Test match on scoped addresses"""
@@ -220,6 +290,8 @@ class _TestKnownHosts(TempDirTestCase):
                          ([], [], [], [], [], [], []), addr='fe80::1%1')
         self.check_hosts((['2001:2::%3/64'], [], [], [], [], [], []),
                          ([0], [], [], [], [], [], []), addr='2001:2::1')
+        self.check_hosts(([_hash('fe80::1%Eth0')], [], [], [], [], [], []),
+                         ([0], [], [], [], [], [], []), addr='fe80::1%Eth0')
 
     def test_missing_key(self):
         """Test for line with missing key data"""
@@ -243,6 +315,14 @@ class _TestKnownHosts(TempDirTestCase):
 
         with self.assertRaises(ValueError):
             self.check_match(b'@xxx yyy zzz\n')
+
+    def test_invalid_cidr(self):
+        """Test for line with invalid CIDR host pattern"""
+
+        for pattern in ('1.2.3.4/24', '!1.2.3.4/24', 'host/24'):
+            with self.subTest(pattern=pattern):
+                with self.assertRaises(ValueError):
+                    self.check_hosts(([pattern], [], [], [], [], [], []))
 
     def test_incomplete_hash(self):
         """Test for line with incomplete host hash"""

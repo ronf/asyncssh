@@ -1,4 +1,4 @@
-# Copyright (c) 2013-2025 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2013-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -21,6 +21,7 @@
 """Miscellaneous utility classes and functions"""
 
 import asyncio
+import binascii
 import fnmatch
 import functools
 import ipaddress
@@ -28,15 +29,18 @@ import os
 import re
 import shlex
 import socket
+import struct
 import sys
+import time
 
+from datetime import datetime, timezone
 from pathlib import Path, PurePath
 from random import SystemRandom
 from types import TracebackType
-from typing import Any, AsyncContextManager, Awaitable, Callable, Dict
-from typing import Generator, Generic, IO, Iterator, Mapping, Optional
-from typing import Sequence, Tuple, Type, TypeVar, Union, cast, overload
-from typing_extensions import Literal, Protocol
+from typing import TYPE_CHECKING, Any, AsyncContextManager, Awaitable
+from typing import Callable, Dict, Generator, Generic, IO, Iterator, List
+from typing import Literal, Mapping, Sequence, Optional, ParamSpec, Protocol
+from typing import Tuple, Type, TypeVar, Union, cast, overload
 
 from .constants import DEFAULT_LANG
 from .constants import DISC_COMPRESSION_ERROR, DISC_CONNECTION_LOST
@@ -48,19 +52,21 @@ from .constants import DISC_SERVICE_NOT_AVAILABLE
 
 _pywin32_available = False
 
-if sys.platform == 'win32': # pragma: no cover
+if sys.platform == 'win32': # pragma: cover only win32
     try:
         import msvcrt
+        import pywintypes
         import win32file
         import winioctlcon
         _pywin32_available = True
     except ImportError:
         pass
-
-if sys.platform != 'win32': # pragma: no branch
+else:
     import fcntl
-    import struct
     import termios
+
+
+AbsTime = Union[int, float, datetime, str]
 
 TermModes = Mapping[int, int]
 TermModesArg = Optional[TermModes]
@@ -68,36 +74,48 @@ TermSize = Tuple[int, int, int, int]
 TermSizeArg = Union[None, Tuple[int, int], TermSize]
 
 
-class _Hash(Protocol):
+_abs_time_pattern = re.compile(r'(\d+)(Z?)')
+
+_DEFAULT_WRAP_LEN = 70
+
+
+class HashObject(Protocol):
     """Protocol for hashing data"""
 
     @property
     def digest_size(self) -> int:
         """Return the hash digest size"""
+        ...
 
     @property
     def block_size(self) -> int:
         """Return the hash block size"""
+        ...
 
     @property
     def name(self) -> str:
         """Return the hash name"""
+        ...
 
     def digest(self) -> bytes:
         """Return the digest value as a bytes object"""
+        ...
 
     def hexdigest(self) -> str:
         """Return the digest value as a string of hexadecimal digits"""
+        ...
 
     def update(self, __data: bytes) -> None:
         """Update this hash object's state with the provided bytes"""
+        ...
 
 
 class HashType(Protocol):
     """Protocol for returning the type of a hash function"""
 
-    def __call__(self, __data: bytes = ...) -> _Hash:
+    def __call__(self, __data: bytes = ...) -> HashObject:
         """Create a new hash object"""
+        ...
 
 
 class _SupportsWaitClosed(Protocol):
@@ -105,6 +123,7 @@ class _SupportsWaitClosed(Protocol):
 
     async def wait_closed(self) -> None:
         """Wait for transport to close"""
+        ...
 
 
 _T = TypeVar('_T')
@@ -114,9 +133,13 @@ MaybeAwait = Union[_T, Awaitable[_T]]
 ExcInfo = Tuple[Type[BaseException], BaseException, TracebackType]
 OptExcInfo = Union[ExcInfo, Tuple[None, None, None]]
 
+AnyBytes = Union[bytes, bytearray, memoryview]
 BytesOrStr = Union[bytes, str]
 BytesOrStrDict = Dict[BytesOrStr, BytesOrStr]
+
 FilePath = Union[str, PurePath]
+BytesOrFilePath = Union[bytes, FilePath]
+
 HostPort = Tuple[str, int]
 IPAddress = Union[ipaddress.IPv4Address, ipaddress.IPv6Address]
 IPNetwork = Union[ipaddress.IPv4Network, ipaddress.IPv6Network]
@@ -139,7 +162,7 @@ _time_units = {'': 1, 's': 1, 'm': 60, 'h': 60*60,
 
 
 def encode_env(env: Env) -> Iterator[Tuple[bytes, bytes]]:
-    """Convert environemnt dict or list to bytes-based dictionary"""
+    """Convert environment dict or list to bytes-based dictionary"""
 
     if hasattr(env, 'items'):
         env = cast(Env, env.items())
@@ -166,26 +189,45 @@ def encode_env(env: Env) -> Iterator[Tuple[bytes, bytes]]:
 
 
 def lookup_env(patterns: EnvSeq) -> Iterator[Tuple[bytes, bytes]]:
-    """Look up environemnt variables with wildcard matches"""
+    """Look up environment variables with wildcard matches"""
 
     for pattern in patterns:
         if isinstance(pattern, str):
             pattern = pattern.encode('utf-8')
 
-        if os.supports_bytes_environ:
+        if sys.platform != 'win32':
             for key_bytes, value_bytes in os.environb.items():
                 if fnmatch.fnmatch(key_bytes, pattern):
                     yield key_bytes, value_bytes
         else: # pragma: no cover
             for key, value in os.environ.items():
-                key_bytes = key.encode('utf-8')
-                value_bytes = value.encode('utf-8')
+                # str() is a no-op here, but it keeps pylint from
+                # inferring bytes keys & values from posix.environ
+                key_bytes = str(key).encode('utf-8')
+                value_bytes = str(value).encode('utf-8')
                 if fnmatch.fnmatch(key_bytes, pattern):
                     yield key_bytes, value_bytes
 
 
+def encode_env_patterns(patterns: EnvSeq) -> List[bytes]:
+    """Convert environment name patterns to UTF-8 encoded bytes"""
+
+    if isinstance(patterns, (bytes, str)):
+        patterns = [patterns]
+
+    return [pattern.encode('utf-8') if isinstance(pattern, str)
+            else pattern for pattern in patterns]
+
+
+def match_env(key: bytes, patterns: Sequence[bytes]) -> bool:
+    """Return if an environment variable name matches any of a list
+       of wildcard patterns, with case-sensitive matching"""
+
+    return any(fnmatch.fnmatchcase(key, pattern) for pattern in patterns)
+
+
 def decode_env(env: Dict[bytes, bytes]) -> Iterator[Tuple[str, str]]:
-    """Convert bytes-based environemnt dict to Unicode strings"""
+    """Convert bytes-based environment dict to Unicode strings"""
 
     for key, value in env.items():
         try:
@@ -284,10 +326,23 @@ def ip_network(addr: str) -> IPNetwork:
     return ipaddress.ip_network(_normalize_scoped_ip(addr) + mask)
 
 
-def open_file(filename: FilePath, mode: str, buffering: int = -1) -> IO[bytes]:
+def lowercase_host(host: str) -> str:
+    """Convert a host name to lowercase, leaving IP addresses unchanged"""
+
+    try:
+        ip_address(host)
+    except ValueError:
+        return host.lower()
+    else:
+        return host
+
+
+def open_file(filename: FilePath, mode: str, buffering: int = -1,
+              opener: Optional[Callable[[str, int], int]] = None) -> IO[bytes]:
     """Open a file with home directory expansion"""
 
-    return open(Path(filename).expanduser(), mode, buffering=buffering)
+    return open(Path(filename).expanduser(), mode,
+                buffering=buffering, opener=opener)
 
 
 @overload
@@ -302,35 +357,77 @@ def read_file(filename: FilePath, mode: Literal['rb']) -> bytes:
 def read_file(filename: FilePath, mode: Literal['r']) -> str:
     """Read from a text file with home directory expansion"""
 
-def read_file(filename, mode = 'rb'):
+def read_file(filename: FilePath,
+              mode: Literal['rb', 'r'] = 'rb') -> BytesOrStr:
     """Read from a file with home directory expansion"""
 
     with open_file(filename, mode) as f:
         return f.read()
 
 
-def write_file(filename: FilePath, data: bytes, mode: str = 'wb') -> int:
-    """Write or append to a file with home directory expansion"""
+def write_file(filename: FilePath, data: BytesOrStr, mode: str = 'wb',
+               perms: int = 0o666) -> int:
+    """Write or append to a file with home directory expansion
 
-    with open_file(filename, mode) as f:
-        return f.write(data)
+       Permissions are only applied when a new file is created, and
+       are further restricted by the process umask.
+
+    """
+
+    def opener(path: str, flags: int) -> int:
+        """Open a file, setting permissions if it is created"""
+
+        return os.open(path, flags, perms)
+
+    with open_file(filename, mode, opener=opener) as f:
+        return f.write(data) # type: ignore[arg-type]
 
 
-if sys.platform == 'win32' and _pywin32_available: # pragma: no cover
-    def make_sparse_file(file_obj: IO) -> None:
+if sys.platform == 'win32' and _pywin32_available: # pragma: cover only win32
+    def make_sparse_file(file_obj: IO[bytes]) -> None:
         """Enable sparse file support on a file on Windows"""
 
         handle = msvcrt.get_osfhandle(file_obj.fileno())
 
         win32file.DeviceIoControl(handle, winioctlcon.FSCTL_SET_SPARSE,
                                   b'', 0, None)
+
+    def truncate_file(file: Union[int, bytes, FilePath], size: int) -> None:
+        """Set the size of a file, extending it without writing zeros"""
+
+        # On Windows, os.truncate() extends a file by writing zeros to it,
+        # which allocates space for them even when the file is sparse
+
+        if isinstance(file, int):
+            try:
+                win32file.SetFileInformationByHandle(
+                    msvcrt.get_osfhandle(file),
+                    win32file.FileEndOfFileInfo, size)
+            except pywintypes.error as exc:
+                raise OSError(0, exc.strerror, None, exc.winerror) from None
+        else:
+            fd = os.open(file, os.O_WRONLY)
+
+            try:
+                truncate_file(fd, size)
+            finally:
+                os.close(fd)
 else:
-    def make_sparse_file(_file_obj: IO) -> None:
+    # pylint: disable-next=unused-argument
+    def make_sparse_file(file_obj: IO[bytes]) -> None:
         """Sparse files are automatically enabled on non-Windows systems"""
+
+    def truncate_file(file: Union[int, bytes, FilePath], size: int) -> None:
+        """Set the size of a file"""
+
+        os.truncate(file, size)
 
 
 def _parse_units(value: str, suffixes: Mapping[str, int], label: str) -> float:
     """Parse a series of integers followed by unit suffixes"""
+
+    if not value:
+        raise ValueError('Invalid ' + label)
 
     matches = _unit_pattern.split(value)
 
@@ -358,31 +455,105 @@ def parse_time_interval(value: str) -> float:
     return _parse_units(value, _time_units, 'time interval')
 
 
+def parse_abs_time(t: str) -> int:
+    """Parse an absolute time in YYYYMMDD[HHMM[SS]][Z] format
+
+       The time is interpreted as local time unless it ends in 'Z',
+       in which case it is interpreted as UTC.
+
+    """
+
+    match = _abs_time_pattern.fullmatch(t)
+
+    if not match or len(match.group(1)) not in (8, 12, 14):
+        raise ValueError('Unrecognized absolute time value')
+
+    dt = datetime.strptime(match.group(1).ljust(14, '0'), '%Y%m%d%H%M%S')
+
+    if match.group(2):
+        dt = dt.replace(tzinfo=timezone.utc)
+
+    return int(dt.timestamp())
+
+
+def parse_time(t: AbsTime) -> int:
+    """Parse a time value"""
+
+    if isinstance(t, int):
+        return t
+    elif isinstance(t, float):
+        return int(t)
+    elif isinstance(t, datetime):
+        return int(t.timestamp())
+    elif isinstance(t, str):
+        if t == 'now':
+            return int(time.time())
+
+        if _abs_time_pattern.fullmatch(t):
+            return parse_abs_time(t)
+
+        try:
+            return int(time.time() + parse_time_interval(t))
+        except ValueError:
+            pass
+
+    raise ValueError('Unrecognized time value')
+
+
 def split_args(command: str) -> Sequence[str]:
     """Split a command string into a list of arguments"""
 
     lex = shlex.shlex(command, posix=True)
     lex.whitespace_split = True
 
-    if sys.platform == 'win32': # pragma: no cover
-        lex.escape = []
+    if sys.platform == 'win32': # pragma: cover only win32
+        lex.escape = ''
 
     return list(lex)
 
 
-_ACM = TypeVar('_ACM', bound=AsyncContextManager, covariant=True)
+def match_base64(data: bytes, start: int, header: bytes) -> Tuple[bytes, int]:
+    """Match a block of base64 data wrapped in a header/footer"""
 
-class _ACMWrapper(Generic[_ACM]):
+    footer = re.escape(header[:5] + b'END' + header[10:])
+
+    match = re.compile(b'^' + footer + rb'[ \t\n\r\f\v]*$',
+                       re.M).search(data, start)
+
+    if not match:
+        raise ValueError('Missing' + header[10:-5].decode('ascii') + ' footer')
+
+    return data[start:match.start()], match.end()
+
+
+def wrap_base64(data: bytes, block_type: bytes, headers: bytes = b'',
+                space: bool = False, wrap: int = _DEFAULT_WRAP_LEN) -> bytes:
+    """Return a base64 block split across lines with a header/footer"""
+
+    last_hyphen = b' ' if space else b'-'
+
+    data = binascii.b2a_base64(data)[:-1]
+
+    return b'----' + last_hyphen + b'BEGIN ' + block_type + \
+           last_hyphen + b'----\n' + headers + \
+           b'\n'.join(data[i:i+wrap] for i in range(0, len(data), wrap)) + \
+           b'\n----' + last_hyphen + b'END ' + block_type + \
+           last_hyphen + b'----\n'
+
+
+_ACM_co = TypeVar('_ACM_co', bound=AsyncContextManager[Any], covariant=True)
+
+class _ACMWrapper(Generic[_ACM_co]):
     """Async context manager wrapper"""
 
-    def __init__(self, coro: Awaitable[_ACM]):
+    def __init__(self, coro: Awaitable[_ACM_co]):
         self._coro = coro
-        self._coro_result: Optional[_ACM] = None
+        self._coro_result: Optional[_ACM_co] = None
 
-    def __await__(self) -> Generator[Any, None, _ACM]:
+    def __await__(self) -> Generator[Any, None, _ACM_co]:
         return self._coro.__await__()
 
-    async def __aenter__(self) -> _ACM:
+    async def __aenter__(self) -> _ACM_co:
         self._coro_result = await self._coro
 
         return await self._coro_result.__aenter__()
@@ -400,10 +571,11 @@ class _ACMWrapper(Generic[_ACM]):
         return exit_result
 
 
-_ACMCoro = Callable[..., Awaitable[_ACM]]
-_ACMWrapperFunc = Callable[..., _ACMWrapper[_ACM]]
+_ACMParam = ParamSpec("_ACMParam")
 
-def async_context_manager(coro: _ACMCoro[_ACM]) -> _ACMWrapperFunc[_ACM]:
+def async_context_manager(
+    coro: Callable[_ACMParam, Awaitable[_ACM_co]]
+) -> Callable[_ACMParam, _ACMWrapper[_ACM_co]]:
     """Decorator for functions returning asynchronous context managers
 
        This decorator can be used on functions which return objects
@@ -417,7 +589,8 @@ def async_context_manager(coro: _ACMCoro[_ACM]) -> _ACMWrapperFunc[_ACM]:
     """
 
     @functools.wraps(coro)
-    def context_wrapper(*args, **kwargs) -> _ACMWrapper[_ACM]:
+    def context_wrapper(*args: _ACMParam.args,
+                        **kwargs: _ACMParam.kwargs) -> _ACMWrapper[_ACM_co]:
         """Return an async context manager wrapper for this coroutine"""
 
         return _ACMWrapper(coro(*args, **kwargs))
@@ -451,12 +624,119 @@ async def run_in_executor(func: Callable[..., _T], *args: object) -> _T:
     return await loop.run_in_executor(None, func, *args)
 
 
-def set_terminal_size(tty: IO, width: int, height: int,
+def set_terminal_size(tty: IO[Any], width: int, height: int,
                       pixwidth: int, pixheight: int) -> None:
     """Set the terminal size of a TTY"""
 
-    fcntl.ioctl(tty, termios.TIOCSWINSZ,
+    fcntl.ioctl(tty, termios.TIOCSWINSZ, # type: ignore[name-defined]
                 struct.pack('hhhh', height, width, pixwidth, pixheight))
+
+
+class OptionsParser:
+    """Parser for comma-separated key-value pairs with quoting"""
+
+    def __init__(self) -> None:
+        self.options: Dict[str, object] = {}
+
+    _flags: Sequence[str] = ()
+    _handlers: Mapping[str, Callable[[Any, str, str], None]] = {}
+
+    def _set_flag(self, option: str) -> None:
+        """Set an option with no value"""
+
+        self.options[option] = True
+
+    def _add_option(self, option: str) -> None:
+        """Add an option value
+
+           As in OpenSSH, option names are case-insensitive. They
+           are stored in lowercase. Options which have a handler
+           must have a value and options listed as flags must not.
+           Other options can be specified either with or without a
+           value, but not both.
+
+        """
+
+        if option.startswith('='):
+            raise ValueError('Missing option name in options')
+
+        if '=' in option:
+            option, value = option.split('=', 1)
+            option = option.lower()
+
+            handler = self._handlers.get(option)
+            if handler:
+                handler(self, option, value)
+            elif option in self._flags:
+                raise ValueError(f'Unexpected value for option {option}')
+            elif self.options.get(option) is True:
+                raise ValueError(f'Option {option} specified both with '
+                                 'and without a value')
+            else:
+                values = cast(List[str], self.options.setdefault(option, []))
+                values.append(value)
+        else:
+            option = option.lower()
+
+            if option in self._handlers:
+                raise ValueError(f'Missing value for option {option}')
+            elif isinstance(self.options.get(option), list):
+                raise ValueError(f'Option {option} specified both with '
+                                 'and without a value')
+
+            self._set_flag(option)
+
+    def _parse_options(self, line: str) -> str:
+        """Parse options in this entry
+
+           As in OpenSSH, quotes are only allowed around an entire
+           option value. Otherwise, a misplaced quote could cause
+           later options to be treated as part of an earlier value.
+
+        """
+
+        idx = 0
+        quoted = False
+        closed = False
+        escaped = False
+        option = ''
+
+        for idx, ch in enumerate(line):
+            if closed and ch not in ', \t':
+                raise ValueError('Unexpected data after quote in options')
+
+            if escaped:
+                option += ch
+                escaped = False
+            elif ch == '\\' and line.startswith('"', idx + 1):
+                # As in OpenSSH, only a backslash followed by a double
+                # quote is an escape. Any other backslash is literal.
+                escaped = True
+            elif ch == '"':
+                if quoted:
+                    closed = True
+                elif option.partition('=')[1:] != ('=', ''):
+                    raise ValueError('Unexpected quote in options')
+
+                quoted = not quoted
+            elif quoted:
+                option += ch
+            elif ch in ' \t':
+                break
+            elif ch == ',':
+                self._add_option(option)
+                option = ''
+                closed = False
+            else:
+                option += ch
+
+        self._add_option(option)
+        option = ''
+
+        if quoted:
+            raise ValueError('Unbalanced quote in options')
+
+        return line[idx:].strip()
 
 
 class Options:
@@ -494,14 +774,36 @@ class _RecordMeta(type):
 
     def __new__(mcs: Type['_RecordMeta'], name: str, bases: Tuple[type, ...],
                 ns: Dict[str, object]) -> '_RecordMeta':
-        cls = cast(_RecordMeta, super().__new__(mcs, name, bases, ns))
-
         if name != 'Record':
-            fields = cast(Mapping[str, str], cls.__annotations__.keys())
-            defaults = {k: ns.get(k) for k in fields}
-            cls.__slots__ = defaults
+            fields = cast(Optional[Mapping[str, object]],
+                          ns.get('__annotations__'))
 
-        return cls
+            if sys.version_info >= (3, 14) and '__annotate_func__' in ns:
+                # pylint: disable=import-outside-toplevel
+                import annotationlib
+
+                annotate = cast(Callable[[Any], Dict[str, Any]],
+                                ns['__annotate_func__'])
+
+                fields = annotationlib.call_annotate_function(
+                    annotate, annotationlib.Format.STRING)
+
+            slots = {k: ns.pop(k, None) for k in fields or ()}
+
+            ns['__slots__'] = slots
+
+            params = ''.join(f', {k}=_default_{i}'
+                             for i, k in enumerate(slots))
+            body = ''.join(f'    self.{k} = {k}\n' for k in slots) or \
+                '    pass\n'
+            env = {f'_default_{i}': v for i, v in enumerate(slots.values())}
+
+            exec(f'def __init__(self{params}):\n' # pylint: disable=exec-used
+                 f'{body}', env) # nosec B102
+
+            ns.setdefault('__init__', env['__init__'])
+
+        return cast(_RecordMeta, super().__new__(mcs, name, bases, ns))
 
 
 class Record(metaclass=_RecordMeta):
@@ -509,33 +811,29 @@ class Record(metaclass=_RecordMeta):
 
     __slots__: Mapping[str, object] = {}
 
-    def __init__(self, *args: object, **kwargs: object):
-        for k, v in self.__slots__.items():
-            setattr(self, k, v)
-
-        for k, v in zip(self.__slots__, args):
-            setattr(self, k, v)
-
-        for k, v in kwargs.items():
-            setattr(self, k, v)
+    if TYPE_CHECKING:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            """Declare the generated __init__ to type checkers"""
 
     def __repr__(self) -> str:
-        values = ', '.join(f'{k}={getattr(self, k)!r}' for k in self.__slots__)
+        values = ', '.join([f'{k}={getattr(self, k)!r}'
+                            for k in self.__slots__])
 
         return f'{type(self).__name__}({values})'
 
     def __str__(self) -> str:
-        values = ((k, self._format(k, getattr(self, k)))
-                  for k in self.__slots__)
+        values = [(k, self._format(k, getattr(self, k)))
+                  for k in self.__slots__]
 
-        return ', '.join(f'{k}: {v}' for k, v in values if v is not None)
+        return ', '.join([f'{k}: {v}' for k, v in values if v is not None])
 
     def _format(self, k: str, v: object) -> Optional[str]:
         """Format a field as a string"""
 
-        # pylint: disable=no-self-use,unused-argument
+        # pylint: disable=unused-argument
 
         return str(v)
+
 
 class Error(Exception):
     """General SSH error"""
@@ -633,7 +931,7 @@ class IllegalUserName(DisconnectError):
     """SSH illegal user name
 
        This exception is raised when an error occurs while processing
-       the username sent during the SSL handshake.
+       the username sent during the SSH handshake.
 
        :param reason:
            Details about the illegal username
@@ -693,7 +991,7 @@ class PermissionDenied(DisconnectError):
        remaining to complete SSH client authentication.
 
        :param reason:
-           Details about the SSH protocol error detected
+           Details about the authentication failure
        :param lang: (optional)
            The language the reason is in
        :type reason: `str`

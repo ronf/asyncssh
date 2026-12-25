@@ -1,4 +1,4 @@
-# Copyright (c) 2013-2021 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2013-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -22,7 +22,7 @@
 
 from hashlib import md5, sha1
 import os
-from typing import Callable, Dict, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Sequence, Tuple, Union
 
 from .asn1 import ASN1DecodeError, ObjectIdentifier, der_encode, der_decode
 from .crypto import BasicCipher, get_cipher_params, pbkdf2_hmac
@@ -31,14 +31,13 @@ from .misc import BytesOrStr, HashType
 
 _Cipher = Union[BasicCipher, '_RFC1423Pad']
 
-_PKCS8CipherHandler = Callable[[object, BytesOrStr, Callable, str], _Cipher]
-_PKCS8Cipher = Tuple[_PKCS8CipherHandler, Callable, str]
+_PKCS8CipherHandler = Callable[[object, BytesOrStr, HashType, str], _Cipher]
+_PKCS8Cipher = Tuple[_PKCS8CipherHandler, HashType, str]
 
-_PBES2CipherHandler = Callable[[Sequence, str, bytes], _Cipher]
+_PBES2CipherHandler = Callable[[Sequence[Any], str, bytes], _Cipher]
 _PBES2Cipher = Tuple[_PBES2CipherHandler, str]
 
-_PBES2KDFHandler = Callable[[Sequence, BytesOrStr, int], bytes]
-_PBES2KDF = Tuple[_PBES2KDFHandler, Tuple[object, ...]]
+_PBES2KDFHandler = Callable[[Sequence[Any], BytesOrStr, int], bytes]
 
 
 _ES1_MD5_DES    = ObjectIdentifier('1.2.840.113549.1.5.3')
@@ -54,6 +53,7 @@ _P12_DES2       = ObjectIdentifier('1.2.840.113549.1.12.1.4')
 _ES2_CAST128    = ObjectIdentifier('1.2.840.113533.7.66.10')
 _ES2_DES3       = ObjectIdentifier('1.2.840.113549.3.7')
 _ES2_BF         = ObjectIdentifier('1.3.6.1.4.1.3029.1.2')
+_ES2_BF_ALT     = ObjectIdentifier('1.3.6.1.4.1.3029.1.1.2')
 _ES2_DES        = ObjectIdentifier('1.3.14.3.2.7')
 _ES2_AES128     = ObjectIdentifier('2.16.840.1.101.3.4.1.2')
 _ES2_AES192     = ObjectIdentifier('2.16.840.1.101.3.4.1.22')
@@ -76,11 +76,22 @@ _pkcs8_cipher_oid: Dict[Tuple[str, str], ObjectIdentifier] = {}
 _pbes2_cipher: Dict[ObjectIdentifier, _PBES2Cipher] = {}
 _pbes2_cipher_oid: Dict[str, ObjectIdentifier] = {}
 
-_pbes2_kdf: Dict[ObjectIdentifier, _PBES2KDF] = {}
+_pbes2_kdf: Dict[ObjectIdentifier, _PBES2KDFHandler] = {}
 _pbes2_kdf_oid: Dict[str, ObjectIdentifier] = {}
 
 _pbes2_prf: Dict[ObjectIdentifier, str] = {}
 _pbes2_prf_oid: Dict[str, ObjectIdentifier] = {}
+
+
+# Limit on the iteration count in password-based encryption parameters,
+# to avoid excessive CPU usage when decrypting keys with a bad count
+_MAX_PBE_ITERATIONS = 10_000_000
+
+
+def _valid_count(count: object) -> bool:
+    """Return whether an iteration count is valid"""
+
+    return isinstance(count, int) and 0 < count <= _MAX_PBE_ITERATIONS
 
 
 class KeyEncryptionError(ValueError):
@@ -208,8 +219,7 @@ def _pbes1(params: object, passphrase: BytesOrStr, hash_alg: HashType,
     """
 
     if (not isinstance(params, tuple) or len(params) != 2 or
-            not isinstance(params[0], bytes) or
-            not isinstance(params[1], int)):
+            not isinstance(params[0], bytes) or not _valid_count(params[1])):
         raise KeyEncryptionError('Invalid PBES1 encryption parameters')
 
     salt, count = params
@@ -234,7 +244,7 @@ def _pbe_p12(params: object, passphrase: BytesOrStr, hash_alg: HashType,
 
     if (not isinstance(params, tuple) or len(params) != 2 or
             not isinstance(params[0], bytes) or not params[0] or
-            not isinstance(params[1], int) or params[1] == 0):
+            not _valid_count(params[1])):
         raise KeyEncryptionError('Invalid PBES1 PKCS#12 encryption parameters')
 
     salt, count = params
@@ -251,7 +261,8 @@ def _pbe_p12(params: object, passphrase: BytesOrStr, hash_alg: HashType,
     return cipher
 
 
-def _pbes2_iv(enc_params: Sequence, cipher_name: str, key: bytes) -> _Cipher:
+def _pbes2_iv(enc_params: Sequence[Any], cipher_name: str,
+              key: bytes) -> _Cipher:
     """PKCS#5 v2.0 handler for PBES2 ciphers with an IV as a parameter
 
        This function returns the appropriate cipher object to use for
@@ -271,7 +282,7 @@ def _pbes2_iv(enc_params: Sequence, cipher_name: str, key: bytes) -> _Cipher:
     return _RFC1423Pad(cipher_name, block_size, key, enc_params[0])
 
 
-def _pbes2_pbkdf2(kdf_params: Sequence, passphrase: BytesOrStr,
+def _pbes2_pbkdf2(kdf_params: Sequence[Any], passphrase: BytesOrStr,
                   default_key_size: int) -> bytes:
     """PKCS#5 v2.0 handler for PBKDF2 key derivation
 
@@ -287,16 +298,16 @@ def _pbes2_pbkdf2(kdf_params: Sequence, passphrase: BytesOrStr,
     kdf_params = list(kdf_params[0])
 
     if (not isinstance(kdf_params[0], bytes) or
-            not isinstance(kdf_params[1], int)):
+            not _valid_count(kdf_params[1])):
         raise KeyEncryptionError('Invalid PBES2 key derivation parameters')
 
     salt = kdf_params.pop(0)
     count = kdf_params.pop(0)
+    key_size = default_key_size
 
     if kdf_params and isinstance(kdf_params[0], int):
-        key_size = kdf_params.pop(0)    # pragma: no cover, used only by RC2
-    else:
-        key_size = default_key_size
+        if kdf_params.pop(0) != key_size:
+            raise KeyEncryptionError('Invalid PBES2 key length')
 
     if kdf_params:
         if (isinstance(kdf_params[0], tuple) and len(kdf_params[0]) == 2 and
@@ -346,11 +357,11 @@ def _pbes2(params: object, passphrase: BytesOrStr) -> _Cipher:
     if enc_alg not in _pbes2_cipher:
         raise KeyEncryptionError('Unknown PBES2 encryption algorithm')
 
-    kdf_handler, kdf_args = _pbes2_kdf[kdf_alg]
+    kdf_handler = _pbes2_kdf[kdf_alg]
     enc_handler, cipher_name = _pbes2_cipher[enc_alg]
     default_key_size, _, _ = get_cipher_params(cipher_name)
 
-    key = kdf_handler(kdf_params, passphrase, default_key_size, *kdf_args)
+    key = kdf_handler(kdf_params, passphrase, default_key_size)
     return enc_handler(enc_params, cipher_name, key)
 
 
@@ -383,10 +394,10 @@ def register_pbes2_cipher(pbes2_cipher_name: str,
 
 
 def register_pbes2_kdf(kdf_name: str, kdf_oid: ObjectIdentifier,
-                       handler: _PBES2KDFHandler, *args: object) -> None:
+                       handler: _PBES2KDFHandler) -> None:
     """Register a PBES2 key derivation function"""
 
-    _pbes2_kdf[kdf_oid] = (handler, args)
+    _pbes2_kdf[kdf_oid] = handler
     _pbes2_kdf_oid[kdf_name] = kdf_oid
 
 
@@ -551,6 +562,10 @@ _pbes2_cipher_list = (
     ('aes128-cbc',   _ES2_AES128,  _pbes2_iv,  'aes128-cbc'),
     ('aes192-cbc',   _ES2_AES192,  _pbes2_iv,  'aes192-cbc'),
     ('aes256-cbc',   _ES2_AES256,  _pbes2_iv,  'aes256-cbc'),
+    # Accept the cryptlib Blowfish CBC OID used by OpenSSL 4, but
+    # register it first so the older OID OpenSSL 3 understands is
+    # the one used when encrypting
+    ('blowfish-cbc', _ES2_BF_ALT,  _pbes2_iv,  'blowfish-cbc'),
     ('blowfish-cbc', _ES2_BF,      _pbes2_iv,  'blowfish-cbc'),
     ('cast128-cbc',  _ES2_CAST128, _pbes2_iv,  'cast128-cbc'),
     ('des-cbc',      _ES2_DES,     _pbes2_iv,  'des-cbc'),

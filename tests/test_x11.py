@@ -1,4 +1,4 @@
-# Copyright (c) 2016-2022 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2016-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -21,10 +21,13 @@
 """Unit tests for AsyncSSH X11 forwarding"""
 
 import asyncio
+import contextlib
 import os
 import socket
+from typing import Any, List
+import unittest
 
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import asyncssh
 
@@ -36,18 +39,25 @@ from asyncssh.x11 import XAUTH_FAMILY_IPV6, XAUTH_FAMILY_HOSTNAME
 from asyncssh.x11 import XAUTH_FAMILY_WILD, XAUTH_PROTO_COOKIE
 from asyncssh.x11 import XAUTH_COOKIE_LEN, X11_BASE_PORT, X11_LISTEN_HOST
 from asyncssh.x11 import SSHXAuthorityEntry, SSHX11ClientListener
+from asyncssh.x11 import SSHX11ClientForwarder
 from asyncssh.x11 import walk_xauth, lookup_xauth, update_xauth
+from asyncssh.x11 import create_x11_server_listener
 
 from .server import Server, ServerTestCase
-from .util import asynctest
+from .util import asynctest, patch_rdns
 
 
 def _failing_bind(self, address):
     """Raise OSError to simulate a socket bind failure"""
 
-    # pylint: disable=unused-argument
-
     raise OSError
+
+
+def _patch_local_host(func):
+    """Decorator for patching the local host name and its DNS lookup"""
+
+    func = patch('socket.gethostname', lambda: 'localhost.test')(func)
+    return patch_rdns('localhost.test', ['127.0.0.1'])(func)
 
 
 async def _create_x11_process(conn, command=None, x11_forwarding=True,
@@ -62,6 +72,7 @@ class _X11Peer:
     """Peer representing X server to forward connections to"""
 
     expected_auth = b''
+    received: List[bytes] = []
 
     @classmethod
     async def connect(cls, session_factory, host, port):
@@ -75,7 +86,7 @@ class _X11Peer:
             raise OSError('Connection refused')
 
     def __init__(self):
-        self._peer = None
+        self._peer: Any = None
         self._check_auth = True
 
     def set_peer(self, peer):
@@ -85,6 +96,8 @@ class _X11Peer:
 
     def write(self, data):
         """Consume data from the peer"""
+
+        self.received.append(data)
 
         if self._check_auth:
             match = data[32:48] == self.expected_auth
@@ -97,9 +110,7 @@ class _X11Peer:
         """Consume EOF from the peer"""
 
     def was_eof_received(self):
-        """Report that an incoming EOF has not been reeceived"""
-
-        # pylint: disable=no-self-use
+        """Report that an incoming EOF has not been received"""
 
         return False # pragma: no cover
 
@@ -198,9 +209,7 @@ class _X11Server(Server):
                             b'\x00\x00', self._pad(self.auth_proto),
                             self._pad(auth_data)))
 
-        writer.write(request[:24])
-        await asyncio.sleep(0.1)
-        writer.write(request[24:])
+        writer.write(request)
 
         result = await reader.read(1)
 
@@ -208,9 +217,21 @@ class _X11Server(Server):
             result = b'\x02'
         if result == b'\x01':
             writer.write(b'\x00')
+        elif bad:
+            # Send data after a rejected cookie, which should never
+            # be forwarded to the X server
+            writer.write(request)
+
+            # The client may reset the connection in response to this
+            # data, depending on timing
+            with contextlib.suppress(ConnectionError):
+                await reader.read()
 
         writer.close()
-        await maybe_wait_closed(writer)
+
+        with contextlib.suppress(ConnectionError):
+            await maybe_wait_closed(writer)
+
         return result[0]
 
     async def _begin_session(self, stdin, _stdout, _stderr):
@@ -244,8 +265,15 @@ class _X11Server(Server):
                         None, b'\xff')
                 except asyncssh.ChannelOpenError:
                     pass
-            elif action == 'sleep':
-                await asyncio.sleep(0.1)
+            elif action == 'hold':
+                await stdin.read()
+            elif action == 'display':
+                stdin.channel.write(stdin.channel.get_x11_display() + '\n')
+                await stdin.read()
+            elif action == 'conn_close':
+                stdin.channel.write(stdin.channel.get_x11_display() + '\n')
+                await stdin.readline()
+                self._conn.close()
             else:
                 stdin.channel.exit(255)
 
@@ -254,6 +282,31 @@ class _X11Server(Server):
 
     def session_requested(self):
         return self._begin_session
+
+
+class _TestX11ClientForwarder(unittest.TestCase):
+    """Unit tests for parsing of X11 client authentication"""
+
+    def test_partial_messages(self):
+        """Test parsing a request which arrives one byte at a time"""
+
+        for msg, prefix in (
+                ('Big-endian', b'B\0\0\x0b\0\0\0\x03\0\x05\0\0'),
+                ('Little-endian', b'l\0\x0b\0\0\0\x03\0\x05\0\0\0')):
+            with self.subTest(msg=msg):
+                listener = Mock()
+                listener.validate_auth.return_value = b'local'
+
+                peer = Mock()
+                forwarder = SSHX11ClientForwarder(listener, peer)
+
+                for byte in prefix + b'xyz\0' + b'proxy\0\0\0':
+                    peer.write.assert_not_called()
+                    forwarder.data_received(bytes((byte,)))
+
+                listener.validate_auth.assert_called_once_with(b'proxy')
+                peer.write.assert_called_once_with(
+                    prefix + b'xyz\0' + b'local\0\0\0')
 
 
 @patch('asyncssh.connection.SSHServerConnection', _X11ServerConnection)
@@ -348,15 +401,33 @@ class _TestX11(ServerTestCase):
         self.assertEqual(auth_data, b'\x00')
 
     @asynctest
+    async def test_xauth_lookup_failed_once(self):
+        """Test failed address lookups not being repeated for each entry"""
+
+        families = []
+
+        def getaddrinfo(_host, _port, family=0, **_kwargs):
+            """Record and fail a DNS lookup"""
+
+            families.append(family)
+            raise socket.gaierror()
+
+        loop = asyncio.get_event_loop()
+
+        with patch.object(loop, 'getaddrinfo', getaddrinfo):
+            await lookup_xauth(loop, '.Xauthority', 'unknown', '0')
+
+        self.assertEqual(families, [socket.AF_INET, socket.AF_INET6])
+
+    @asynctest
     async def test_xauth_dead_lock(self):
         """Test removal of dead Xauthority lock"""
 
         with open('xauth-c', 'w'):
             pass
 
-        await asyncio.sleep(6)
-
-        await update_xauth('xauth', 'test', '0', b'', b'\x00')
+        with patch('asyncssh.x11.XAUTH_LOCK_DEAD', -1):
+            await update_xauth('xauth', 'test', '0', b'', b'\x00')
 
         _, auth_data = await lookup_xauth(asyncio.get_event_loop(),
                                           'xauth', 'test', '0')
@@ -407,17 +478,26 @@ class _TestX11(ServerTestCase):
 
         await self._check_x11('connect l', exit_status=2, x11_display='test:1')
 
+    async def _check_bad_auth(self, endian):
+        """Check that nothing is forwarded after a rejected cookie"""
+
+        _X11Peer.received = []
+
+        await self._check_x11(f'connect {endian}X', exit_status=0)
+
+        self.assertEqual(_X11Peer.received, [])
+
     @asynctest
     async def test_bad_auth_big(self):
         """Test sending bad auth data with big-endian connect"""
 
-        await self._check_x11('connect BX', exit_status=0)
+        await self._check_bad_auth('B')
 
     @asynctest
     async def test_bad_auth_little(self):
         """Test sending bad auth data with little-endian connect"""
 
-        await self._check_x11('connect lX', exit_status=0)
+        await self._check_bad_auth('l')
 
     @asynctest
     async def test_ipv4_address(self):
@@ -437,12 +517,14 @@ class _TestX11(ServerTestCase):
 
         await self._check_x11(x11_display='wild:0')
 
+    @_patch_local_host
     @asynctest
     async def test_local_server(self):
         """Test matching against a local X server"""
 
         await self._check_x11(x11_display=':0')
 
+    @_patch_local_host
     @asynctest
     async def test_domain_socket(self):
         """Test matching against an explicit domain socket"""
@@ -518,9 +600,9 @@ class _TestX11(ServerTestCase):
         """Test requesting X11 forwarding from one session and not another"""
 
         async with self.connect() as conn:
-            await conn.create_process('sleep')
+            await conn.create_process('hold')
 
-            await _create_x11_process(conn, 'sleep', x11_display='test:0')
+            await _create_x11_process(conn, 'hold', x11_display='test:0')
 
     @asynctest
     async def test_from_connect(self):
@@ -528,7 +610,7 @@ class _TestX11(ServerTestCase):
 
         async with self.connect(x11_forwarding=True,
                                 x11_display='text:0') as conn:
-            await conn.create_process('sleep')
+            await conn.create_process('hold')
 
     @asynctest
     async def test_multiple_sessions(self):
@@ -543,8 +625,131 @@ class _TestX11(ServerTestCase):
         """Test X11 forwarding from multiple sessions simultaneously"""
 
         async with self.connect() as conn:
-            await _create_x11_process(conn, 'sleep')
-            await _create_x11_process(conn, 'sleep', x11_display='test:0.1')
+            await _create_x11_process(conn, 'hold')
+            await _create_x11_process(conn, 'hold', x11_display='test:0.1')
+
+    @asynctest
+    async def test_concurrent_sessions(self):
+        """Test X11 forwarding requests from concurrent sessions"""
+
+        with self._record_listeners() as listeners:
+            async with self.connect() as conn:
+                procs = await asyncio.gather(
+                    *(_create_x11_process(conn, 'display') for _ in range(4)))
+
+                displays = {(await proc.stdout.readline()).split('.')[0]
+                            for proc in procs}
+
+                self.assertEqual(len(displays), 1)
+
+                for proc in procs:
+                    proc.stdin.write_eof()
+                    await proc.wait()
+
+        self.assertEqual(len(listeners), 1)
+        await self._check_listener_closed(listeners[0])
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _record_listeners():
+        """Record the X11 listeners created by the server"""
+
+        async def _create_listener(*args):
+            """Create an X11 listener and record it"""
+
+            listener = await create_x11_server_listener(*args)
+            listeners.append(listener)
+            return listener
+
+        listeners: List[Any] = []
+
+        with patch('asyncssh.connection.create_x11_server_listener',
+                   _create_listener):
+            yield listeners
+
+    async def _check_listener_closed(self, listener):
+        """Check that an X11 listener is closed
+
+           This checks the listener's sockets rather than connecting to
+           its port, which another process running these tests at the
+           same time may have started listening on after it was closed.
+
+        """
+
+        # pylint: disable=protected-access
+        servers = listener._tcp_listener._servers
+
+        for _ in range(20):
+            if not any(server.is_serving() for server in servers):
+                break
+
+            await asyncio.sleep(0.1) # pragma: no cover
+        else: # pragma: no cover
+            self.fail(f'X11 listener for {listener._display} still open')
+
+    async def _check_close_during_setup(self, close_conn):
+        """Check closing during X11 listener setup"""
+
+        async def _delayed_create_listener(conn, *args):
+            """Close during X11 listener creation"""
+
+            listener = await create_x11_server_listener(conn, *args)
+            listeners.append(listener)
+
+            if close_conn:
+                conn.close()
+                await conn.wait_closed()
+            else:
+                # pylint: disable=protected-access
+                channels = list(conn._channels.values())
+
+                for chan in channels:
+                    chan.close()
+
+                for chan in channels:
+                    await chan.wait_closed()
+
+            return listener
+
+        listeners: List[Any] = []
+
+        with patch('asyncssh.connection.create_x11_server_listener',
+                   _delayed_create_listener):
+            async with self.connect() as conn:
+                with self.assertRaises((asyncssh.Error, OSError)):
+                    await _create_x11_process(conn, 'hold')
+
+                if not close_conn:
+                    await self._check_listener_closed(listeners[0])
+
+        self.assertEqual(len(listeners), 1)
+        await self._check_listener_closed(listeners[0])
+
+    @asynctest
+    async def test_conn_close_with_active_session(self):
+        """Test connection closing with an active X11 session"""
+
+        with self._record_listeners() as listeners:
+            async with self.connect() as conn:
+                proc = await _create_x11_process(conn, 'conn_close')
+                await proc.stdout.readline()
+                proc.stdin.write('\n')
+                await conn.wait_closed()
+
+        self.assertEqual(len(listeners), 1)
+        await self._check_listener_closed(listeners[0])
+
+    @asynctest
+    async def test_channel_close_during_setup(self):
+        """Test channel closing during X11 listener setup"""
+
+        await self._check_close_during_setup(False)
+
+    @asynctest
+    async def test_conn_close_during_setup(self):
+        """Test connection closing during X11 listener setup"""
+
+        await self._check_close_during_setup(True)
 
     @asynctest
     async def test_consecutive_different_servers(self):
@@ -561,7 +766,7 @@ class _TestX11(ServerTestCase):
         """Test X11 forwarding to different X servers simultaneously"""
 
         async with self.connect() as conn:
-            await _create_x11_process(conn, 'sleep')
+            await _create_x11_process(conn, 'hold')
 
             with self.assertRaises(asyncssh.ChannelOpenError):
                 await _create_x11_process(conn, x11_display='test1:0')
@@ -589,7 +794,8 @@ class _TestX11(ServerTestCase):
         with open('.Xauthority-c', 'w'):
             pass
 
-        await self._check_x11('connect l', exc=asyncssh.ChannelOpenError)
+        with patch('asyncssh.x11.XAUTH_LOCK_DELAY', 0.01):
+            await self._check_x11('connect l', exc=asyncssh.ChannelOpenError)
 
         os.unlink('.Xauthority-c')
 
@@ -623,6 +829,25 @@ class _TestX11(ServerTestCase):
                 await _create_x11_process(conn, 'connect l')
 
     @asynctest
+    async def test_forwarding_failures_close_session(self):
+        """Test that failed X11 requests don't leave sessions open"""
+
+        ckey = asyncssh.read_private_key('ckey')
+        cert = ckey.generate_user_certificate(ckey, 'name', principals=['ckey'],
+                                              permit_x11_forwarding=False)
+
+        async with self.connect(username='ckey', client_keys=[(ckey, cert)],
+                                agent_path=None) as conn:
+            # More failures than the server's default limit of 10 sessions
+            for kwargs in 6 * ({}, {'x11_display': 'test'}):
+                with self.assertRaises(asyncssh.ChannelOpenError):
+                    await _create_x11_process(conn, **kwargs)
+
+            proc = await _create_x11_process(
+                conn, x11_forwarding='ignore_failure')
+            await proc.wait()
+
+    @asynctest
     async def test_forwarding_ignore_failure(self):
         """Test ignoring failure on an X11 forwarding request"""
 
@@ -646,12 +871,30 @@ class _TestX11(ServerTestCase):
 
         with patch('asyncssh.connection.SSHClientChannel', _X11ClientChannel):
             async with self.connect() as conn:
-                stdin, _, _ = await conn.open_session('sleep')
+                stdin, _, _ = await conn.open_session('hold')
 
                 result = await stdin.channel.make_x11_forwarding_request(
                     '', 'xx', 0)
 
         self.assertFalse(result)
+
+    @asynctest
+    async def test_multiple_x11_forwarding_requests(self):
+        """Test multiple X11 forwarding requests"""
+
+        with patch('asyncssh.connection.SSHClientChannel', _X11ClientChannel):
+            async with self.connect() as conn:
+                stdin, _, _ = await conn.open_session('hold')
+
+                result = await stdin.channel.make_x11_forwarding_request(
+                    '', '', 0)
+
+                self.assertTrue(result)
+
+                result = await stdin.channel.make_x11_forwarding_request(
+                    '', '', 0)
+
+                self.assertFalse(result)
 
     @asynctest
     async def test_unknown_action(self):

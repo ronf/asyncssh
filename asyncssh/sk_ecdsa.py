@@ -1,4 +1,4 @@
-# Copyright (c) 2019-2024 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2019-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -26,10 +26,14 @@ from typing import Optional, Tuple, cast
 from .asn1 import der_encode, der_decode
 from .crypto import ECDSAPublicKey
 from .packet import Byte, MPInt, String, UInt32, SSHPacket
-from .public_key import KeyExportError, SSHKey, SSHOpenSSHCertificateV01
+from .public_key import KeyExportError, KeyImportError
+from .public_key import SSHKey, SSHOpenSSHCertificateV01
 from .public_key import register_public_key_alg, register_certificate_alg
+from .public_key import register_signature_only_certificate_alg
 from .public_key import register_sk_alg
 from .sk import SSH_SK_ECDSA, SSH_SK_USER_PRESENCE_REQD
+from .sk import SSH_SK_USER_VERIFICATION_REQD
+from .sk import SSH_SK_ATTESTED_CRED_DATA, SSH_SK_EXTENSION_DATA
 from .sk import sk_enroll, sk_sign, sk_webauthn_prefix, sk_use_webauthn
 
 
@@ -51,7 +55,17 @@ class _SKECDSAKey(SSHKey):
 
         self.algorithm = b'sk-ecdsa-sha2-' + curve_id + b'@openssh.com'
         self.sig_algorithms = (self.algorithm, b'webauthn-' + self.algorithm)
-        self.all_sig_algorithms = set(self.sig_algorithms)
+
+        cert_algorithm = b'sk-ecdsa-sha2-' + curve_id + \
+            b'-cert-v01@openssh.com'
+        webauthn_cert_algorithm = b'webauthn-' + cert_algorithm
+
+        self.cert_algorithms = (cert_algorithm, webauthn_cert_algorithm)
+
+        # OpenSSH also accepts WebAuthn signatures labeled with the
+        # certificate algorithm
+        self.all_sig_algorithms = {*self.sig_algorithms,
+                                   webauthn_cert_algorithm}
 
         self.use_webauthn = sk_use_webauthn
 
@@ -62,9 +76,6 @@ class _SKECDSAKey(SSHKey):
         self._reserved = reserved
 
     def __eq__(self, other: object) -> bool:
-        # This isn't protected access - both objects are _SKECDSAKey instances
-        # pylint: disable=protected-access
-
         return (isinstance(other, type(self)) and
                 self._key.curve_id == other._key.curve_id and
                 self._key.public_value == other._key.public_value and
@@ -103,8 +114,11 @@ class _SKECDSAKey(SSHKey):
         curve_id, public_value, application, flags, key_handle, reserved = \
             cast(_PrivateKeyArgs, key_params)
 
-        return cls(curve_id, public_value, application,
-                   flags, key_handle, reserved)
+        try:
+            return cls(curve_id, public_value, application,
+                       flags, key_handle, reserved)
+        except ValueError:
+            raise KeyImportError('Invalid U2F ECDSA private key') from None
 
     @classmethod
     def make_public(cls, key_params: object) -> SSHKey:
@@ -112,7 +126,10 @@ class _SKECDSAKey(SSHKey):
 
         curve_id, public_value, application = cast(_PublicKeyArgs, key_params)
 
-        return cls(curve_id, public_value, application)
+        try:
+            return cls(curve_id, public_value, application)
+        except ValueError:
+            raise KeyImportError('Invalid U2F ECDSA public key') from None
 
     @classmethod
     def decode_ssh_private(cls, packet: SSHPacket) -> _PrivateKeyArgs:
@@ -194,15 +211,20 @@ class _SKECDSAKey(SSHKey):
         sig = packet.get_string()
         flags = packet.get_byte()
         counter = packet.get_uint32()
+        extensions = b''
 
         if is_webauthn:
-            _ = packet.get_string()            # origin
+            origin = packet.get_string()
             client_data = packet.get_string()
-            _ = packet.get_string()            # extensions
+            extensions = packet.get_string()
 
-            prefix = sk_webauthn_prefix(data, self._application)
+            # Make sure the origin can't alter the structure of the client
+            # data and that the flags match the data which was provided
+            if (b'"' in origin or flags & SSH_SK_ATTESTED_CRED_DATA or
+                    bool(flags & SSH_SK_EXTENSION_DATA) != bool(extensions)):
+                return False
 
-            if not client_data.startswith(prefix):
+            if not client_data.startswith(sk_webauthn_prefix(data, origin)):
                 return False
 
             data = client_data
@@ -210,6 +232,10 @@ class _SKECDSAKey(SSHKey):
         packet.check_end()
 
         if self._touch_required and not flags & SSH_SK_USER_PRESENCE_REQD:
+            return False
+
+        if self._verify_required and \
+                not flags & SSH_SK_USER_VERIFICATION_REQD:
             return False
 
         packet = SSHPacket(sig)
@@ -220,17 +246,24 @@ class _SKECDSAKey(SSHKey):
         sig = der_encode((r, s))
 
         return self._key.verify(self._app_hash + Byte(flags) +
-                                UInt32(counter) + sha256(data).digest(),
-                                sig, 'sha256')
+                                UInt32(counter) + extensions +
+                                sha256(data).digest(), sig, 'sha256')
 
 
-_algorithm = b'sk-ecdsa-sha2-nistp256@openssh.com'
-_cert_algorithm = b'sk-ecdsa-sha2-nistp256-cert-v01@openssh.com'
+def register_algorithms() -> None:
+    """Register U2F ECDSA public key and certificate algorithms"""
 
-register_sk_alg(SSH_SK_ECDSA, _SKECDSAKey, b'nistp256')
+    algorithm = b'sk-ecdsa-sha2-nistp256@openssh.com'
+    cert_algorithm = b'sk-ecdsa-sha2-nistp256-cert-v01@openssh.com'
 
-register_public_key_alg(_algorithm, _SKECDSAKey, True,
-                        (_algorithm, b'webauthn-' + _algorithm))
+    register_sk_alg(SSH_SK_ECDSA, _SKECDSAKey, b'nistp256')
 
-register_certificate_alg(1, _algorithm, _cert_algorithm,
-                         _SKECDSAKey, SSHOpenSSHCertificateV01, True)
+    register_public_key_alg(algorithm, _SKECDSAKey, True,
+                            (algorithm, b'webauthn-' + algorithm))
+
+    register_certificate_alg(1, algorithm, cert_algorithm,
+                             _SKECDSAKey, SSHOpenSSHCertificateV01, True)
+
+    register_signature_only_certificate_alg(b'webauthn-' + algorithm,
+                                            b'webauthn-' + cert_algorithm,
+                                            True)

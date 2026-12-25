@@ -1,4 +1,4 @@
-# Copyright (c) 2013-2025 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2013-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -20,7 +20,10 @@
 
 """SSH authentication handlers"""
 
-from typing import TYPE_CHECKING, Awaitable, Dict, List, Optional
+import asyncio
+
+from functools import partial
+from typing import TYPE_CHECKING, Awaitable, Callable, Dict, List, Optional
 from typing import Sequence, Tuple, Type, Union, cast
 
 from .constants import DEFAULT_LANG
@@ -29,13 +32,11 @@ from .logging import SSHLogger
 from .misc import ProtocolError, PasswordChangeRequired, get_symbol_names
 from .misc import run_in_executor
 from .packet import Boolean, String, UInt32, SSHPacket, SSHPacketHandler
-from .public_key import SigningKey
+from .public_key import SigningKey, SSHKeyPair
 from .saslprep import saslprep, SASLPrepError
 
 
 if TYPE_CHECKING:
-    import asyncio
-
     # pylint: disable=cyclic-import
     from .connection import SSHConnection, SSHClientConnection
     from .connection import SSHServerConnection
@@ -75,10 +76,18 @@ _server_auth_handlers: Dict[bytes, Type['ServerAuth']] = {}
 class Auth(SSHPacketHandler):
     """Parent class for authentication"""
 
-    def __init__(self, conn: 'SSHConnection', coro: Awaitable[None]):
+    def __init__(self, conn: 'SSHConnection',
+                 start: Callable[[], Awaitable[None]]):
         self._conn = conn
         self._logger = conn.logger
-        self._coro: Optional['asyncio.Task[None]'] = conn.create_task(coro)
+        self._task: Optional['asyncio.Task[None]'] = \
+            conn.create_task(self._start_deferred(start))
+
+    async def _start_deferred(self, start: Callable[[], Awaitable[None]]) -> None:
+        """Wait for the connection to record this handler before starting it"""
+
+        await asyncio.sleep(0)
+        await start()
 
     def send_packet(self, pkttype: int, *args: bytes,
                     trivial: bool = True) -> None:
@@ -93,18 +102,24 @@ class Auth(SSHPacketHandler):
 
         return self._logger
 
+    @property
+    def task(self) -> Optional['asyncio.Task[None]']:
+        """The task associated with this session"""
+
+        return self._task
+
     def create_task(self, coro: Awaitable[None]) -> None:
         """Create an asynchronous auth task"""
 
         self.cancel()
-        self._coro = self._conn.create_task(coro)
+        self._task = self._conn.create_task(coro)
 
     def cancel(self) -> None:
         """Cancel any authentication in progress"""
 
-        if self._coro: # pragma: no branch
-            self._coro.cancel()
-            self._coro = None
+        if self._task:
+            self._task.cancel()
+            self._task = None
 
 
 class ClientAuth(Auth):
@@ -115,7 +130,7 @@ class ClientAuth(Auth):
     def __init__(self, conn: 'SSHClientConnection', method: bytes):
         self._method = method
 
-        super().__init__(conn, self._start())
+        super().__init__(conn, self._start)
 
     async def _start(self) -> None:
         """Abstract method for starting client authentication"""
@@ -312,10 +327,18 @@ class _ClientHostBasedAuth(ClientAuth):
             self._conn.try_next_auth()
 
 
+_PUBKEY_HOSTBOUND_METHOD = b'publickey-hostbound-v00@openssh.com'
+
+
 class _ClientPublicKeyAuth(ClientAuth):
     """Client side implementation of public key auth"""
 
     _handler_names = get_symbol_names(globals(), 'MSG_USERAUTH_PK_')
+
+    def __init__(self, conn: 'SSHClientConnection', method: bytes):
+        super().__init__(conn, method)
+
+        self._keypair: Optional[SSHKeyPair] = None
 
     async def _start(self) -> None:
         """Start client public key authentication"""
@@ -338,14 +361,24 @@ class _ClientPublicKeyAuth(ClientAuth):
 
         assert self._keypair is not None
 
-        self.logger.debug1('Signing request with %s key',
+        hostbound_key = self._conn.get_pubkey_hostbound_key()
+
+        self.logger.debug1('Signing %srequest with %s key',
+                           'host-bound ' if hostbound_key else '',
                            self._keypair.algorithm)
 
         try:
-            await self.send_request(Boolean(True),
-                                    String(self._keypair.algorithm),
-                                    String(self._keypair.public_data),
-                                    key=self._keypair, trivial=False)
+            if hostbound_key:
+                await self._conn.send_userauth_request(
+                    _PUBKEY_HOSTBOUND_METHOD, Boolean(True),
+                    String(self._keypair.algorithm),
+                    String(self._keypair.public_data),
+                    String(hostbound_key), key=self._keypair, trivial=False)
+            else:
+                await self.send_request(Boolean(True),
+                                        String(self._keypair.algorithm),
+                                        String(self._keypair.public_data),
+                                        key=self._keypair, trivial=False)
         except ValueError as exc:
             self.logger.debug1('Public key auth failed: %s', str(exc))
             self._conn.try_next_auth()
@@ -529,7 +562,7 @@ class ServerAuth(Auth):
         self._username = username
         self._method = method
 
-        super().__init__(conn, self._start(packet))
+        super().__init__(conn, partial(self._start, packet))
 
     @classmethod
     def supported(cls, conn: 'SSHServerConnection') -> bool:
@@ -543,15 +576,24 @@ class ServerAuth(Auth):
         # Provided by subclass
         raise NotImplementedError
 
+    def send_packet(self, pkttype: int, *args: bytes,
+                    trivial: bool = True) -> None:
+        """Send an auth packet only for the active server auth handler"""
+
+        if self._conn.auth is self:
+            super().send_packet(pkttype, *args, trivial=trivial)
+
     def send_failure(self, partial_success: bool = False) -> None:
         """Send a user authentication failure response"""
 
-        self._conn.send_userauth_failure(partial_success)
+        if self._conn.auth is self:
+            self._conn.send_userauth_failure(partial_success)
 
     async def send_success(self) -> None:
         """Send a user authentication success response"""
 
-        await self._conn.send_userauth_success()
+        if self._conn.auth is self:
+            await self._conn.send_userauth_success()
 
 
 class _ServerNullAuth(ServerAuth):
@@ -754,7 +796,8 @@ class _ServerHostBasedAuth(ServerAuth):
                            client_host, algorithm)
 
         if (await self._conn.validate_host_based_auth(self._username,
-                                                      key_data, client_host,
+                                                      algorithm, key_data,
+                                                      client_host,
                                                       client_username,
                                                       msg, signature)):
             await self.send_success()
@@ -778,6 +821,13 @@ class _ServerPublicKeyAuth(ServerAuth):
         algorithm = packet.get_string()
         key_data = packet.get_string()
 
+        if self._method == _PUBKEY_HOSTBOUND_METHOD:
+            host_key_data = packet.get_string()
+
+            if not self._conn.check_hostbound_host_key(host_key_data):
+                raise ProtocolError('Host key mismatch in host-bound '
+                                    'public key auth')
+
         if sig_present:
             msg = packet.get_consumed_payload()
             signature = packet.get_string()
@@ -792,8 +842,8 @@ class _ServerPublicKeyAuth(ServerAuth):
         else:
             self.logger.debug1('Trying public key auth with %s key', algorithm)
 
-        if (await self._conn.validate_public_key(self._username, key_data,
-                                                 msg, signature)):
+        if (await self._conn.validate_public_key(self._username, algorithm,
+                                                 key_data, msg, signature)):
             if sig_present:
                 await self.send_success()
             else:
@@ -995,3 +1045,9 @@ _auth_method_list = (
 
 for _args in _auth_method_list:
     register_auth_method(*_args)
+
+# Host-bound public key auth is accepted by the server, but isn't
+# advertised as a separate auth method. Clients enable it when the
+# server reports support for it in its extension info and send it as
+# part of regular public key auth.
+_server_auth_handlers[_PUBKEY_HOSTBOUND_METHOD] = _ServerPublicKeyAuth

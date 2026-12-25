@@ -1,4 +1,4 @@
-# Copyright (c) 2017-2022 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2017-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -21,14 +21,10 @@
 
 """Stub SSPI module for unit tests"""
 
-
-import sys
+from asyncssh.gss_win32 import ASC_RET_INTEGRITY, ISC_RET_INTEGRITY
+from asyncssh.gss_win32 import SECPKG_ATTR_NATIVE_NAMES, SSPIError
 
 from .gss_stub import step
-
-if sys.platform == 'win32': # pragma: no cover
-    from asyncssh.gss_win32 import ASC_RET_INTEGRITY, ISC_RET_INTEGRITY
-    from asyncssh.gss_win32 import SECPKG_ATTR_NATIVE_NAMES, SSPIError
 
 
 class SSPIBuffer:
@@ -49,8 +45,6 @@ class SSPIContext:
 
     def QueryContextAttributes(self, attr): # pylint: disable=invalid-name
         """Return principal information associated with this context"""
-
-        # pylint: disable=no-self-use
 
         if attr == SECPKG_ATTR_NATIVE_NAMES:
             return ['user@TEST', 'host@TEST']
@@ -125,7 +119,7 @@ class SSPIAuth:
     def sign(self, data):
         """Sign a block of data"""
 
-        # pylint: disable=no-self-use,unused-argument
+        # pylint: disable=unused-argument
 
         if 'sign_error' in self._host:
             raise SSPIError('Signing error')
@@ -135,7 +129,7 @@ class SSPIAuth:
     def verify(self, data, sig):
         """Verify a signature for a block of data"""
 
-        # pylint: disable=no-self-use,unused-argument
+        # pylint: disable=unused-argument
 
         if sig == b'fail':
             raise SSPIError('Signature verification error')

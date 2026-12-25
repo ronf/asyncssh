@@ -1,4 +1,4 @@
-# Copyright (c) 2016-2025 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2016-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -22,42 +22,117 @@
 
 import asyncio
 import os
+import shutil
+import socket
 import sys
+from typing import Any, List
 import unittest
 
+from pathlib import Path
 from unittest.mock import patch
 
 from cryptography.exceptions import UnsupportedAlgorithm
 
 import asyncssh
+from asyncssh.connection import _verify_auth_sig
+from asyncssh.constants import MSG_CHANNEL_OPEN
 from asyncssh.misc import async_context_manager, write_file
-from asyncssh.packet import String
+from asyncssh.packet import String, UInt32
 from asyncssh.public_key import CERT_TYPE_USER, CERT_TYPE_HOST
 
 from .keysign_stub import create_subprocess_exec_stub
 from .server import Server, ServerTestCase
-from .util import asynctest, gss_available, patch_getnameinfo
-from .util import patch_getnameinfo_error, patch_gss
+from .util import add_async_tests, also_async, asynctest
+from .util import gss_available, patch_getnameinfo
+from .util import patch_getnameinfo_error, patch_gss, patch_rdns
 from .util import make_certificate, nc_available, x509_available
 
 
 class _FailValidateHostSSHServerConnection(asyncssh.SSHServerConnection):
     """Test error in validating host key signature"""
 
-    async def validate_host_based_auth(self, username, key_data, client_host,
-                                       client_username, msg, signature):
+    async def validate_host_based_auth(self, username, alg, key_data,
+                                       client_host, client_username, msg,
+                                       signature):
         """Validate host based authentication for the specified host and user"""
 
-        return await super().validate_host_based_auth(username, key_data,
+        return await super().validate_host_based_auth(username, alg, key_data,
                                                       client_host,
                                                       client_username,
                                                       msg + b'\xff', signature)
 
 
+class _BadAlgClientConnection(asyncssh.SSHClientConnection):
+    """Test sending an algorithm which doesn't match the key or signature"""
+
+    bad_alg = b''
+
+    async def public_key_auth_requested(self):
+        """Return a client key to authenticate with"""
+
+        key = await super().public_key_auth_requested()
+
+        if key:
+            key.algorithm = self.bad_alg
+
+        return key
+
+    async def host_based_auth_requested(self):
+        """Return a host key, host, and user to authenticate with"""
+
+        key, host, user = await super().host_based_auth_requested()
+
+        if key:
+            key.algorithm = self.bad_alg
+
+        return key, host, user
+
+
+class _RecordAlgClientConnection(asyncssh.SSHClientConnection):
+    """Record the algorithms sent in key-based auth requests"""
+
+    algs: List[bytes] = []
+
+    async def public_key_auth_requested(self):
+        """Return a client key to authenticate with"""
+
+        key = await super().public_key_auth_requested()
+
+        if key: # pragma: no branch
+            self.algs.append(key.algorithm)
+
+        return key
+
+    async def host_based_auth_requested(self):
+        """Return a host key, host, and user to authenticate with"""
+
+        key, host, user = await super().host_based_auth_requested()
+
+        if key: # pragma: no branch
+            self.algs.append(key.algorithm)
+
+        return key, host, user
+
+
+class _Pre78ServerConnection(asyncssh.SSHServerConnection):
+    """Test a server which doesn't accept RSA SHA-2 certificate algorithms"""
+
+    async def validate_public_key(self, username, alg, key_data, msg,
+                                  signature):
+        """Reject RSA SHA-2 certificate algorithms"""
+
+        if alg in (b'rsa-sha2-256-cert-v01@openssh.com',
+                   b'rsa-sha2-512-cert-v01@openssh.com'):
+            return False
+
+        return await super().validate_public_key(username, alg, key_data,
+                                                 msg, signature)
+
+
 class _AsyncGSSServer(asyncssh.SSHServer):
     """Server for testing async GSS authentication"""
 
-    # pylint: disable=useless-super-delegation
+    # pylint: disable=useless-parent-delegation
 
     async def validate_gss_principal(self, username, user_principal,
                                      host_principal):
@@ -77,6 +152,50 @@ class _NullServer(Server):
 
     async def auth_completed(self):
         """Handle client authentication request"""
+
+
+class _AuthCompletedServer(Server):
+    """Server for testing an async auth_completed callback"""
+
+    def __init__(self, events, release, action):
+        super().__init__()
+
+        self._events = events
+        self._release = release
+        self._action = action
+
+    def password_auth_supported(self):
+        """Enable password authentication"""
+
+        return True
+
+    def validate_password(self, username, password):
+        """Accept all passwords"""
+
+        return True
+
+    async def auth_completed(self):
+        """Block until the test allows this callback to finish"""
+
+        self._events.append('auth_started')
+
+        if self._action:
+            await self._action(self._conn)
+
+        await self._release.wait()
+        self._events.append('auth_finished')
+
+    def session_requested(self):
+        """Handle a request to open a session"""
+
+        self._events.append('session')
+        return lambda stdin, stdout, stderr: stdout.channel.exit(0)
+
+    def server_requested(self, listen_host, listen_port):
+        """Handle a request to create a listener"""
+
+        self._events.append('forward')
+        return True
 
 
 class _HostBasedServer(Server):
@@ -99,21 +218,15 @@ class _HostBasedServer(Server):
                                  client_port, key):
         """Return whether key is an authorized key for this host"""
 
-        # pylint: disable=unused-argument
-
         return key == self._host_key
 
     def validate_host_ca_key(self, client_host, client_addr, client_port, key):
         """Return whether key is an authorized CA key for this host"""
 
-        # pylint: disable=unused-argument
-
         return key == self._ca_key
 
     def validate_host_based_user(self, username, client_host, client_username):
         """Return whether remote host and user is authorized for this user"""
-
-        # pylint: disable=unused-argument
 
         return client_username == 'user'
 
@@ -121,7 +234,7 @@ class _HostBasedServer(Server):
 class _AsyncHostBasedServer(Server):
     """Server for testing async host-based authentication"""
 
-    # pylint: disable=useless-super-delegation
+    # pylint: disable=useless-parent-delegation
 
     async def validate_host_based_user(self, username, client_host,
                                        client_username):
@@ -142,26 +255,44 @@ class _InvalidUsernameClientConnection(asyncssh.connection.SSHClientConnection):
         return keypair, host, b'\xff'
 
 
+class _ChangingClientHostConnection(asyncssh.connection.SSHClientConnection):
+    """Test claiming a different client host on each host-based attempt"""
+
+    _host_attempt = 0
+
+    async def host_based_auth_requested(self):
+        """Return a host key pair, host, and user to authenticate with"""
+
+        keypair, _, user = await super().host_based_auth_requested()
+
+        self._host_attempt += 1
+        return keypair, f'host{self._host_attempt}', user
+
+
 class _PublicKeyClient(asyncssh.SSHClient):
     """Test client public key authentication"""
 
-    def __init__(self, keylist, delay=0):
+    def __init__(self, keylist, wait_closed=False):
         self._keylist = keylist
-        self._delay = delay
+        self._wait_closed = wait_closed
+        self._closed = asyncio.Event()
+
+    def connection_lost(self, exc):
+        """Called when a connection is closed"""
+
+        self._closed.set()
 
     async def public_key_auth_requested(self):
         """Return a public key to authenticate with"""
 
-        if self._delay:
-            await asyncio.sleep(self._delay)
+        if self._wait_closed:
+            await self._closed.wait()
 
         return self._keylist.pop(0) if self._keylist else None
 
 
 class _AsyncPublicKeyClient(_PublicKeyClient):
     """Test async client public key authentication"""
-
-    # pylint: disable=useless-super-delegation
 
     async def public_key_auth_requested(self):
         """Return a public key to authenticate with"""
@@ -172,17 +303,24 @@ class _AsyncPublicKeyClient(_PublicKeyClient):
 class _PublicKeyServer(Server):
     """Server for testing public key authentication"""
 
-    def __init__(self, client_keys=(), authorized_keys=None, delay=0):
+    def __init__(self, client_keys=(), authorized_keys=None,
+                 wait_closed=False):
         super().__init__()
         self._client_keys = client_keys
         self._authorized_keys = authorized_keys
-        self._delay = delay
+        self._wait_closed = wait_closed
+        self._closed = asyncio.Event()
 
     def connection_made(self, conn):
         """Called when a connection is made"""
 
         super().connection_made(conn)
         conn.send_auth_banner('auth banner')
+
+    def connection_lost(self, exc):
+        """Called when a connection is closed"""
+
+        self._closed.set()
 
     async def begin_auth(self, username):
         """Handle client authentication request"""
@@ -192,8 +330,8 @@ class _PublicKeyServer(Server):
         else:
             self._client_keys = asyncssh.load_public_keys(self._client_keys)
 
-        if self._delay:
-            await asyncio.sleep(self._delay)
+        if self._wait_closed:
+            await self._closed.wait()
 
         return True
 
@@ -216,7 +354,7 @@ class _PublicKeyServer(Server):
 class _AsyncPublicKeyServer(_PublicKeyServer):
     """Server for testing async public key authentication"""
 
-    # pylint: disable=useless-super-delegation
+    # pylint: disable=useless-parent-delegation
 
     async def begin_auth(self, username):
         """Handle client authentication request"""
@@ -261,7 +399,7 @@ class _PasswordClient(asyncssh.SSHClient):
 class _AsyncPasswordClient(_PasswordClient):
     """Test async client password authentication"""
 
-    # pylint: disable=useless-super-delegation
+    # pylint: disable=useless-parent-delegation
 
     async def password_auth_requested(self):
         """Return a password to authenticate with"""
@@ -299,7 +437,7 @@ class _PasswordServer(Server):
 class _AsyncPasswordServer(_PasswordServer):
     """Server for testing async password authentication"""
 
-    # pylint: disable=useless-super-delegation
+    # pylint: disable=useless-parent-delegation
 
     async def validate_password(self, username, password):
         """Return whether password is valid for this user"""
@@ -326,8 +464,6 @@ class _KbdintClient(asyncssh.SSHClient):
     def kbdint_challenge_received(self, name, instructions, lang, prompts):
         """Return responses to a keyboard-interactive auth challenge"""
 
-        # pylint: disable=unused-argument
-
         if not prompts:
             return []
         elif self._responses:
@@ -341,7 +477,7 @@ class _KbdintClient(asyncssh.SSHClient):
 class _AsyncKbdintClient(_KbdintClient):
     """Test keyboard-interactive client auth"""
 
-    # pylint: disable=useless-super-delegation
+    # pylint: disable=useless-parent-delegation
 
     async def kbdint_auth_requested(self):
         """Return the list of supported keyboard-interactive auth methods"""
@@ -378,7 +514,7 @@ class _KbdintServer(Server):
 
         if self._kbdint_round == 0:
             if username == 'none':
-                result = ('', '', '', [])
+                result: Any = ('', '', '', [])
             elif username == 'pw':
                 result = ('', '', '', [('Password:', False)])
             elif username == 'pc':
@@ -400,7 +536,7 @@ class _KbdintServer(Server):
 class _AsyncKbdintServer(_KbdintServer):
     """Server for testing async keyboard-interactive authentication"""
 
-    # pylint: disable=useless-super-delegation
+    # pylint: disable=useless-parent-delegation
 
     async def get_kbdint_challenge(self, username, lang, submethods):
         """Return a keyboard-interactive auth challenge"""
@@ -457,18 +593,171 @@ class _TestNullAuth(ServerTestCase):
             await self.connect(username='user', disable_trivial_auth=True)
 
 
+class _TestAsyncAuthCompleted(ServerTestCase):
+    """Unit tests for an async auth_completed callback"""
+
+    _events: List[str] = []
+    _release: Any = None
+    _action: Any = None
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server with an async auth_completed callback"""
+
+        return await cls.create_server(
+            lambda: _AuthCompletedServer(cls._events, cls._release,
+                                         cls._action),
+            compression_algs=['none', 'zlib@openssh.com'])
+
+    @classmethod
+    def _prepare(cls, action=None):
+        """Reset the state used by the server callbacks"""
+
+        cls._events = []
+        cls._release = asyncio.Event()
+        cls._action = staticmethod(action) if action else None
+
+    def _connect(self, **kwargs):
+        """Connect using password authentication"""
+
+        return self.connect(username='user', password='pw', client_keys=None,
+                            agent_path=None, **kwargs)
+
+    async def _check_order(self, **kwargs):
+        """Check that requests are held until auth_completed finishes"""
+
+        async with self._connect(**kwargs) as conn:
+            session = asyncio.ensure_future(conn.run())
+            await asyncio.sleep(0)
+            forward = asyncio.ensure_future(conn.forward_remote_port(
+                '127.0.0.1', 0, '127.0.0.1', 1))
+
+            await asyncio.sleep(0.1)
+            self.assertEqual(self._events, ['auth_started'])
+
+            self._release.set()
+
+            result = await asyncio.wait_for(session, 5)
+            self.assertEqual(result.exit_status, 0)
+
+            listener = await asyncio.wait_for(forward, 5)
+            listener.close()
+
+        self.assertEqual(self._events, ['auth_started', 'auth_finished',
+                                        'session', 'forward'])
+
+    @asynctest
+    async def test_requests_held(self):
+        """Test requests being held until auth_completed finishes"""
+
+        self._prepare()
+        await self._check_order()
+
+    @asynctest
+    async def test_requests_held_compression(self):
+        """Test requests being held with delayed compression enabled"""
+
+        self._prepare()
+        await self._check_order(compression_algs=['zlib@openssh.com'])
+
+    @asynctest
+    async def test_request_in_callback(self):
+        """Test auth_completed making a request to the client"""
+
+        async def action(conn):
+            """Attempt to open a connection which the client rejects"""
+
+            with self.assertRaises(asyncssh.ChannelOpenError):
+                await asyncio.wait_for(conn.create_connection(
+                    asyncssh.SSHTCPSession, '127.0.0.1', 1), 5)
+
+        self._prepare(action)
+        await self._check_order()
+
+    @asynctest
+    async def test_callback_failure(self):
+        """Test held requests not being processed if auth_completed fails"""
+
+        async def action(_conn):
+            """Wait for the test to send a request and then fail"""
+
+            await self._release.wait()
+            raise ValueError('auth_completed failure')
+
+        self._prepare(action)
+
+        async with self._connect() as conn:
+            session = asyncio.ensure_future(conn.run())
+            await asyncio.sleep(0.1)
+            self._release.set()
+
+            with self.assertRaises((asyncssh.Error, OSError)):
+                await asyncio.wait_for(session, 5)
+
+        self.assertEqual(self._events, ['auth_started'])
+
+    @asynctest
+    async def test_close_in_callback(self):
+        """Test held requests not being processed after a close"""
+
+        self._prepare()
+
+        async with self._connect() as conn:
+            session = asyncio.ensure_future(conn.run())
+            await asyncio.sleep(0.1)
+            conn.abort()
+
+            with self.assertRaises((asyncssh.Error, OSError)):
+                await asyncio.wait_for(session, 5)
+
+        await asyncio.sleep(0.1)
+        self._release.set()
+        await asyncio.sleep(0.1)
+
+        self.assertEqual(self._events, ['auth_started', 'auth_finished'])
+
+    @asynctest
+    async def test_too_many_held_requests(self):
+        """Test exceeding the limit on held requests"""
+
+        self._prepare()
+
+        with patch('asyncssh.connection._MAX_HELD_REQUESTS', 4):
+            async with self._connect() as conn:
+                for _ in range(5):
+                    # pylint: disable=protected-access
+                    conn._send_global_request(b'unknown')
+
+                await asyncio.wait_for(conn.wait_closed(), 5)
+
+        self._release.set()
+
+    @asynctest
+    async def test_malformed_held_request(self):
+        """Test a malformed request being held"""
+
+        self._prepare()
+
+        async with self._connect() as conn:
+            conn.send_packet(MSG_CHANNEL_OPEN,
+                             String('session'), UInt32(0))
+            await asyncio.sleep(0.1)
+            self.assertFalse(conn.is_closed())
+
+            self._release.set()
+            await asyncio.wait_for(conn.wait_closed(), 5)
+
+
 @unittest.skipUnless(gss_available, 'GSS not available')
 @patch_gss
 class _TestGSSAuth(ServerTestCase):
     """Unit tests for GSS authentication"""
 
-    @unittest.skipIf(sys.platform == 'win32', 'skip GSS store test on Windows')
     @classmethod
     async def start_server(cls):
         """Start an SSH server which supports GSS authentication"""
 
-        return await cls.create_server(_AsyncGSSServer, gss_host='1',
-                                       gss_store='a')
+        return await cls.create_server(_AsyncGSSServer, gss_host='1')
 
     @asynctest
     async def test_get_server_auth_methods(self):
@@ -488,20 +777,22 @@ class _TestGSSAuth(ServerTestCase):
             pass
 
     @asynctest
+    async def test_gss_kex_auth_multiple_rounds(self):
+        """Test GSS key exchange auth after multiple GSS token exchanges"""
+
+        for kex_alg in ('gss-gex-sha256', 'gss-group14-sha256'):
+            with self.subTest(kex_alg=kex_alg):
+                async with self.connect(kex_algs=[kex_alg], username='user',
+                                        gss_host='3',
+                                        preferred_auth='gssapi-keyex'):
+                    pass
+
+    @asynctest
     async def test_gss_mic_auth(self):
         """Test GSS MIC authentication"""
 
         async with self.connect(kex_algs=['ecdh-sha2-nistp256'],
                                 username='user', gss_host='1'):
-            pass
-
-    @unittest.skipIf(sys.platform == 'win32', 'skip GSS store test on Windows')
-    @asynctest
-    async def test_gss_mic_auth_store(self):
-        """Test GSS MIC authentication with GSS store set"""
-
-        async with self.connect(kex_algs=['ecdh-sha2-nistp256'],
-                                username='user', gss_host='1', gss_store='a'):
             pass
 
     @asynctest
@@ -575,11 +866,63 @@ class _TestGSSAuth(ServerTestCase):
                                 disable_trivial_auth=True):
             pass
 
+    @unittest.skipUnless(sys.platform == 'win32',
+                         'GSS client with store should fail on Windows')
+    @asynctest
+    async def test_gss_client_store_unavailable(self): # pragma: cover only win32
+        """Test GSS client store being unavailable on Windows"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            await self.connect(username='user', gss_host='1', gss_store='a')
+
+
+@unittest.skipUnless(gss_available, 'GSS not available')
+@unittest.skipIf(sys.platform == 'win32', 'skip GSS store test on Windows')
+@patch_gss
+class _TestGSSAuthStore(ServerTestCase):
+    """Unit tests for GSS authentication with custom store"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which supports a GSS store"""
+
+        return await cls.create_server(_AsyncGSSServer, gss_host='1',
+                                       gss_store='a')
+
+    @asynctest
+    async def test_gss_mic_auth_store(self):
+        """Test GSS MIC authentication with GSS store set"""
+
+        async with self.connect(username='user', gss_host='1', gss_store='a'):
+            pass
+
+
+@unittest.skipUnless(gss_available, 'GSS not available')
+@unittest.skipUnless(sys.platform == 'win32',
+                     'GSS server with store should fail on Windows')
+@patch_gss
+class _TestGSSAuthStoreWindows(ServerTestCase):
+    """Unit tests for GSS server with store on windows"""
+
+    @classmethod
+    async def start_server(cls): # pragma: cover only win32
+        """Start an SSH server which supports a GSS store"""
+
+        return await cls.create_server(_AsyncGSSServer, gss_host='1',
+                                       gss_store='a')
+
+    @asynctest
+    async def test_gss_mic_auth_store(self): # pragma: cover only win32
+        """Test GSS MIC authentication with GSS store set"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            await self.connect(username='user', gss_host='1')
+
 
 @unittest.skipUnless(gss_available, 'GSS not available')
 @patch_gss
 class _TestGSSServerAuthDisabled(ServerTestCase):
-    """Unit tests for with GSS key exchange and auth disabled on server"""
+    """Unit tests with GSS key exchange and auth disabled on server"""
 
     @classmethod
     async def start_server(cls):
@@ -628,7 +971,7 @@ class _TestGSSServerError(ServerTestCase):
 @unittest.skipUnless(gss_available, 'GSS not available')
 @patch_gss
 class _TestGSSFQDN(ServerTestCase):
-    """Unit tests for GSS server error"""
+    """Unit tests for GSS FQDN lookup"""
 
     @classmethod
     async def start_server(cls):
@@ -665,7 +1008,8 @@ class _TestHostBasedAuth(ServerTestCase):
         """Start an SSH server which supports host-based authentication"""
 
         return await cls.create_server(
-            _HostBasedServer, known_client_hosts='known_hosts')
+            _HostBasedServer, known_client_hosts='known_hosts',
+            rdns_lookup=True)
 
     @asynctest
     async def test_get_server_auth_methods(self):
@@ -745,6 +1089,19 @@ class _TestHostBasedAuth(ServerTestCase):
                 pass
 
     @asynctest
+    async def test_shared_client_host_key_signature_alg(self):
+        """Test that signing doesn't change a shared client host key"""
+
+        skey = asyncssh.load_keypairs('skey')[0]
+        sig_algorithm = skey.sig_algorithm
+
+        for alg in ('rsa-sha2-256', 'rsa-sha2-512'):
+            async with self.connect(username='user', client_host_keys=[skey],
+                                    client_username='user',
+                                    signature_algs=[alg]):
+                self.assertEqual(skey.sig_algorithm, sig_algorithm)
+
+    @asynctest
     async def test_no_server_signature_algs(self):
         """Test a server which doesn't advertise signature algorithms"""
 
@@ -755,15 +1112,20 @@ class _TestHostBasedAuth(ServerTestCase):
 
             return []
 
+        skey = asyncssh.read_private_key('skey')
+        _RecordAlgClientConnection.algs = []
+
+        # Without server-sig-algs, the first allowed algorithm is tried
         with patch('asyncssh.connection.SSHConnection._get_extra_kex_algs',
                    skip_ext_info):
-            try:
+            with patch('asyncssh.connection.SSHClientConnection',
+                       _RecordAlgClientConnection):
                 async with self.connect(username='user',
-                                        client_host_keys='skey',
+                                        client_host_keys=[skey],
                                         client_username='user'):
                     pass
-            except UnsupportedAlgorithm: # pragma: no cover
-                pass
+
+        self.assertEqual(_RecordAlgClientConnection.algs, [b'rsa-sha2-256'])
 
     @asynctest
     async def test_untrusted_client_host_key(self):
@@ -791,6 +1153,37 @@ class _TestHostBasedAuth(ServerTestCase):
             with self.assertRaises(asyncssh.PermissionDenied):
                 await self.connect(username='user', client_host_keys='skey',
                                    client_username='user')
+
+    @asynctest
+    async def test_mismatched_client_host_alg(self):
+        """Test client host key not matching the requested algorithm"""
+
+        skey = asyncssh.read_private_key('skey')
+
+        for alg in (b'rsa-sha2-512', b'ecdsa-sha2-nistp256'):
+            with self.subTest(alg=alg):
+                _BadAlgClientConnection.bad_alg = alg
+
+                # Limit the client to a single attempt, since a retry
+                # with a different signature algorithm could match
+                with patch('asyncssh.connection.SSHClientConnection',
+                           _BadAlgClientConnection):
+                    with self.assertRaises(asyncssh.PermissionDenied):
+                        async with self.connect(
+                                username='user', client_host_keys=[skey],
+                                client_username='user',
+                                hostbased_signature_algs=['rsa-sha2-256']):
+                            pass # pragma: no cover
+
+    @asynctest
+    async def test_sha1_host_based_auth_rejected(self):
+        """Test SHA-1 RSA host-based auth signature rejected by default"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(username='user', client_host_keys='skey',
+                                    client_username='user',
+                                    signature_algs=['ssh-rsa']):
+                pass # pragma: no cover
 
     @asynctest
     async def test_client_host_trailing_dot(self):
@@ -872,7 +1265,8 @@ class _TestHostBasedAuthNoRDNS(ServerTestCase):
         """Start an SSH server which supports host-based authentication"""
 
         return await cls.create_server(
-            _HostBasedServer, known_client_hosts='known_hosts')
+            _HostBasedServer, known_client_hosts='known_hosts',
+            rdns_lookup=True)
 
     @patch_getnameinfo_error
     @asynctest
@@ -882,6 +1276,98 @@ class _TestHostBasedAuthNoRDNS(ServerTestCase):
         async with self.connect(username='user', client_host_keys='skey',
                                 client_username='user'):
             pass
+
+
+class _ResolvedHostBasedServer(_HostBasedServer):
+    """Server for testing the client host passed to host-based auth"""
+
+    def validate_host_based_user(self, username, client_host, client_username):
+        """Return whether remote host and user is authorized for this user"""
+
+        return client_host == 'localhost' and client_username == 'user'
+
+
+class _TestHostBasedAuthVerifiedRDNS(ServerTestCase):
+    """Unit tests for host-based authentication with verified reverse DNS"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which supports host-based authentication"""
+
+        return await cls.create_server(
+            _ResolvedHostBasedServer, known_client_hosts='known_hosts',
+            rdns_lookup=True)
+
+    @patch_rdns('localhost', ['127.0.0.1'])
+    @asynctest
+    async def test_verified_rdns(self):
+        """Test reverse DNS name which maps back to the client address"""
+
+        async with self.connect(username='user',
+                                client_host_keys=[('skey', None)],
+                                client_host='xxx', client_username='user'):
+            pass
+
+    @patch_rdns('localhost', ['10.9.9.9'])
+    @asynctest
+    async def test_unverified_rdns(self):
+        """Test reverse DNS name which doesn't map back"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            await self.connect(username='user',
+                               client_host_keys=[('skey', None)],
+                               client_host='localhost', client_username='user')
+
+
+@patch_getnameinfo
+class _TestHostBasedAuthRDNSDisabled(ServerTestCase):
+    """Unit tests for host-based authentication with reverse DNS disabled"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which supports host-based authentication"""
+
+        return await cls.create_server(
+            _HostBasedServer, known_client_hosts='known_hosts')
+
+    @asynctest
+    async def test_client_host_name_ignored(self):
+        """Test that client host name isn't used without rdns_lookup"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            await self.connect(username='user',
+                               client_host_keys=[('skey', None)],
+                               client_host='localhost', client_username='user')
+
+    async def _check_client_host_lookups(self, client_host_keys,
+                                         expected, error=None):
+        """Check the number of client host lookups when auth fails"""
+
+        with patch('socket.getnameinfo', side_effect=error,
+                   return_value=('localhost', '0')) as getnameinfo:
+            with self.assertRaises(asyncssh.PermissionDenied):
+                await self.connect(username='user', client_username='user',
+                                   client_host_keys=client_host_keys)
+
+        self.assertEqual(getnameinfo.call_count, expected)
+
+    @asynctest
+    async def test_client_host_lookup_once(self):
+        """Test client host lookup not being repeated for each attempt"""
+
+        await self._check_client_host_lookups('ckey', 1)
+
+    @asynctest
+    async def test_client_host_lookup_failed_once(self):
+        """Test failed client host lookup not being repeated"""
+
+        await self._check_client_host_lookups('ckey', 1, socket.gaierror())
+
+    @asynctest
+    async def test_client_host_lookup_no_keys(self):
+        """Test client host lookup not being done without a host key"""
+
+        await self._check_client_host_lookups([], 0)
 
 
 @patch_getnameinfo
@@ -1050,6 +1536,99 @@ class _TestHostBasedAsyncServerAuth(_TestHostBasedAuth):
                                client_host='xxx', client_username='user')
 
 
+class _TrustedHostServer(_HostBasedServer):
+    """Server for testing which trusted client host is authorized"""
+
+    def validate_host_based_user(self, username, client_host, client_username):
+        """Return whether remote host and user is authorized for this user"""
+
+        return client_host == 'host2' and client_username == 'user'
+
+
+@patch_getnameinfo
+class _TestHostBasedAuthTrustedHostChange(ServerTestCase):
+    """Unit tests for changing the trusted client host between attempts"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which trusts client-provided host names"""
+
+        with open('skey.pub') as f:
+            skey_pub = f.read()
+
+        with open('ckey.pub') as f:
+            ckey_pub = f.read()
+
+        known_client_hosts = asyncssh.import_known_hosts(
+            f'host1 {skey_pub}host2 {ckey_pub}')
+
+        return await cls.create_server(_TrustedHostServer,
+                                       known_client_hosts=known_client_hosts,
+                                       trust_client_host=True)
+
+    @asynctest
+    async def test_trusted_host(self):
+        """Test authenticating with the key of the authorized host"""
+
+        async with self.connect(username='user', client_host_keys='ckey',
+                                client_host='host2', client_username='user'):
+            pass
+
+    @asynctest
+    async def test_trusted_host_case(self):
+        """Test a mixed-case trusted client host is lowercased"""
+
+        async with self.connect(username='user', client_host_keys='ckey',
+                                client_host='Host2', client_username='user'):
+            pass
+
+    @asynctest
+    async def test_trusted_host_change(self):
+        """Test trust in one host's key not carrying over to another host"""
+
+        skey = asyncssh.read_private_key('skey')
+
+        with patch('asyncssh.connection.SSHClientConnection',
+                   _ChangingClientHostConnection):
+            with self.assertRaises(asyncssh.PermissionDenied):
+                async with self.connect(username='user',
+                                        client_host_keys=[skey, skey],
+                                        client_username='user'):
+                    pass # pragma: no cover
+
+
+@patch_getnameinfo
+class _TestKeysignRSAHostBasedAuth(ServerTestCase):
+    """Unit tests for host-based auth using ssh-keysign with an RSA key"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which only accepts RSA SHA-512 host keys"""
+
+        return await cls.create_server(
+            _HostBasedServer, known_client_hosts=(['skey.pub'], [], []),
+            hostbased_signature_algs=['rsa-sha2-512'])
+
+    @asynctest
+    async def test_keysign_rsa_sha512(self):
+        """Test ssh-keysign RSA signature using an algorithm besides the first"""
+
+        _RecordAlgClientConnection.algs = []
+
+        with patch('asyncio.create_subprocess_exec',
+                   create_subprocess_exec_stub):
+            with patch('asyncssh.connection.SSHClientConnection',
+                       _RecordAlgClientConnection):
+                async with self.connect(username='user',
+                                        client_host_keysign='.',
+                                        client_host_keys='skey.pub',
+                                        client_username='user'):
+                    pass
+
+        self.assertEqual(_RecordAlgClientConnection.algs[-1],
+                         b'rsa-sha2-512')
+
+
 @patch_getnameinfo
 class _TestLimitedHostBasedSignatureAlgs(ServerTestCase):
     """Unit tests for limited host key signature algorithms"""
@@ -1060,7 +1639,7 @@ class _TestLimitedHostBasedSignatureAlgs(ServerTestCase):
 
         return await cls.create_server(
             _HostBasedServer, known_client_hosts='known_hosts',
-            signature_algs=['ssh-rsa', 'rsa-sha2-512'])
+            signature_algs=['ssh-rsa', 'rsa-sha2-512'], rdns_lookup=True)
 
     @asynctest
     async def test_mismatched_host_signature_algs(self):
@@ -1070,6 +1649,42 @@ class _TestLimitedHostBasedSignatureAlgs(ServerTestCase):
             await self.connect(username='ckey', client_host_keys='skey',
                                client_username='user',
                                signature_algs=['rsa-sha2-256'])
+
+    @asynctest
+    async def test_host_key_alg_not_allowed(self):
+        """Test host key algorithm not allowed by the server"""
+
+        _BadAlgClientConnection.bad_alg = b'rsa-sha2-256'
+
+        with patch('asyncssh.connection.SSHClientConnection',
+                   _BadAlgClientConnection):
+            with self.assertRaises(asyncssh.PermissionDenied):
+                async with self.connect(username='ckey',
+                                        client_host_keys='skey',
+                                        client_username='user'):
+                    pass # pragma: no cover
+
+    @asynctest
+    async def test_host_signature_alg_no_server_sig_algs(self):
+        """Test SHA-1 host signature when server-sig-algs isn't sent"""
+
+        def skip_ext_info(self):
+            """Don't send extension information"""
+
+            # pylint: disable=unused-argument
+
+            return []
+
+        with patch('asyncssh.connection.SSHConnection._get_extra_kex_algs',
+                   skip_ext_info):
+            try:
+                async with self.connect(username='ckey',
+                                        client_host_keys='skey',
+                                        client_username='user',
+                                        hostbased_signature_algs=['ssh-rsa']):
+                    pass
+            except UnsupportedAlgorithm: # pragma: no cover
+                pass
 
     @asynctest
     async def test_host_signature_alg_fallback(self):
@@ -1082,6 +1697,105 @@ class _TestLimitedHostBasedSignatureAlgs(ServerTestCase):
                 pass
         except UnsupportedAlgorithm: # pragma: no cover
             pass
+
+
+@patch_getnameinfo
+class _TestSplitHostBasedSignatureAlgs(ServerTestCase):
+    """Unit tests for separate host-based signature algorithms"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which supports host-based authentication"""
+
+        return await cls.create_server(
+            _HostBasedServer, known_client_hosts='known_hosts',
+            pubkey_signature_algs=['rsa-sha2-512'],
+            hostbased_signature_algs=['rsa-sha2-256'], rdns_lookup=True)
+
+    @asynctest
+    async def test_host_based_alg_not_in_server_sig_algs(self):
+        """Test host-based auth with an alg not in server-sig-algs"""
+
+        async with self.connect(username='user', client_host_keys='skey',
+                                client_username='user'):
+            pass
+
+    @asynctest
+    async def test_host_based_alg_order(self):
+        """Test host-based algorithms tried in the configured order"""
+
+        skey = asyncssh.read_private_key('skey')
+
+        # The server only accepts rsa-sha2-256 for host-based auth,
+        # but advertises only rsa-sha2-512 in server-sig-algs
+        for client_algs, expected_algs in (
+                (['rsa-sha2-512', 'rsa-sha2-256'],
+                 [b'rsa-sha2-512', b'rsa-sha2-256']),
+                (['rsa-sha2-256', 'rsa-sha2-512'],
+                 [b'rsa-sha2-256'])):
+            with self.subTest(client_algs=client_algs):
+                _RecordAlgClientConnection.algs = []
+
+                with patch('asyncssh.connection.SSHClientConnection',
+                           _RecordAlgClientConnection):
+                    async with self.connect(
+                            username='user', client_host_keys=[skey],
+                            client_username='user',
+                            hostbased_signature_algs=client_algs):
+                        pass
+
+                self.assertEqual(_RecordAlgClientConnection.algs,
+                                 expected_algs)
+
+    @asynctest
+    async def test_host_based_pubkey_alg_not_allowed(self):
+        """Test host-based auth with only the public key alg allowed"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            await self.connect(username='user', client_host_keys='skey',
+                               client_username='user',
+                               hostbased_signature_algs=['rsa-sha2-512'])
+
+    @asynctest
+    async def test_host_based_signature_algs_override(self):
+        """Test host-based algs taking precedence over signature_algs"""
+
+        async with self.connect(username='user', client_host_keys='skey',
+                                client_username='user',
+                                signature_algs=['rsa-sha2-512'],
+                                hostbased_signature_algs=['rsa-sha2-256']):
+            pass
+
+
+class _TestSplitPublicKeySignatureAlgs(ServerTestCase):
+    """Unit tests for separate public key signature algorithms"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which supports public key authentication"""
+
+        return await cls.create_server(
+            _PublicKeyServer, authorized_client_keys='authorized_keys',
+            pubkey_signature_algs=['rsa-sha2-512'],
+            hostbased_signature_algs=['rsa-sha2-256'])
+
+    @asynctest
+    async def test_public_key_split_algs(self):
+        """Test public key auth with separate host-based algs"""
+
+        async with self.connect(username='ckey', client_keys='ckey',
+                                agent_path=None,
+                                hostbased_signature_algs=['rsa-sha2-256']):
+            pass
+
+    @asynctest
+    async def test_public_key_hostbased_alg_not_allowed(self):
+        """Test public key auth with only the host-based alg allowed"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            await self.connect(username='ckey', client_keys='ckey',
+                               agent_path=None,
+                               pubkey_signature_algs=['rsa-sha2-256'])
 
 
 class _TestPublicKeyAuth(ServerTestCase):
@@ -1109,6 +1823,7 @@ class _TestPublicKeyAuth(ServerTestCase):
 
         return conn
 
+    @also_async
     @asynctest
     async def test_get_server_auth_methods(self):
         """Test getting auth methods from the test server"""
@@ -1177,6 +1892,55 @@ class _TestPublicKeyAuth(ServerTestCase):
             pass
 
     @asynctest
+    async def test_encrypted_client_key_callable_no_public(self):
+        """Test callable passphrase on keys without a public key available"""
+
+        def _passphrase(filename):
+            self.assertEqual(filename, expected_filename)
+            return 'passphrase'
+
+        async def _async_passphrase(filename):
+            return _passphrase(filename)
+
+        ckey = asyncssh.read_private_key('ckey')
+
+        for fmt in ('pkcs1-pem', 'pkcs8-pem', 'openssh'):
+            keydata = ckey.export_private_key(fmt, passphrase='passphrase')
+
+            with open('ckey_no_public', 'wb') as f:
+                f.write(keydata)
+
+            for client_key, expected_filename in (
+                    ('ckey_no_public', 'ckey_no_public'), (keydata, '')):
+                for passphrase in (_passphrase, _async_passphrase):
+                    with self.subTest(format=fmt, filename=expected_filename,
+                                      passphrase=passphrase.__name__):
+                        async with self.connect(username='ckey',
+                                                client_keys=[client_key],
+                                                agent_path=None,
+                                                passphrase=passphrase):
+                            pass
+
+    @asynctest
+    async def test_encrypted_default_client_key_callable(self):
+        """Test callable passphrase on default client keys"""
+
+        def _passphrase(filename):
+            self.assertEqual(os.path.basename(filename), 'id_rsa')
+            return 'passphrase'
+
+        async def _async_passphrase(filename):
+            return _passphrase(filename)
+
+        for passphrase in (_passphrase, _async_passphrase):
+            with self.subTest(passphrase=passphrase.__name__):
+                with patch('asyncssh.public_key._DEFAULT_KEY_FILES',
+                           (('id_rsa', True),)):
+                    async with self.connect(username='ckey', agent_path=None,
+                                            passphrase=passphrase):
+                        pass
+
+    @asynctest
     async def test_encrypted_client_key_bad_passphrase(self):
         """Test wrong passphrase for encrypted client key"""
 
@@ -1191,6 +1955,7 @@ class _TestPublicKeyAuth(ServerTestCase):
         with self.assertRaises(asyncssh.KeyImportError):
             await self.connect(username='ckey', client_keys='ckey_encrypted')
 
+    @also_async
     @asynctest
     async def test_client_certs(self):
         """Test trusted client certificate via client_certs"""
@@ -1200,6 +1965,103 @@ class _TestPublicKeyAuth(ServerTestCase):
             pass
 
     @asynctest
+    async def test_rsa_cert_legacy_alg(self):
+        """Test RSA certificate with legacy algorithm and SHA-2 signature"""
+
+        for sig_alg in ('rsa-sha2-256', 'rsa-sha2-512'):
+            with self.subTest(sig_alg=sig_alg):
+                _BadAlgClientConnection.bad_alg = \
+                    b'ssh-rsa-cert-v01@openssh.com'
+
+                with patch('asyncssh.connection.SSHClientConnection',
+                           _BadAlgClientConnection):
+                    async with self.connect(username='ckey',
+                                            client_keys='ckey',
+                                            client_certs='ckey-cert.pub',
+                                            signature_algs=[sig_alg]):
+                        pass
+
+    @asynctest
+    async def test_sha1_public_key_auth_rejected(self):
+        """Test SHA-1 RSA public key auth signature rejected by default"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(username='ckey', client_keys='ckey',
+                                    agent_path=None,
+                                    signature_algs=['ssh-rsa']):
+                pass # pragma: no cover
+
+    @asynctest
+    async def test_sha1_ca_signature_rejected(self):
+        """Test SHA-1 RSA CA signature rejected by default"""
+
+        ckey = asyncssh.read_private_key('ckey')
+        key = asyncssh.generate_private_key('ecdsa-sha2-nistp256')
+        cert = ckey.generate_user_certificate(key, 'name',
+                                              principals=['ckey'],
+                                              sig_alg='ssh-rsa')
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(username='ckey',
+                                    client_keys=[(key, cert)],
+                                    agent_path=None):
+                pass # pragma: no cover
+
+    @asynctest
+    async def test_legacy_rsa_cert_fallback(self):
+        """Test falling back to the legacy RSA certificate algorithm"""
+
+        _RecordAlgClientConnection.algs = []
+
+        with patch('asyncssh.connection.SSHServerConnection',
+                   _Pre78ServerConnection):
+            with patch('asyncssh.connection.SSHClientConnection',
+                       _RecordAlgClientConnection):
+                async with self.connect(username='ckey', client_keys='ckey',
+                                        client_certs='ckey-cert.pub',
+                                        agent_path=None,
+                                        signature_algs=['rsa-sha2-256']):
+                    pass
+
+        self.assertEqual(_RecordAlgClientConnection.algs,
+                         [b'rsa-sha2-256-cert-v01@openssh.com',
+                          b'ssh-rsa-cert-v01@openssh.com'])
+
+    @asynctest
+    async def test_mismatched_client_key_alg(self):
+        """Test client key not matching the requested algorithm"""
+
+        ckey = asyncssh.read_private_key('ckey')
+
+        for alg, certs in ((b'rsa-sha2-512', ()),
+                           (b'ecdsa-sha2-nistp256', ()),
+                           (b'rsa-sha2-512-cert-v01@openssh.com',
+                            'ckey-cert.pub'),
+                           (b'ecdsa-sha2-nistp256-cert-v01@openssh.com',
+                            'ckey-cert.pub')):
+            with self.subTest(alg=alg):
+                _BadAlgClientConnection.bad_alg = alg
+
+                with patch('asyncssh.connection.SSHClientConnection',
+                           _BadAlgClientConnection):
+                    with self.assertRaises(asyncssh.PermissionDenied):
+                        async with self.connect(
+                                username='ckey', client_keys=[ckey],
+                                client_certs=certs, agent_path=None,
+                                signature_algs=['rsa-sha2-256']):
+                            pass # pragma: no cover
+
+    @asynctest
+    async def test_invalid_client_key_signature(self):
+        """Test client key signature which can't be decoded"""
+
+        key = asyncssh.read_public_key('ckey.pub')
+
+        self.assertFalse(_verify_auth_sig(
+            key, b'rsa-sha2-256', [b'rsa-sha2-256'], b'', b''))
+
+    @also_async
+    @asynctest
     async def test_agent_auth(self):
         """Test connecting with ssh-agent authentication"""
 
@@ -1208,6 +2070,46 @@ class _TestPublicKeyAuth(ServerTestCase):
 
         async with self.connect(username='ckey'):
             pass
+
+    @asynctest
+    async def test_agent_auth_pubkey_settings(self):
+        """Test ssh-agent auth with unbound and host-bound settings"""
+
+        if not self.agent_available(): # pragma: no cover
+            self.skipTest('ssh-agent not available')
+
+        for setting in ('unbound', 'host-bound'):
+            with self.subTest(setting=setting):
+                async with self.connect(username='ckey',
+                                        public_key_auth=setting):
+                    pass
+
+        with self.assertRaises(ValueError):
+            await self.connect(username='ckey', public_key_auth='xxx')
+
+    @asynctest
+    async def test_hostbound_auth(self):
+        """Test host-bound public key auth settings"""
+
+        for setting, hostbound in ((True, True), ('host-bound', True),
+                                   ('unbound', False)):
+            with self.subTest(setting=setting):
+                async with self.connect(username='ckey', client_keys='ckey',
+                                        agent_path=None,
+                                        public_key_auth=setting) as conn:
+                    self.assertEqual(
+                        conn.get_pubkey_hostbound_key() is not None,
+                        hostbound)
+
+    @asynctest
+    async def test_hostbound_auth_wrong_host_key(self):
+        """Test host-bound public key auth with the wrong host key"""
+
+        with patch('asyncssh.connection.SSHClientConnection.'
+                   'get_pubkey_hostbound_key', return_value=b'xxx'):
+            with self.assertRaises(asyncssh.ProtocolError):
+                await self.connect(username='ckey', client_keys='ckey',
+                                   agent_path=None)
 
     @asynctest
     async def test_agent_identities(self):
@@ -1257,6 +2159,50 @@ class _TestPublicKeyAuth(ServerTestCase):
             pass
 
     @asynctest
+    async def test_agent_identities_config_empty_client_keys(self):
+        """Test IdentitiesOnly allowing default keys with empty client keys"""
+
+        if not self.agent_available(): # pragma: no cover
+            self.skipTest('ssh-agent not available')
+
+        write_file('config', 'IdentitiesOnly True\n', 'w')
+
+        async with self.connect(username='ckey', config='config',
+                                client_keys=[]):
+            pass
+
+        options = asyncssh.SSHClientConnectionOptions(
+            config='config', client_keys=[], agent_path='agent')
+
+        self.assertEqual(options.agent_path, 'agent')
+        self.assertTrue(options.agent_identities)
+
+    @asynctest
+    async def test_agent_identities_config_none_usable(self):
+        """Test ssh-agent keys aren't used when IdentitiesOnly matches none"""
+
+        if not self.agent_available(): # pragma: no cover
+            self.skipTest('ssh-agent not available')
+
+        ckey = asyncssh.read_private_key('ckey')
+        ckey.write_private_key('ckey_encrypted.pem', 'pkcs8-pem',
+                               passphrase='passphrase')
+
+        for desc, config, home in (
+                ('No default keys', '', 'xxx'),
+                ('Encrypted key', 'IdentityFile ckey_encrypted.pem\n', '.'),
+                ('No identity file', 'IdentityFile none\n', '.')):
+            with self.subTest(desc):
+                write_file('config', 'IdentitiesOnly True\n' + config, 'w')
+
+                with patch.dict(os.environ, HOME=home, USERPROFILE=home):
+                    with self.assertRaises(asyncssh.PermissionDenied):
+                        async with self.connect(
+                                username='ckey', config='config',
+                                known_hosts='.ssh/known_hosts'):
+                            pass # pragma: no cover
+
+    @asynctest
     async def test_agent_signature_algs(self):
         """Test ssh-agent keys with specific signature algorithms"""
 
@@ -1289,12 +2235,63 @@ class _TestPublicKeyAuth(ServerTestCase):
                 await self.connect(username='ckey',
                                    known_hosts='.ssh/known_hosts')
 
+    @also_async
     @asynctest
     async def test_public_key_auth(self):
         """Test connecting with public key authentication"""
 
         async with self.connect(username='ckey', client_keys='ckey'):
             pass
+
+    @asynctest
+    async def test_public_key_alg_order(self):
+        """Test public key algorithm chosen in the configured order"""
+
+        ckey = asyncssh.read_private_key('ckey')
+
+        for client_algs in (['rsa-sha2-512', 'rsa-sha2-256'],
+                            ['rsa-sha2-256', 'rsa-sha2-512']):
+            with self.subTest(client_algs=client_algs):
+                _RecordAlgClientConnection.algs = []
+
+                with patch('asyncssh.connection.SSHClientConnection',
+                           _RecordAlgClientConnection):
+                    async with self.connect(
+                            username='ckey', client_keys=[ckey],
+                            agent_path=None,
+                            pubkey_signature_algs=client_algs):
+                        pass
+
+                self.assertEqual(_RecordAlgClientConnection.algs,
+                                 [client_algs[0].encode('ascii')])
+
+    @unittest.skipUnless(hasattr(asyncio, 'eager_task_factory'),
+                         'Eager task factory not available')
+    @asynctest # pragma: cover py312 and later
+    async def test_public_key_auth_after_disabled_gss_eager(self):
+        """Test eager public key authentication after skipping GSS methods"""
+
+        loop = asyncio.get_running_loop()
+        task_factory = loop.get_task_factory()
+
+        try:
+            for eager in (False, True):
+                loop.set_task_factory(asyncio.eager_task_factory
+                                      if eager else None)
+
+                for methods in ([], [b'gssapi-keyex'], [b'gssapi-with-mic'],
+                                [b'gssapi-keyex', b'gssapi-with-mic']):
+                    with self.subTest(eager=eager, methods=methods):
+                        with patch('asyncssh.connection.'
+                                   'get_supported_server_auth_methods',
+                                   return_value=methods + [b'publickey']):
+                            async with self.connect(
+                                    username='ckey', client_keys='ckey',
+                                    agent_path=None, gss_kex=False,
+                                    gss_auth=False, connect_timeout=10):
+                                pass
+        finally:
+            loop.set_task_factory(task_factory)
 
     @asynctest
     async def test_public_key_auth_disabled(self):
@@ -1322,6 +2319,18 @@ class _TestPublicKeyAuth(ServerTestCase):
                 pass
 
     @asynctest
+    async def test_shared_client_key_signature_alg(self):
+        """Test that signing doesn't change a shared client key"""
+
+        ckey = asyncssh.load_keypairs('ckey')[0]
+        sig_algorithm = ckey.sig_algorithm
+
+        for alg in ('rsa-sha2-256', 'rsa-sha2-512'):
+            async with self.connect(username='ckey', agent_path=None,
+                                    client_keys=[ckey], signature_algs=[alg]):
+                self.assertEqual(ckey.sig_algorithm, sig_algorithm)
+
+    @asynctest
     async def test_no_server_signature_algs(self):
         """Test a server which doesn't advertise signature algorithms"""
 
@@ -1332,14 +2341,36 @@ class _TestPublicKeyAuth(ServerTestCase):
 
             return []
 
+        ckey = asyncssh.read_private_key('ckey')
+        _RecordAlgClientConnection.algs = []
+
+        # Without server-sig-algs, the first allowed algorithm is tried
         with patch('asyncssh.connection.SSHConnection._get_extra_kex_algs',
                    skip_ext_info):
-            try:
-                async with self.connect(username='ckey', client_keys='ckey',
+            with patch('asyncssh.connection.SSHClientConnection',
+                       _RecordAlgClientConnection):
+                async with self.connect(username='ckey', client_keys=[ckey],
                                         agent_path=None):
                     pass
-            except UnsupportedAlgorithm: # pragma: no cover
-                pass
+
+        self.assertEqual(_RecordAlgClientConnection.algs, [b'rsa-sha2-256'])
+
+    @asynctest
+    async def test_empty_server_signature_algs(self):
+        """Test a server which sends an empty server-sig-algs list"""
+
+        ckey = asyncssh.read_private_key('ckey')
+        _RecordAlgClientConnection.algs = []
+
+        with patch('asyncssh.connection._get_server_sig_algs',
+                   return_value=[]):
+            with patch('asyncssh.connection.SSHClientConnection',
+                       _RecordAlgClientConnection):
+                async with self.connect(username='ckey', client_keys=[ckey],
+                                        agent_path=None):
+                    pass
+
+        self.assertEqual(_RecordAlgClientConnection.algs, [b'rsa-sha2-256'])
 
     @asynctest
     async def test_default_public_key_auth(self):
@@ -1425,6 +2456,7 @@ class _TestPublicKeyAuth(ServerTestCase):
                                     client_keys=[(ckey, 'ckey-cert.pub')]):
                 pass
 
+    @also_async
     @asynctest
     async def test_untrusted_client_key(self):
         """Test untrusted client key"""
@@ -1433,6 +2465,7 @@ class _TestPublicKeyAuth(ServerTestCase):
             await self.connect(username='ckey', client_keys='skey',
                                agent_path=None)
 
+    @also_async
     @asynctest
     async def test_missing_cert(self):
         """Test missing client certificate"""
@@ -1440,6 +2473,7 @@ class _TestPublicKeyAuth(ServerTestCase):
         with self.assertRaises(OSError):
             await self.connect(username='ckey', client_keys=[('ckey', 'xxx')])
 
+    @also_async
     @asynctest
     async def test_expired_cert(self):
         """Test expired certificate"""
@@ -1485,6 +2519,7 @@ class _TestPublicKeyAuth(ServerTestCase):
             await self.connect(username='ckey', client_keys=[(skey, cert)],
                                agent_path=None)
 
+    @also_async
     @asynctest
     async def test_untrusted_ca(self):
         """Test untrusted CA"""
@@ -1498,6 +2533,7 @@ class _TestPublicKeyAuth(ServerTestCase):
             await self.connect(username='ckey', client_keys=[(skey, cert)],
                                agent_path=None)
 
+    @also_async
     @asynctest
     async def test_mismatched_ca(self):
         """Test mismatched CA"""
@@ -1538,6 +2574,7 @@ class _TestPublicKeyAuth(ServerTestCase):
         with self.assertRaises(asyncssh.PermissionDenied):
             await self._connect_publickey(['skey'])
 
+    @also_async
     @asynctest
     async def test_unknown_auth(self):
         """Test server returning an unknown auth method before public key"""
@@ -1548,6 +2585,7 @@ class _TestPublicKeyAuth(ServerTestCase):
                                     agent_path=None):
                 pass
 
+    @also_async
     @asynctest
     async def test_disabled_trivial_public_key_auth(self):
         """Test disabling trivial auth with public key authentication"""
@@ -1557,7 +2595,8 @@ class _TestPublicKeyAuth(ServerTestCase):
             pass
 
 
-class _TestPublicKeyAsyncServerAuth(_TestPublicKeyAuth):
+@add_async_tests(_TestPublicKeyAuth)
+class _TestPublicKeyAsyncServerAuth(ServerTestCase):
     """Unit tests for public key authentication with async server callbacks"""
 
     @classmethod
@@ -1592,6 +2631,337 @@ class _TestLimitedPublicKeySignatureAlgs(ServerTestCase):
             await self.connect(username='ckey', client_keys='ckey',
                                signature_algs=['rsa-sha2-256'])
 
+    @asynctest
+    async def test_client_key_alg_not_allowed(self):
+        """Test client key algorithm not allowed by the server"""
+
+        _BadAlgClientConnection.bad_alg = b'rsa-sha2-256'
+
+        with patch('asyncssh.connection.SSHClientConnection',
+                   _BadAlgClientConnection):
+            with self.assertRaises(asyncssh.PermissionDenied):
+                async with self.connect(username='ckey', client_keys='ckey',
+                                        agent_path=None):
+                    pass # pragma: no cover
+
+
+class _TestCertOnlySignatureAlgs(ServerTestCase):
+    """Unit tests for a server only accepting RSA certificates"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which supports public key authentication"""
+
+        return await cls.create_server(
+            _PublicKeyServer, authorized_client_keys='authorized_keys',
+            signature_algs=['rsa-sha2-256-cert-v01@openssh.com'])
+
+    @asynctest
+    async def test_plain_key_rejected(self):
+        """Test plain key rejected when only certificates are allowed"""
+
+        ckey = asyncssh.read_private_key('ckey')
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(username='ckey', client_keys=[ckey],
+                                    agent_path=None):
+                pass # pragma: no cover
+
+    @asynctest
+    async def test_cert_accepted(self):
+        """Test certificate accepted when only certificates are allowed"""
+
+        _RecordAlgClientConnection.algs = []
+
+        with patch('asyncssh.connection.SSHClientConnection',
+                   _RecordAlgClientConnection):
+            async with self.connect(username='ckey', client_keys='ckey',
+                                    client_certs='ckey-cert.pub',
+                                    agent_path=None):
+                pass
+
+        self.assertEqual(_RecordAlgClientConnection.algs,
+                         [b'rsa-sha2-256-cert-v01@openssh.com'])
+
+    @asynctest
+    async def test_client_cert_only(self):
+        """Test client only allowing certificates"""
+
+        ckey = asyncssh.read_private_key('ckey')
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(
+                    username='ckey', client_keys=[ckey], agent_path=None,
+                    signature_algs=['rsa-sha2-256-cert-v01@openssh.com']):
+                pass # pragma: no cover
+
+        async with self.connect(
+                username='ckey', client_keys='ckey',
+                client_certs='ckey-cert.pub', agent_path=None,
+                signature_algs=['rsa-sha2-256-cert-v01@openssh.com']):
+            pass
+
+
+class _TestLegacyRSACertSignatureAlgs(ServerTestCase):
+    """Unit tests for receiving the legacy RSA certificate algorithm"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which supports public key authentication"""
+
+        return await cls.create_server(
+            _PublicKeyServer, authorized_client_keys='authorized_keys',
+            signature_algs=['rsa-sha2-256-cert-v01@openssh.com',
+                            'rsa-sha2-512'])
+
+    @asynctest
+    async def test_legacy_rsa_cert_alg(self):
+        """Test legacy RSA cert algorithm with an allowed SHA-2 signature"""
+
+        _BadAlgClientConnection.bad_alg = b'ssh-rsa-cert-v01@openssh.com'
+
+        with patch('asyncssh.connection.SSHClientConnection',
+                   _BadAlgClientConnection):
+            async with self.connect(username='ckey', client_keys='ckey',
+                                    client_certs='ckey-cert.pub',
+                                    agent_path=None,
+                                    signature_algs=['rsa-sha2-256']):
+                pass
+
+    @asynctest
+    async def test_legacy_rsa_cert_alg_not_allowed(self):
+        """Test legacy RSA cert algorithm with a disallowed signature"""
+
+        _BadAlgClientConnection.bad_alg = b'ssh-rsa-cert-v01@openssh.com'
+
+        with patch('asyncssh.connection.SSHClientConnection',
+                   _BadAlgClientConnection):
+            with self.assertRaises(asyncssh.PermissionDenied):
+                async with self.connect(username='ckey', client_keys='ckey',
+                                        client_certs='ckey-cert.pub',
+                                        agent_path=None,
+                                        signature_algs=['rsa-sha2-512']):
+                    pass # pragma: no cover
+
+
+class _TestCASignatureAlgs(ServerTestCase):
+    """Unit tests for a server only accepting SHA-1 RSA CA signatures"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which supports public key authentication"""
+
+        return await cls.create_server(
+            _PublicKeyServer, authorized_client_keys='authorized_keys',
+            ca_signature_algs=['ssh-rsa'])
+
+    @asynctest
+    async def test_ca_signature_alg(self):
+        """Test client certificate with an allowed CA signature algorithm"""
+
+        ckey = asyncssh.read_private_key('ckey')
+        key = asyncssh.generate_private_key('ecdsa-sha2-nistp256')
+        cert = ckey.generate_user_certificate(key, 'name',
+                                              principals=['ckey'],
+                                              sig_alg='ssh-rsa')
+
+        async with self.connect(username='ckey', client_keys=[(key, cert)],
+                                agent_path=None):
+            pass
+
+    @asynctest
+    async def test_ca_signature_alg_not_allowed(self):
+        """Test client certificate with a disallowed CA signature algorithm"""
+
+        ckey = asyncssh.read_private_key('ckey')
+        key = asyncssh.generate_private_key('ecdsa-sha2-nistp256')
+        cert = ckey.generate_user_certificate(key, 'name',
+                                              principals=['ckey'])
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(username='ckey',
+                                    client_keys=[(key, cert)],
+                                    agent_path=None):
+                pass # pragma: no cover
+
+
+class _TestMatchPublicKeyAlgs(ServerTestCase):
+    """Unit tests for per-user public key and CA signature algorithms"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server with per-user signature algorithms"""
+
+        with open('server_config', 'w') as f:
+            f.write('Match user ckey\n'
+                    '  PubkeyAcceptedAlgorithms rsa-sha2-512\n'
+                    '  CASignatureAlgorithms ssh-rsa\n')
+
+        return await cls.create_server(
+            _PublicKeyServer, authorized_client_keys='authorized_keys',
+            config='server_config')
+
+    @asynctest
+    async def test_match_pubkey_alg(self):
+        """Test public key auth with a per-user allowed algorithm"""
+
+        async with self.connect(username='ckey', client_keys='ckey',
+                                agent_path=None,
+                                pubkey_signature_algs=['rsa-sha2-512']):
+            pass
+
+    @asynctest
+    async def test_match_pubkey_alg_not_allowed(self):
+        """Test public key auth with a per-user disallowed algorithm"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(username='ckey', client_keys='ckey',
+                                    agent_path=None,
+                                    pubkey_signature_algs=['rsa-sha2-256']):
+                pass # pragma: no cover
+
+    @asynctest
+    async def test_match_ca_signature_alg_not_allowed(self):
+        """Test client certificate with a per-user disallowed CA sig alg"""
+
+        ckey = asyncssh.read_private_key('ckey')
+        key = asyncssh.generate_private_key('ecdsa-sha2-nistp256')
+        cert = ckey.generate_user_certificate(key, 'name',
+                                              principals=['ckey'])
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(username='ckey',
+                                    client_keys=[(key, cert)],
+                                    agent_path=None):
+                pass # pragma: no cover
+
+
+@patch_getnameinfo
+class _TestMatchHostBasedAlgs(ServerTestCase):
+    """Unit tests for per-user host-based signature algorithms"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server with per-user host-based algorithms"""
+
+        with open('server_config', 'w') as f:
+            f.write('Match user user\n'
+                    '  HostbasedAcceptedAlgorithms rsa-sha2-512\n')
+
+        return await cls.create_server(
+            _HostBasedServer, known_client_hosts='known_hosts',
+            config='server_config')
+
+    @asynctest
+    async def test_match_host_based_alg(self):
+        """Test host-based auth with a per-user allowed algorithm"""
+
+        async with self.connect(username='user', client_host_keys='skey',
+                                client_username='user',
+                                hostbased_signature_algs=['rsa-sha2-512']):
+            pass
+
+    @asynctest
+    async def test_match_host_based_alg_not_allowed(self):
+        """Test host-based auth with a per-user disallowed algorithm"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(
+                    username='user', client_host_keys='skey',
+                    client_username='user',
+                    hostbased_signature_algs=['rsa-sha2-256']):
+                pass # pragma: no cover
+
+
+@unittest.skipUnless(gss_available, 'GSS not available')
+@patch_gss
+class _TestMatchGSSAuthDisabled(ServerTestCase):
+    """Unit tests for GSS authentication disabled for a user"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server with GSS auth disabled for a user"""
+
+        with open('server_config', 'w') as f:
+            f.write('Match user user\n'
+                    '  GSSAPIAuthentication no\n')
+
+        return await cls.create_server(gss_host='1', config='server_config')
+
+    @asynctest
+    async def test_match_gss_kex_auth_disabled(self):
+        """Test GSS key exchange auth disabled for a user"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(kex_algs=['gss-gex-sha256'],
+                                    username='user', gss_host='1',
+                                    preferred_auth='gssapi-keyex'):
+                pass # pragma: no cover
+
+    @asynctest
+    async def test_match_gss_mic_auth_disabled(self):
+        """Test GSS MIC auth disabled for a user"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(kex_algs=['ecdh-sha2-nistp256'],
+                                    username='user', gss_host='1',
+                                    preferred_auth='gssapi-with-mic'):
+                pass # pragma: no cover
+
+
+@unittest.skipUnless(gss_available, 'GSS not available')
+@patch_gss
+class _TestMatchGSSAuthEnabled(ServerTestCase):
+    """Unit tests for GSS authentication enabled only for a user"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server with GSS auth enabled only for a user"""
+
+        with open('server_config', 'w') as f:
+            f.write('GSSAPIAuthentication no\n'
+                    'Match user user\n'
+                    '  GSSAPIAuthentication yes\n')
+
+        return await cls.create_server(gss_host='1', config='server_config')
+
+    @asynctest
+    async def test_match_gss_kex_auth_enabled(self):
+        """Test GSS key exchange auth enabled for a user"""
+
+        async with self.connect(kex_algs=['gss-gex-sha256'], username='user',
+                                gss_host='1', preferred_auth='gssapi-keyex'):
+            pass
+
+    @asynctest
+    async def test_match_gss_kex_auth_without_gss_kex(self):
+        """Test GSS key exchange auth unavailable without GSS kex"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(kex_algs=['ecdh-sha2-nistp256'],
+                                    username='user', gss_host='1',
+                                    preferred_auth='gssapi-keyex'):
+                pass # pragma: no cover
+
+    @asynctest
+    async def test_match_gss_mic_auth_enabled(self):
+        """Test GSS MIC auth enabled for a user"""
+
+        async with self.connect(kex_algs=['ecdh-sha2-nistp256'],
+                                username='user', gss_host='1',
+                                preferred_auth='gssapi-with-mic'):
+            pass
+
+    @asynctest
+    async def test_match_gss_auth_other_user(self):
+        """Test GSS auth disabled for a user not matched"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(kex_algs=['ecdh-sha2-nistp256'],
+                                    username='other', gss_host='1',
+                                    preferred_auth='gssapi-with-mic'):
+                pass # pragma: no cover
+
 
 class _TestSetAuthorizedKeys(ServerTestCase):
     """Unit tests for public key authentication with set_authorized_keys"""
@@ -1625,6 +2995,122 @@ class _TestSetAuthorizedKeys(ServerTestCase):
 
         async with self.connect(username='ckey', client_keys=[(ckey, cert)]):
             pass
+
+
+class _CheckCertPrincipals:
+    """Common code for testing user certificate principals"""
+
+    # pylint: disable=no-member
+
+    connect: Any
+    assertRaises: Any
+
+    async def _connect_cert(self, principals):
+        """Connect using a user certificate with the given principals"""
+
+        ckey = asyncssh.read_private_key('ckey')
+        key = asyncssh.generate_private_key('ecdsa-sha2-nistp256')
+        cert = ckey.generate_user_certificate(key, 'name',
+                                              principals=principals)
+
+        return await self.connect(username='ckey', client_keys=[(key, cert)],
+                                  agent_path=None)
+
+    @asynctest
+    async def test_cert_principal(self):
+        """Test user certificate with a matching principal"""
+
+        async with await self._connect_cert(['ckey']):
+            pass
+
+    @asynctest
+    async def test_cert_no_principals(self):
+        """Test user certificate with no principals being rejected"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with await self._connect_cert(()):
+                pass # pragma: no cover
+
+
+class _TestCertAuthorityPrincipals(_CheckCertPrincipals, ServerTestCase):
+    """Unit tests for cert-authority without a principals option"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server with a cert-authority entry"""
+
+        def server_factory():
+            """Return an SSH server with a cert-authority entry"""
+
+            with open('ckey.pub') as f:
+                authorized_keys = asyncssh.import_authorized_keys(
+                    'cert-authority ' + f.read())
+
+            return _PublicKeyServer(authorized_keys=authorized_keys)
+
+        return await cls.create_server(server_factory)
+
+
+class _TestCertAuthorityCommand(ServerTestCase):
+    """Unit tests for cert-authority with a command option"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server with a command in a cert-authority entry"""
+
+        def server_factory():
+            """Return an SSH server with a command in a cert-authority entry"""
+
+            with open('ckey.pub') as f:
+                authorized_keys = asyncssh.import_authorized_keys(
+                    'cert-authority,command="allowed" ' + f.read())
+
+            return _PublicKeyServer(authorized_keys=authorized_keys)
+
+        return await cls.create_server(server_factory)
+
+    async def _connect_cert(self, force_command):
+        """Connect using a user certificate with the given forced command"""
+
+        ckey = asyncssh.read_private_key('ckey')
+        key = asyncssh.generate_private_key('ecdsa-sha2-nistp256')
+        cert = ckey.generate_user_certificate(key, 'name', principals=['ckey'],
+                                              force_command=force_command)
+
+        return await self.connect(username='ckey', client_keys=[(key, cert)],
+                                  agent_path=None)
+
+    @asynctest
+    async def test_command_match(self):
+        """Test certificate with an identical or no forced command"""
+
+        for force_command in (None, 'allowed'):
+            with self.subTest(force_command=force_command):
+                async with await self._connect_cert(force_command):
+                    pass
+
+    @asynctest
+    async def test_command_mismatch(self):
+        """Test certificate with a different forced command being rejected"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with await self._connect_cert('other'):
+                pass # pragma: no cover
+
+
+class _TestValidateCAKeyPrincipals(_CheckCertPrincipals, ServerTestCase):
+    """Unit tests for user certificate principals with validate_ca_key"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which validates CA keys"""
+
+        def server_factory():
+            """Return an SSH server which validates CA keys"""
+
+            return _PublicKeyServer(client_keys=['ckey.pub'])
+
+        return await cls.create_server(server_factory)
 
 
 class _TestPreloadedAuthorizedKeys(ServerTestCase):
@@ -1673,6 +3159,33 @@ class _TestPreloadedAuthorizedKeysFileList(ServerTestCase):
             pass
 
 
+class _TestAuthorizedKeysFileUserToken(ServerTestCase):
+    """Unit tests for a server config AuthorizedKeysFile with %u"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server with a per-user AuthorizedKeysFile"""
+
+        os.mkdir('user_keys')
+        os.mkdir(os.path.join('user_keys', 'ckey'))
+        shutil.copy('authorized_keys',
+                    os.path.join('user_keys', 'ckey', 'authorized_keys'))
+
+        keys_path = Path('user_keys').resolve().as_posix()
+
+        with open('server_config', 'w') as f:
+            f.write(f'AuthorizedKeysFile {keys_path}/%u/authorized_keys\n')
+
+        return await cls.create_server(Server, config='server_config')
+
+    @asynctest
+    async def test_user_token(self):
+        """Test public key auth with a per-user AuthorizedKeysFile"""
+
+        async with self.connect(username='ckey', client_keys='ckey'):
+            pass
+
+
 @unittest.skipUnless(x509_available, 'X.509 not available')
 class _TestX509Auth(ServerTestCase):
     """Unit tests for X.509 certificate authentication"""
@@ -1691,6 +3204,19 @@ class _TestX509Auth(ServerTestCase):
         async with self.connect(username='ckey',
                                 client_keys=['ckey_x509_self']):
             pass
+
+    @asynctest
+    async def test_mismatched_x509_alg(self):
+        """Test X.509 certificate not matching the requested algorithm"""
+
+        _BadAlgClientConnection.bad_alg = b'x509v3-rsa2048-sha256'
+
+        with patch('asyncssh.connection.SSHClientConnection',
+                   _BadAlgClientConnection):
+            with self.assertRaises(asyncssh.PermissionDenied):
+                async with self.connect(username='ckey',
+                                        client_keys=['ckey_x509_self']):
+                    pass # pragma: no cover
 
     @asynctest
     async def test_x509_chain(self):
@@ -1822,6 +3348,36 @@ class _TestX509Untrusted(ServerTestCase):
 
 
 @unittest.skipUnless(x509_available, 'X.509 not available')
+@patch_getnameinfo
+class _TestX509KnownClientHosts(ServerTestCase):
+    """Unit tests for X.509 certificates trusted in known client hosts"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which supports host-based and X.509 auth"""
+
+        with open('ckey_x509_self.pub') as f:
+            known_client_hosts = asyncssh.import_known_hosts('* ' + f.read())
+
+        authorized_keys = asyncssh.import_authorized_keys(
+            'x509v3-ssh-rsa subject=OU=name\n')
+
+        return await cls.create_server(
+            _HostBasedServer, known_client_hosts=known_client_hosts,
+            authorized_client_keys=authorized_keys, x509_trusted_certs=[])
+
+    @asynctest
+    async def test_known_client_host_cert_not_trusted_for_user(self):
+        """Test known client host X.509 cert isn't trusted for user auth"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(username='ckey', client_host_keys='skey',
+                                    client_username='user',
+                                    client_keys=['ckey_x509_self']):
+                pass # pragma: no cover
+
+
+@unittest.skipUnless(x509_available, 'X.509 not available')
 class _TestX509Disabled(ServerTestCase):
     """Unit tests for X.509 authentication with server support disabled"""
 
@@ -1837,6 +3393,81 @@ class _TestX509Disabled(ServerTestCase):
 
         with self.assertRaises(asyncssh.PermissionDenied):
             await self.connect(username='ckey', client_keys='skey_x509_self')
+
+
+class _BadPasswordClient(asyncssh.SSHClient):
+    """Test client which keeps sending a bad password"""
+
+    def __init__(self):
+        self.attempts = 0
+
+    def password_auth_requested(self):
+        """Return a bad password, stopping after 10 attempts"""
+
+        self.attempts += 1
+        return 'bad' if self.attempts <= 10 else None
+
+
+class _TestMaxAuthTries(ServerTestCase):
+    """Unit tests for limiting failed authentication attempts"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which allows one failed auth attempt"""
+
+        return await cls.create_server(_PasswordServer, max_auth_tries=1)
+
+    @asynctest
+    async def test_max_auth_tries(self):
+        """Test closing a connection after too many failed auth attempts"""
+
+        with self.assertRaises(asyncssh.PermissionDenied) as exc:
+            await self.create_connection(_BadPasswordClient, username='pw',
+                                         client_keys=None, kbdint_auth=False)
+
+        self.assertEqual(exc.exception.reason,
+                         'Too many authentication failures')
+
+    @asynctest
+    async def test_initial_none_not_counted(self):
+        """Test that the initial none auth request isn't counted"""
+
+        async with self.connect(username='pw', password='pw',
+                                client_keys=None, kbdint_auth=False):
+            pass
+
+    @asynctest
+    async def test_max_auth_tries_disabled(self):
+        """Test disabling the limit on failed auth attempts"""
+
+        async with self.listen(server_factory=_PasswordServer,
+                               max_auth_tries=None) as server:
+            with self.assertRaises(asyncssh.PermissionDenied) as exc:
+                await self.create_connection(
+                    _BadPasswordClient, port=server.get_port(),
+                    username='pw', client_keys=None, kbdint_auth=False)
+
+            self.assertNotEqual(exc.exception.reason,
+                                'Too many authentication failures')
+
+    @asynctest
+    async def test_max_auth_tries_in_config(self):
+        """Test setting the limit on failed auth attempts in config"""
+
+        with open('sshd_config', 'w') as f:
+            f.write('MaxAuthTries 3\n')
+
+        options = asyncssh.SSHServerConnectionOptions(
+            server_host_keys=['skey'], gss_host=None, config='sshd_config')
+
+        self.assertEqual(options.max_auth_tries, 3)
+
+    def test_invalid_max_auth_tries(self):
+        """Test an invalid limit on failed auth attempts"""
+
+        with self.assertRaises(ValueError):
+            asyncssh.SSHServerConnectionOptions(
+                server_host_keys=['skey'], gss_host=None, max_auth_tries=0)
 
 
 class _TestPasswordAuth(ServerTestCase):
@@ -1922,7 +3553,7 @@ class _TestPasswordAuth(ServerTestCase):
 
     @asynctest
     async def test_password_auth_failure(self):
-        """Test _failure connecting with password authentication"""
+        """Test failure connecting with password authentication"""
 
         with self.assertRaises(asyncssh.PermissionDenied):
             await self.connect(username='pw', password='badpw',
@@ -1967,7 +3598,7 @@ class _TestPasswordAuth(ServerTestCase):
 
     @asynctest
     async def test_disabled_trivial_password_change(self):
-        """Test disabling trivial aith with password change"""
+        """Test disabling trivial auth with password change"""
 
         async with self._connect_password('pw', 'oldpw', 'oldpw', 'pw',
                                           disable_trivial_auth=True):
@@ -2105,7 +3736,7 @@ class _TestKbdintAuth(ServerTestCase):
 
     @asynctest
     async def test_disabled_trivial_kbdint_no_prompts(self):
-        """Test disabled trivial with with no keyboard-interactive prompts"""
+        """Test disabled trivial auth with no keyboard-interactive prompts"""
 
         with self.assertRaises(asyncssh.PermissionDenied):
             await self.connect(username='none', password='kbdint',
@@ -2176,9 +3807,9 @@ class _TestClientLoginTimeout(ServerTestCase):
         """Start an SSH server which supports public key authentication"""
 
         def server_factory():
-            """Return an SSHServer that delays before starting auth"""
+            """Return an SSHServer that never starts auth"""
 
-            return _PublicKeyServer(delay=2)
+            return _PublicKeyServer(wait_closed=True)
 
         return await cls.create_server(
             server_factory, authorized_client_keys='authorized_keys')
@@ -2189,7 +3820,7 @@ class _TestClientLoginTimeout(ServerTestCase):
 
         with self.assertRaises(asyncssh.ConnectionLost):
             await self.connect(username='ckey', client_keys='ckey',
-                               login_timeout=1)
+                               login_timeout=0.2)
 
     @asynctest
     async def test_client_login_timeout_exceeded_string(self):
@@ -2197,7 +3828,7 @@ class _TestClientLoginTimeout(ServerTestCase):
 
         with self.assertRaises(asyncssh.ConnectionLost):
             await self.connect(username='ckey', client_keys='ckey',
-                               login_timeout='0m1s')
+                               login_timeout='0m0.2s')
 
     @asynctest
     async def test_invalid_client_login_timeout(self):
@@ -2212,20 +3843,20 @@ class _TestServerLoginTimeoutExceeded(ServerTestCase):
 
     @classmethod
     async def start_server(cls):
-        """Start an SSH server with a 1 second login timeout"""
+        """Start an SSH server with a short login timeout"""
 
         return await cls.create_server(
             _PublicKeyServer, authorized_client_keys='authorized_keys',
-            login_timeout=1)
+            login_timeout=0.2)
 
     @asynctest
     async def test_server_login_timeout_exceeded(self):
-        """Test server_login timeout exceeded"""
+        """Test server login timeout exceeded"""
 
         def client_factory():
-            """Return an SSHClient that delays before providing a key"""
+            """Return an SSHClient that never provides a key"""
 
-            return _PublicKeyClient(['ckey'], 2)
+            return _PublicKeyClient(['ckey'], wait_closed=True)
 
         with self.assertRaises(asyncssh.ConnectionLost):
             await self.create_connection(client_factory, username='ckey',

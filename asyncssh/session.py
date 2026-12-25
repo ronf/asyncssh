@@ -1,4 +1,4 @@
-# Copyright (c) 2013-2024 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2013-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -34,8 +34,6 @@ DataType = Optional[int]
 
 class SSHSession(Generic[AnyStr]):
     """SSH session handler"""
-
-    # pylint: disable=no-self-use,unused-argument
 
     def connection_made(self, chan: Any) -> None:
         """Called when a channel is opened successfully"""
@@ -91,15 +89,15 @@ class SSHSession(Generic[AnyStr]):
            method returns `True`, the channel remains half open and data
            may still be sent. Otherwise, the channel is automatically closed
            after this method returns. This is the default behavior for
-           classes derived directly from :class:`SSHSession`, but not when
-           using the higher-level streams API. Because input is buffered
-           in that case, streaming sessions enable half-open channels to
-           allow applications to respond to input read after an end-of-file
-           indication is received.
+           applications which subclass this session class directly, but
+           not when using the higher-level streams API. Because input is
+           buffered in that case, streaming sessions enable half-open
+           channels to allow applications to respond to input read after
+           an end-of-file indication is received.
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def pause_writing(self) -> None:
         """Called when the write buffer becomes full
@@ -139,8 +137,6 @@ class SSHClientSession(SSHSession[AnyStr]):
        information.
 
     """
-
-    # pylint: disable=no-self-use,unused-argument
 
     def connection_made(self, chan: 'SSHClientChannel[AnyStr]') -> None:
         """Called when a channel is opened successfully
@@ -240,7 +236,7 @@ class SSHServerSession(SSHSession[AnyStr]):
 
     """
 
-    # pylint: disable=no-self-use,unused-argument
+    # pylint: disable=unused-argument
 
     def connection_made(self, chan: 'SSHServerChannel[AnyStr]') -> None:
         """Called when a channel is opened successfully
@@ -295,15 +291,15 @@ class SSHServerSession(SSHSession[AnyStr]):
 
         """
 
-        return True # pragma: no cover
+        return True
 
     def terminal_size_changed(self, width: int, height: int,
                               pixwidth: int, pixheight: int) -> None:
         """The terminal size has changed
 
            This method is called when a client requests a
-           pseudo-terminal and again whenever the the size of
-           he client's terminal window changes.
+           pseudo-terminal and again whenever the size of
+           the client's terminal window changes.
 
            By default, this information is ignored, but applications
            wishing to use the terminal size can implement this method
@@ -343,7 +339,7 @@ class SSHServerSession(SSHSession[AnyStr]):
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def exec_requested(self, command: str) -> bool:
         """The client has requested to execute a command
@@ -368,7 +364,7 @@ class SSHServerSession(SSHSession[AnyStr]):
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def subsystem_requested(self, subsystem: str) -> bool:
         """The client has requested to start a subsystem
@@ -393,7 +389,7 @@ class SSHServerSession(SSHSession[AnyStr]):
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def break_received(self, msec: int) -> bool:
         """The client has sent a break
@@ -415,7 +411,7 @@ class SSHServerSession(SSHSession[AnyStr]):
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def signal_received(self, signal: str) -> None:
         """The client has sent a signal
@@ -435,7 +431,7 @@ class SSHServerSession(SSHSession[AnyStr]):
         """The client has sent a soft EOF
 
            This method is called by the line editor when the client
-           send a soft EOF (Ctrl-D on an empty input line).
+           sends a soft EOF (Ctrl-D on an empty input line).
 
            By default, soft EOF will trigger an EOF to an outstanding
            read call but still allow additional input to be received

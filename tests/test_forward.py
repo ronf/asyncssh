@@ -1,4 +1,4 @@
-# Copyright (c) 2016-2025 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2016-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -17,28 +17,38 @@
 #
 # Contributors:
 #     Ron Frederick - initial implementation, API, and documentation
+#     Sean Li - regression test for disconnects during forwarding setup
 
 """Unit tests for AsyncSSH forwarding API"""
 
 import asyncio
 import codecs
+import contextlib
+import errno
 import os
 import socket
 import sys
 import unittest
 
-from unittest.mock import patch
+from typing import Any, Set, cast
+from unittest.mock import Mock, patch
 
 import asyncssh
 from asyncssh.constants import OPEN_CONNECT_FAILED
+from asyncssh.forward import SSHForwarder, SSHLocalForwarder
+from asyncssh.forward import SSHLocalPathForwarder, SSHLocalPortForwarder
+from asyncssh.forward import forward_tracked_remote_port
+from asyncssh.listener import _bind_tcp_local_listeners
 from asyncssh.misc import maybe_wait_closed, write_file
 from asyncssh.packet import String, UInt32
 from asyncssh.public_key import CERT_TYPE_USER
-from asyncssh.socks import SOCKS5, SOCKS5_AUTH_NONE
+from asyncssh.socks import SOCKS5, SOCKS5_AUTH_NONE, SSHSOCKSForwarder
 from asyncssh.socks import SOCKS4_OK_RESPONSE, SOCKS5_OK_RESPONSE_HDR
 
 from .server import Server, ServerTestCase
-from .util import asynctest, echo, make_certificate, try_remove
+from .util import add_async_tests, also_async, asynctest, echo
+from .util import make_certificate, track_calls, try_remove
+from .util import wait_for_condition
 
 
 def _echo_non_async(stdin, stdout, stderr=None):
@@ -73,9 +83,11 @@ def _unix_listener_non_async():
 
 
 async def _pause(reader, writer):
-    """Sleep to allow buffered data to build up and trigger a pause"""
+    """Allow buffered data to build up and trigger a pause"""
 
-    await asyncio.sleep(0.1)
+    with track_calls('asyncssh.forward.SSHForwarder.pause_writing') as paused:
+        await wait_for_condition(lambda: paused)
+
     await reader.read()
     writer.close()
     await maybe_wait_closed(writer)
@@ -177,7 +189,7 @@ class _Buggy:
 
     # pylint: disable=unused-argument
 
-    hooks = set()
+    hooks: Set[str] = set()
 
     def connection_lost(self, exc):
         """Record the hook and raise"""
@@ -246,6 +258,7 @@ def _closed_port():
         sock.bind(('127.0.0.1', 0))
         return sock.getsockname()[1]
 
+
 class _ClientConn(asyncssh.SSHClientConnection):
     """Patched SSH client connection for unit testing"""
 
@@ -253,6 +266,19 @@ class _ClientConn(asyncssh.SSHClientConnection):
         """Send a global request and wait for the response"""
 
         return await self._make_global_request(request, *args)
+
+
+async def _sync_with_client(conn):
+    """Wait for a client to process everything a server has sent so far
+
+       This opens a connection which the client will reject. Everything
+       the client sent prior to receiving this request will have also been
+       received by the time this returns.
+
+    """
+
+    with contextlib.suppress(asyncssh.ChannelOpenError):
+        await conn.open_connection('unknown', 65535)
 
 
 class _EchoPortListener(asyncssh.SSHListener):
@@ -268,7 +294,8 @@ class _EchoPortListener(asyncssh.SSHListener):
     async def _open_connection(self):
         """Open a forwarded connection that echoes data"""
 
-        await asyncio.sleep(0.1)
+        # Make sure the client has set up the listener
+        await _sync_with_client(self._conn)
         reader, writer = await self._conn.open_connection('open', 65535)
         await echo(reader, writer)
 
@@ -292,7 +319,8 @@ class _EchoPathListener(asyncssh.SSHListener):
     async def _open_connection(self):
         """Open a forwarded connection that echoes data"""
 
-        await asyncio.sleep(0.1)
+        # Make sure the client has set up the listener
+        await _sync_with_client(self._conn)
         reader, writer = await self._conn.open_unix_connection('open')
         await echo(reader, writer)
 
@@ -338,7 +366,11 @@ class _TCPAsyncConnectionServer(_TCPConnectionServer):
     async def server_requested(self, listen_host, listen_port):
         """Handle a request to create a new socket listener"""
 
-        if listen_host == 'open':
+        if listen_host == 'delay':
+            # Wait for the client to queue more requests behind this one
+            await _sync_with_client(self._conn)
+            return False
+        elif listen_host == 'open':
             return _EchoPortListener(self._conn)
         else:
             return listen_host != 'fail'
@@ -412,27 +444,24 @@ class _UpstreamForwardingServer(Server):
 class _CheckForwarding(ServerTestCase):
     """Utility functions for AsyncSSH forwarding unit tests"""
 
-    async def _check_echo_line(self, reader, writer,
-                               delay=False, encoded=False):
-        """Check if an input line is properly echoed back"""
+    async def _check_echo_line(self, reader, writer, encoded=False):
+        """Check if input lines are properly echoed back"""
 
-        if delay:
-            await asyncio.sleep(delay)
-
-        line = str(id(self)) + '\n'
+        line: Any = str(id(self)) + '\n'
 
         if not encoded:
             line = line.encode('utf-8')
 
-        writer.write(line)
-        await writer.drain()
+        # The first line may be sent before a forwarded connection is fully
+        # open, but the second is always sent after that
+        for _ in range(2):
+            writer.write(line)
+            await writer.drain()
 
-        result = await reader.readline()
+            self.assertEqual((await reader.readline()), line)
 
         writer.close()
         await maybe_wait_closed(writer)
-
-        self.assertEqual(line, result)
 
     async def _check_echo_block(self, reader, writer):
         """Check if a block of data is properly echoed back"""
@@ -450,21 +479,19 @@ class _CheckForwarding(ServerTestCase):
 
         self.assertEqual(b''.join(data), result)
 
-    async def _check_local_connection(self, listen_port, delay=None):
+    async def _check_local_connection(self, listen_port):
         """Open a local connection and test if an input line is echoed back"""
 
         reader, writer = await asyncio.open_connection('127.0.0.1',
                                                        listen_port)
 
-        await self._check_echo_line(reader, writer, delay=delay)
+        await self._check_echo_line(reader, writer)
 
     async def _check_local_unix_connection(self, listen_path):
         """Open a local connection and test if an input line is echoed back"""
 
-        # pylint doesn't think open_unix_connection exists
-        # pylint: disable=no-member
-        reader, writer = await asyncio.open_unix_connection(listen_path)
-        # pylint: enable=no-member
+        reader, writer = \
+            await cast(Any, asyncio).open_unix_connection(listen_path)
 
         await self._check_echo_line(reader, writer)
 
@@ -482,10 +509,12 @@ class _CheckForwarding(ServerTestCase):
     async def _check_closed(self, reader, writer):
         """Check that a connection is closed without any data"""
 
-        self.assertEqual((await asyncio.wait_for(reader.read(), 1)), b'')
-
-        writer.close()
-        await maybe_wait_closed(writer)
+        # Refused connections can take over two seconds to fail on Windows
+        try:
+            self.assertEqual((await asyncio.wait_for(reader.read(), 10)), b'')
+        finally:
+            writer.close()
+            await maybe_wait_closed(writer)
 
     def _check_made_lost(self, trackers, exc=None):
         """Check that one tracker was made and then lost once"""
@@ -558,9 +587,94 @@ class _TestTCPForwarding(_CheckForwarding):
             await asyncssh.connect(
                 '\xff', tunnel=f'{self._server_addr}:{self._server_port}')
 
+    async def _check_tunnel_conns_closed(self, coro, exc, block=None):
+        """Check that tunnel connections are closed after a failure
+
+           If block is set, the named SSHClientConnection method blocks
+           when called and the attempt is cancelled at that point.
+
+        """
+
+        conns = []
+        orig_init = asyncssh.SSHClientConnection.__init__
+
+        def _record_init(self, *args, **kwargs):
+            orig_init(self, *args, **kwargs)
+            conns.append(self)
+
+        started = asyncio.Event()
+
+        async def _block(self, *args, **kwargs):
+            # pylint: disable=unused-argument
+
+            started.set()
+            await asyncio.Event().wait()
+
+        with patch.object(asyncssh.SSHClientConnection, '__init__',
+                          _record_init):
+            if block:
+                with patch.object(asyncssh.SSHClientConnection, block,
+                                  _block):
+                    task = asyncio.ensure_future(coro)
+                    await started.wait()
+                    task.cancel()
+
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+            else:
+                with self.assertRaises(exc):
+                    await coro
+
+        try:
+            self.assertTrue(conns)
+            await wait_for_condition(lambda: all(conn.is_closed()
+                                                 for conn in conns))
+        finally:
+            # Clean up any leaked connections so server shutdown works
+            for conn in conns:
+                conn.abort()
+
+    @asynctest
+    async def test_ssh_tunnel_later_hop_failed(self):
+        """Test earlier tunnel hops being closed when a later hop fails"""
+
+        hop = f'{self._server_addr}:{self._server_port}'
+
+        await self._check_tunnel_conns_closed(
+            asyncssh.connect(self._server_addr, self._server_port,
+                             tunnel=f'{hop},\xff:{self._server_port}'),
+            asyncssh.ChannelOpenError)
+
+        await self._check_tunnel_conns_closed(
+            asyncssh.listen(self._server_addr, 0, server_factory=Server,
+                            server_host_keys=['skey'],
+                            tunnel=f'{hop},\xff:{self._server_port}'),
+            asyncssh.ChannelOpenError)
+
+    @asynctest
+    async def test_ssh_tunnel_cancelled(self):
+        """Test tunnel hops being closed when a connect is cancelled"""
+
+        hop = f'{self._server_addr}:{self._server_port}'
+
+        for desc, tunnel, method in (
+                ('Connect via tunnel', hop, 'create_connection'),
+                ('Connect to later hop', f'{hop},{hop}', 'create_connection'),
+                ('Listen via tunnel', hop, 'create_server')):
+            with self.subTest(desc):
+                if method == 'create_server':
+                    coro: Any = asyncssh.listen(
+                        self._server_addr, 0, server_factory=Server,
+                        server_host_keys=['skey'], tunnel=tunnel)
+                else:
+                    coro = asyncssh.connect(self._server_addr,
+                                            self._server_port, tunnel=tunnel)
+
+                await self._check_tunnel_conns_closed(coro, None, method)
+
     @asynctest
     async def test_proxy_jump(self):
-        """Test connecting a tunnneled SSH connection using ProxyJump"""
+        """Test connecting a tunneled SSH connection using ProxyJump"""
 
         write_file('.ssh/config', 'Host target\n'
                    '  Hostname localhost\n'
@@ -576,7 +690,7 @@ class _TestTCPForwarding(_CheckForwarding):
 
     @asynctest
     async def test_proxy_jump_multiple(self):
-        """Test connecting a tunnneled SSH connection using ProxyJump"""
+        """Test connecting a tunneled SSH connection using ProxyJump"""
 
         write_file('.ssh/config', 'Host target\n'
                    '  Hostname localhost\n'
@@ -789,6 +903,7 @@ class _TestTCPForwarding(_CheckForwarding):
             with self.assertRaises(asyncssh.ChannelOpenError):
                 await conn.open_connection(b'\xff', 0)
 
+    @also_async
     @asynctest
     async def test_server(self):
         """Test creating a remote listener"""
@@ -809,6 +924,7 @@ class _TestTCPForwarding(_CheckForwarding):
             async with conn.start_server(_listener, '', 0) as listener:
                 await self._check_local_connection(listener.get_port())
 
+    @also_async
     @asynctest
     async def test_server_open(self):
         """Test creating a remote listener which uses open_connection"""
@@ -842,6 +958,7 @@ class _TestTCPForwarding(_CheckForwarding):
                                          '', 0) as listener:
                 await self._check_local_connection(listener.get_port())
 
+    @also_async
     @asynctest
     async def test_server_failure(self):
         """Test failure in creating a remote listener"""
@@ -856,8 +973,83 @@ class _TestTCPForwarding(_CheckForwarding):
 
         async with self.connect() as conn:
             async with conn.forward_local_port('', 0, '', 7) as listener:
-                await self._check_local_connection(listener.get_port(),
-                                                   delay=0.1)
+                await self._check_local_connection(listener.get_port())
+
+    @asynctest
+    async def test_forward_local_port_dynamic_retry(self):
+        """Test retrying when a dynamic port is only partially available"""
+
+        listen_ports = []
+
+        async def _bind(conn, loop, protocol_factory, addrinfo, listen_port):
+            """Report a port collision on the first attempt to bind"""
+
+            listen_ports.append(listen_port)
+
+            if len(listen_ports) == 1:
+                raise OSError(errno.EADDRINUSE, 'Address already in use')
+
+            return await _bind_tcp_local_listeners(
+                conn, loop, protocol_factory, addrinfo, listen_port)
+
+        async with self.connect() as conn:
+            with patch('asyncssh.listener._bind_tcp_local_listeners', _bind):
+                async with conn.forward_local_port('', 0, '', 7) as listener:
+                    await self._check_local_connection(listener.get_port())
+
+        # There may be more than one retry if a real port collision occurs
+        self.assertGreaterEqual(len(listen_ports), 2)
+        self.assertEqual(set(listen_ports), {0})
+
+    @asynctest
+    async def test_forward_local_port_dynamic_retry_exhausted(self):
+        """Test giving up after repeated dynamic port collisions"""
+
+        async def _bind(*_args):
+            raise OSError(errno.EADDRINUSE, 'Address already in use')
+
+        async with self.connect() as conn:
+            with patch('asyncssh.listener._bind_tcp_local_listeners', _bind):
+                with self.assertRaises(OSError):
+                    await conn.forward_local_port('', 0, '', 7)
+
+    @asynctest
+    async def test_forward_local_disconnect_while_opening(self):
+        """Test closing a peer opened after its local transport closes"""
+
+        started = asyncio.Event()
+        finish_open = asyncio.Event()
+
+        async def open_channel(session_factory):
+            started.set()
+            await finish_open.wait()
+
+            peer = session_factory()
+            self.assertIsNotNone(peer)
+
+        conn = Mock()
+
+        def start_task(coro):
+            conn.task = asyncio.create_task(coro)
+            return conn.task
+
+        conn.create_task.side_effect = start_task
+
+        forwarder: SSHLocalForwarder = SSHLocalForwarder(conn, open_channel)
+
+        transport = Mock()
+        transport.get_extra_info.return_value = None
+
+        forwarder.connection_made(transport)
+        forwarder.forward()
+
+        await started.wait()
+
+        forwarder.connection_lost(None)
+        finish_open.set()
+
+        await conn.task
+        forwarder.close()
 
     @asynctest
     async def test_forward_local_port_accept_handler(self):
@@ -869,8 +1061,7 @@ class _TestTCPForwarding(_CheckForwarding):
         async with self.connect() as conn:
             async with conn.forward_local_port('', 0, '', 7,
                                                accept_handler) as listener:
-                await self._check_local_connection(listener.get_port(),
-                                                   delay=0.1)
+                await self._check_local_connection(listener.get_port())
 
     @asynctest
     async def test_forward_local_port_accept_handler_denial(self):
@@ -893,171 +1084,160 @@ class _TestTCPForwarding(_CheckForwarding):
                 await maybe_wait_closed(writer)
 
     @asynctest
-    async def test_port_tracker_made_and_lost(self):
-        """A port tracker sees connection_made and connection_lost"""
+    async def test_local_port_tracker(self):
+        """Test trackers on a local port forward"""
 
-        events = []
-        lost = asyncio.Event()
-
-        class _RecordingTracker(asyncssh.SSHPortForwardTracker):
-            """Tracker which records connection_made and connection_lost"""
-
-            def connection_made(self, forwarder, orig_host, orig_port):
-                events.append(('made', forwarder, orig_host, orig_port))
-
-            def connection_lost(self, exc):
-                events.append(('lost', exc))
-                lost.set()
-
-        async with self.connect() as conn:
-            async with conn.forward_local_port(
-                    '', 0, '', 7,
-                    tracker_factory=_RecordingTracker) as listener:
-                await self._check_local_connection(listener.get_port())
-                await asyncio.wait_for(lost.wait(), timeout=1.0)
-
-        kinds = [event[0] for event in events]
-        self.assertIn('made', kinds)
-        self.assertIn('lost', kinds)
-
-        made = next(event for event in events if event[0] == 'made')
-        self.assertIsInstance(made[1], asyncssh.SSHForwarder)
-        self.assertEqual(made[2], '127.0.0.1')
-        self.assertIsInstance(made[3], int)
-
-    @asynctest
-    async def test_tracker_factory_per_connection(self):
-        """A distinct tracker instance is created for each accepted
-           connection, and each instance's connection_lost fires once"""
-
-        trackers = []
-        lost_events = []
-
-        class _CountingTracker(asyncssh.SSHPortForwardTracker):
-            """Tracker which records each instance created by the factory"""
-
-            def __init__(self):
-                trackers.append(self)
-                lost_events.append(asyncio.Event())
-
-            def connection_lost(self, exc):
-                lost_events[trackers.index(self)].set()
-
-        def factory():
-            return _CountingTracker()
+        trackers, factory = _recording(_PortRecorder)
 
         async with self.connect() as conn:
             async with conn.forward_local_port(
                     '', 0, '', 7, tracker_factory=factory) as listener:
-                listen_port = listener.get_port()
-                await self._check_local_connection(listen_port)
-                await self._check_local_connection(listen_port)
-                await asyncio.wait_for(
-                    asyncio.gather(*(e.wait() for e in lost_events)),
-                    timeout=1.0)
+                for _ in range(2):
+                    await self._check_local_connection(listener.get_port())
+
+                for tracker in trackers:
+                    await asyncio.wait_for(tracker.lost.wait(), 1)
+
+        data = 2 * (str(id(self)) + '\n').encode('utf-8')
 
         self.assertEqual(len(trackers), 2)
 
-    @asynctest
-    async def test_port_tracker_byte_hooks(self):
-        """Byte hooks observe both forwarding directions"""
-
-        local_bytes = bytearray()
-        remote_bytes = bytearray()
-        lost = asyncio.Event()
-
-        class _ByteTracker(asyncssh.SSHPortForwardTracker):
-            """Tracker which records bytes seen in both forwarding directions"""
-
-            def forward_local_bytes(self, data):
-                local_bytes.extend(data)
-
-            def forward_remote_bytes(self, data):
-                remote_bytes.extend(data)
-
-            def connection_lost(self, exc):
-                lost.set()
-
-        async with self.connect() as conn:
-            async with conn.forward_local_port(
-                    '', 0, '', 7,
-                    tracker_factory=_ByteTracker) as listener:
-                await self._check_local_connection(listener.get_port())
-                await asyncio.wait_for(lost.wait(), timeout=1.0)
-
-        line = (str(id(self)) + '\n').encode('utf-8')
-        self.assertEqual(bytes(local_bytes), line)
-        self.assertEqual(bytes(remote_bytes), line)
+        for tracker in trackers:
+            self._check_made_lost([tracker])
+            self.assertEqual(tracker.events[0][2], '127.0.0.1')
+            self.assertIsInstance(tracker.events[0][3], int)
+            self.assertEqual(tracker.local, data)
+            self.assertEqual(tracker.remote, data)
 
     @asynctest
-    async def test_port_tracker_factory_exception_swallowed(self):
-        """A factory that raises does not break forwarding"""
+    async def test_local_port_denied(self):
+        """Test a tracker on a local port forward which is denied"""
 
-        def factory():
-            raise RuntimeError('factory boom')
+        async def accept_handler(_orig_host, _orig_port):
+            """Reject all connections"""
 
-        async with self.connect() as conn:
-            async with conn.forward_local_port(
-                    '', 0, '', 7, tracker_factory=factory) as listener:
-                await self._check_local_connection(listener.get_port(),
-                                                   delay=0.1)
-
-    @asynctest
-    async def test_port_tracker_hook_exception_swallowed(self):
-        """A tracker whose hooks raise does not break forwarding"""
-
-        class _BuggyTracker(asyncssh.SSHPortForwardTracker):
-            """Tracker whose hooks all raise, to verify they're swallowed"""
-
-            def connection_made(self, forwarder, orig_host, orig_port):
-                raise RuntimeError('made boom')
-
-            def connection_lost(self, exc):
-                raise RuntimeError('lost boom')
-
-            def forward_local_bytes(self, data):
-                raise RuntimeError('local boom')
-
-            def forward_remote_bytes(self, data):
-                raise RuntimeError('remote boom')
-
-        async with self.connect() as conn:
-            async with conn.forward_local_port(
-                    '', 0, '', 7,
-                    tracker_factory=_BuggyTracker) as listener:
-                await self._check_local_connection(listener.get_port(),
-                                                    delay=0.1)
-
-    @asynctest
-    async def test_port_tracker_lost_fires_once(self):
-        """connection_lost fires once even when ChannelOpenError triggers
-           a manual notify in _forward() followed by the asyncio close path."""
-
-        lost_count = 0
-
-        class _Counting(asyncssh.SSHPortForwardTracker):
-            """Tracker which counts how many times connection_lost fires"""
-
-            def connection_lost(self, exc):
-                nonlocal lost_count
-                lost_count += 1
-
-        async def deny(_orig_host, _orig_port):
             return False
 
+        trackers, factory = _recording(_PortRecorder)
+
         async with self.connect() as conn:
             async with conn.forward_local_port(
-                    '', 0, '', 7,
-                    accept_handler=deny,
-                    tracker_factory=_Counting) as listener:
+                    '', 0, '', 7, accept_handler, factory) as listener:
                 reader, writer = await asyncio.open_connection(
                     '127.0.0.1', listener.get_port())
-                self.assertEqual((await reader.read()), b'')
-                writer.close()
-                await maybe_wait_closed(writer)
-                await asyncio.sleep(0.1)  # bounded: upper-bound for any spurious duplicate
 
-        self.assertEqual(lost_count, 1)
+                await self._check_closed(reader, writer)
+                await asyncio.sleep(0.1)
+
+        self._check_made_lost(trackers, asyncssh.ChannelOpenError)
+
+    @asynctest
+    async def test_local_port_close(self):
+        """Test closing a local port forward from connection_made"""
+
+        accept_handler = Mock()
+        trackers, factory = _recording(_PortCloser)
+
+        async with self.connect() as conn:
+            async with conn.forward_local_port(
+                    '', 0, '', 7, accept_handler, factory) as listener:
+                reader, writer = await asyncio.open_connection(
+                    '127.0.0.1', listener.get_port())
+
+                await self._check_closed(reader, writer)
+                await asyncio.sleep(0.1)
+
+        self._check_made_lost(trackers)
+        accept_handler.assert_not_called()
+
+    @asynctest
+    async def test_local_port_buggy(self):
+        """Test a local port tracker whose hooks all raise"""
+
+        _BuggyPort.hooks = set()
+
+        async with self.connect() as conn:
+            async with conn.forward_local_port(
+                    '', 0, '', 7, tracker_factory=_BuggyPort) as listener:
+                await self._check_local_connection(listener.get_port())
+                await asyncio.sleep(0.1)
+
+        self.assertEqual(_BuggyPort.hooks,
+                         {'connection_made', 'connection_lost',
+                          'forward_local_bytes', 'forward_remote_bytes'})
+
+    @asynctest
+    async def test_local_port_factory_error(self):
+        """Test a local port tracker factory which raises"""
+
+        async with self.connect() as conn:
+            async with conn.forward_local_port(
+                    '', 0, '', 7, tracker_factory=_broken_factory) as listener:
+                await self._check_local_connection(listener.get_port())
+
+    @asynctest
+    async def test_local_port_already_closed(self):
+        """Test a tracker isn't called if the client is already gone"""
+
+        trackers, factory = _recording(_PortRecorder)
+
+        conn = Mock()
+        transport = Mock()
+        transport.get_extra_info.return_value = None
+
+        forwarder = SSHLocalPortForwarder(conn, Mock(), factory)
+        forwarder.connection_made(transport)
+        forwarder.connection_lost(None)
+
+        self.assertEqual(trackers[0].events, [])
+        conn.create_task.assert_not_called()
+
+    @asynctest
+    async def test_tracker_ssh_error(self):
+        """Test a tracker reports an error which closed the SSH channel"""
+
+        trackers, factory = _recording(_PathRecorder)
+        exc = asyncssh.ConnectionLost('Connection lost')
+
+        forwarder = SSHLocalPathForwarder(Mock(), Mock(), factory)
+
+        with patch.object(forwarder, 'forward'):
+            forwarder.connection_made(Mock())
+
+        SSHForwarder(forwarder).connection_lost(exc)
+
+        # Data which can no longer be delivered shouldn't be reported
+        forwarder.write(b'data')
+        self.assertEqual(trackers[0].remote, b'')
+
+        # The transport reports a clean close after it is closed locally
+        forwarder.connection_lost(None)
+
+        self.assertEqual(trackers[0].events,
+                         [('made', forwarder), ('lost', exc)])
+
+    @asynctest
+    async def test_remote_tracker_early_close(self):
+        """Test a destination which closes before a remote forward is set up"""
+
+        trackers, factory = _recording(_PortRecorder)
+        exc = ConnectionResetError()
+
+        async def connect(peer_factory):
+            """Simulate a connection which is immediately reset"""
+
+            peer = peer_factory()
+            peer.connection_made(Mock())
+            peer.connection_lost(exc)
+
+            return SSHForwarder(peer)
+
+        with self.assertRaises(asyncssh.ChannelOpenError):
+            await forward_tracked_remote_port(factory, 'host', 1, connect)
+
+        self.assertEqual(trackers[0].kinds(), ['made', 'lost'])
+        self.assertEqual(trackers[0].events[0][2:], ('host', 1))
+        self.assertIs(trackers[0].events[1][1], exc)
 
     @unittest.skipIf(sys.platform == 'win32',
                      'skip UNIX domain socket tests on Windows')
@@ -1119,8 +1299,6 @@ class _TestTCPForwarding(_CheckForwarding):
                 writer.close()
                 await maybe_wait_closed(writer)
 
-    @unittest.skipIf(sys.platform == 'win32',
-                     'skip dual-stack tests on Windows')
     @asynctest
     async def test_forward_bind_error_ipv4(self):
         """Test error binding a local forwarding port"""
@@ -1131,8 +1309,6 @@ class _TestTCPForwarding(_CheckForwarding):
                     await conn.forward_local_port('', listener.get_port(),
                                                   '', 7)
 
-    @unittest.skipIf(sys.platform == 'win32',
-                     'skip dual-stack tests on Windows')
     @asynctest
     async def test_forward_bind_error_ipv6(self):
         """Test error binding a local forwarding port"""
@@ -1142,6 +1318,67 @@ class _TestTCPForwarding(_CheckForwarding):
                 with self.assertRaises(OSError):
                     await conn.forward_local_port('', listener.get_port(),
                                                   '', 7)
+
+    @asynctest
+    async def test_forward_bind_error_specific_port(self):
+        """Test error binding a specific local forwarding port twice"""
+
+        sock = socket.socket()
+        sock.bind(('', 0))
+        listen_port = sock.getsockname()[1]
+        sock.close()
+
+        async with self.connect() as conn:
+            async with conn.forward_local_port('', listen_port, '', 7):
+                try:
+                    listener = await conn.forward_local_port(
+                        '', listen_port, '', 7)
+                except OSError:
+                    pass
+                else: # pragma: no cover
+                    listener.close()
+                    await listener.wait_closed()
+                    self.fail('Second bind of specific port succeeded')
+
+    @asynctest
+    async def test_forward_getaddrinfo_results(self):
+        """Test handling of unusual results from getaddrinfo"""
+
+        def _addrinfo(port, family=socket.AF_INET):
+            """Return a getaddrinfo result entry"""
+
+            return family, socket.SOCK_STREAM, 0, '', ('127.0.0.1', port)
+
+        async def _getaddrinfo(*_args, **_kwargs):
+            """Return a fixed set of getaddrinfo results"""
+
+            return addrinfo
+
+        loop = asyncio.get_event_loop()
+
+        async with self.connect() as conn:
+            with patch.object(loop, 'getaddrinfo', _getaddrinfo):
+                with self.subTest('Unsupported family and duplicate address'):
+                    addrinfo = [_addrinfo(0, 255), _addrinfo(0), _addrinfo(0)]
+
+                    async with conn.forward_local_port(
+                            '127.0.0.1', 0, '', 7) as listener:
+                        self.assertNotEqual(listener.get_port(), 0)
+
+                with self.subTest('Port out of range'):
+                    addrinfo = [_addrinfo(65536)]
+
+                    with self.assertRaises(OSError) as exc:
+                        await conn.forward_local_port(
+                            '127.0.0.1', 65536, '', 7)
+
+                    self.assertEqual(exc.exception.errno, errno.EOVERFLOW)
+
+                with self.subTest('No results'):
+                    addrinfo = []
+
+                    with self.assertRaises(OSError):
+                        await conn.forward_local_port('127.0.0.1', 0, '', 7)
 
     @unittest.skipIf(sys.platform == 'win32',
                      'skip UNIX domain socket tests on Windows')
@@ -1178,13 +1415,16 @@ class _TestTCPForwarding(_CheckForwarding):
             async with conn.forward_local_port('', 0, '', 7) as listener:
                 listen_port = listener.get_port()
 
-                _, writer = await asyncio.open_connection('127.0.0.1',
-                                                          listen_port)
+                with track_calls('asyncssh.forward.SSHForwarder.'
+                                 'connection_lost') as closed:
+                    _, writer = await asyncio.open_connection('127.0.0.1',
+                                                              listen_port)
 
-                writer.close()
-                await maybe_wait_closed(writer)
-                await asyncio.sleep(0.1)
+                    writer.close()
+                    await maybe_wait_closed(writer)
+                    await wait_for_condition(lambda: closed)
 
+    @also_async
     @asynctest
     async def test_forward_remote_port(self):
         """Test forwarding of a remote port"""
@@ -1201,13 +1441,14 @@ class _TestTCPForwarding(_CheckForwarding):
         server.close()
         await server.wait_closed()
 
+    @also_async
     @unittest.skipIf(sys.platform == 'win32',
                      'skip UNIX domain socket tests on Windows')
     @asynctest
     async def test_forward_remote_port_to_path(self):
         """Test forwarding of a remote port to a local UNIX domain socket"""
 
-        server = await asyncio.start_unix_server(echo, 'local')
+        server = await cast(Any, asyncio).start_unix_server(echo, 'local')
 
         async with self.connect() as conn:
             async with conn.forward_remote_port_to_path(
@@ -1337,9 +1578,7 @@ class _TestTCPForwarding(_CheckForwarding):
 
         trackers, factory = _recording(_PortRecorder)
 
-        # pylint: disable=no-member
-        server = await asyncio.start_unix_server(_reply, 'local')
-        # pylint: enable=no-member
+        server = await cast(Any, asyncio).start_unix_server(_reply, 'local')
 
         async with self.connect() as conn:
             async with conn.forward_remote_port_to_path(
@@ -1359,6 +1598,7 @@ class _TestTCPForwarding(_CheckForwarding):
         self.assertEqual(tracker.remote, _REQUEST)
         self.assertEqual(tracker.local, _RESPONSE)
 
+    @also_async
     @asynctest
     async def test_forward_remote_specific_port(self):
         """Test forwarding of a specific remote port"""
@@ -1380,6 +1620,31 @@ class _TestTCPForwarding(_CheckForwarding):
         server.close()
         await server.wait_closed()
 
+    @asynctest
+    async def test_forward_remote_port_extra_reply_data(self):
+        """Test OpenSSH 6.8 workaround for extra data in listen reply"""
+
+        def _report_response(self, result):
+            """Add an extra uint32 to successful responses"""
+
+            report_response(self, UInt32(0) if result is True else result)
+
+        # pylint: disable-next=protected-access
+        report_response = asyncssh.SSHServerConnection._report_global_response
+
+        sock = socket.socket()
+        sock.bind(('', 0))
+        remote_port = sock.getsockname()[1]
+        sock.close()
+
+        with patch('asyncssh.connection.SSHServerConnection.'
+                   '_report_global_response', _report_response):
+            async with self.connect() as conn:
+                async with conn.forward_remote_port(
+                        '', remote_port, '', 7) as listener:
+                    self.assertEqual(listener.get_port(), remote_port)
+
+    @also_async
     @asynctest
     async def test_forward_remote_port_failure(self):
         """Test failure of forwarding a remote port"""
@@ -1420,6 +1685,21 @@ class _TestTCPForwarding(_CheckForwarding):
                     b'cancel-tcpip-forward', String(b'\xff'), UInt32(0))
 
                 self.assertEqual(pkttype, asyncssh.MSG_REQUEST_FAILURE)
+
+    @asynctest
+    async def test_cancel_forward_remote_port_not_found(self):
+        """Test canceling TCP/IP forwarding which isn't active"""
+
+        with patch('asyncssh.connection.SSHClientConnection', _ClientConn):
+            async with self.connect() as conn:
+                pkttype, _ = await conn.make_global_request(
+                    b'cancel-tcpip-forward', String(''), UInt32(1))
+
+                self.assertEqual(pkttype, asyncssh.MSG_REQUEST_FAILURE)
+
+                listener = await conn.forward_remote_port('', 0, '', 0)
+                listener.close()
+                await listener.wait_closed()
 
     @asynctest
     async def test_upstream_forward_local_port(self):
@@ -1507,7 +1787,8 @@ class _TestTCPForwardingAcceptHandler(_CheckForwarding):
         await server.wait_closed()
 
 
-class _TestAsyncTCPForwarding(_TestTCPForwarding):
+@add_async_tests(_TestTCPForwarding)
+class _TestAsyncTCPForwarding(_CheckForwarding):
     """Unit tests for AsyncSSH TCP connection forwarding with async return"""
 
     @classmethod
@@ -1516,6 +1797,148 @@ class _TestAsyncTCPForwarding(_TestTCPForwarding):
 
         return await cls.create_server(
             _TCPAsyncConnectionServer, authorized_client_keys='authorized_keys')
+
+    @asynctest
+    async def test_queued_global_requests(self):
+        """Test many global requests queued behind a delayed request"""
+
+        with patch('asyncssh.connection._MAX_QUEUED_GLOBAL_REQUESTS', 2000):
+            async with self.connect() as conn:
+                # pylint: disable=protected-access
+                conn._send_global_request(b'tcpip-forward', String('delay'),
+                                          UInt32(0))
+
+                results = await asyncio.gather(
+                    *(conn._make_global_request(b'unknown')
+                      for _ in range(1500)))
+
+                self.assertEqual({pkttype for pkttype, _ in results},
+                                 {asyncssh.MSG_REQUEST_FAILURE})
+
+                listener = await conn.forward_remote_port('', 0, '', 0)
+                listener.close()
+                await listener.wait_closed()
+
+    @asynctest
+    async def test_too_many_queued_global_requests(self):
+        """Test exceeding the limit on queued global requests"""
+
+        with patch('asyncssh.connection._MAX_QUEUED_GLOBAL_REQUESTS', 4):
+            async with self.connect() as conn:
+                # pylint: disable=protected-access
+                conn._send_global_request(b'tcpip-forward', String('delay'),
+                                          UInt32(0))
+
+                for _ in range(4):
+                    conn._send_global_request(b'unknown')
+
+                await asyncio.wait_for(conn.wait_closed(), 5)
+
+
+class _KeyOptionsServer(_TCPConnectionServer):
+    """Server for testing authorized_keys forwarding options"""
+
+    def server_requested(self, listen_host, listen_port):
+        """Handle a request to create a new socket listener"""
+
+        if not self._conn.check_key_permission('Custom'):
+            return False
+
+        return super().server_requested(listen_host, listen_port)
+
+
+class _TestTCPForwardingKeyOptions(_CheckForwarding):
+    """Unit tests for authorized_keys options limiting TCP forwarding"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server with authorized_keys forwarding options"""
+
+        with open('authorized_keys_opts', 'w') as auth_keys:
+            for keyname, options in (
+                    ('ckey', 'permitlisten="127.0.0.1:0",'
+                             'PermitListen="LocalHost:*"'),
+                    ('ckey_ecdsa', 'RESTRICT'),
+                    ('rkey1', 'restrict,Port-Forwarding'),
+                    ('rkey2', 'restrict,port-forwarding,custom')):
+                if keyname.startswith('rkey'):
+                    key = asyncssh.generate_private_key('ssh-ed25519')
+                    key.write_private_key(keyname)
+                    key.write_public_key(keyname + '.pub')
+
+                with open(keyname + '.pub') as pub:
+                    auth_keys.write(options + ' ' + pub.read())
+
+        return await cls.create_server(
+            _KeyOptionsServer, authorized_client_keys='authorized_keys_opts')
+
+    def _connect_key(self, keyname):
+        """Connect to the server using the specified client key"""
+
+        return self.connect(username='ckey', client_keys=[keyname],
+                            agent_path=None)
+
+    @asynctest
+    async def test_permitlisten(self):
+        """Test remote listeners allowed by permitlisten"""
+
+        async with self._connect_key('ckey') as conn:
+            for listen_host in ('127.0.0.1', 'localhost'):
+                with self.subTest(listen_host=listen_host):
+                    listener = await conn.forward_remote_port(
+                        listen_host, 0, '', 7)
+                    listener.close()
+                    await listener.wait_closed()
+
+    @asynctest
+    async def test_permitlisten_not_permitted(self):
+        """Test remote listeners not allowed by permitlisten"""
+
+        sock = socket.socket()
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+        sock.close()
+
+        async with self._connect_key('ckey') as conn:
+            for listen_host, listen_port in (('', 0), ('127.0.0.1', port)):
+                with self.subTest(listen_host=listen_host,
+                                  listen_port=listen_port):
+                    with self.assertRaises(asyncssh.ChannelListenError):
+                        await conn.forward_remote_port(
+                            listen_host, listen_port, '', 7)
+
+    @asynctest
+    async def test_restrict(self):
+        """Test restrict option disabling port forwarding"""
+
+        async with self._connect_key('ckey_ecdsa') as conn:
+            with self.assertRaises(asyncssh.ChannelOpenError):
+                await conn.open_connection('', 7)
+
+            with self.assertRaises(asyncssh.ChannelListenError):
+                await conn.forward_remote_port('127.0.0.1', 0, '', 7)
+
+    @asynctest
+    async def test_restrict_permission_granted(self):
+        """Test port forwarding granted again after restrict"""
+
+        async with self._connect_key('rkey1') as conn:
+            reader, writer = await conn.open_connection('', 7)
+            await self._check_echo_line(reader, writer)
+
+            # The server requires the non-standard "custom" permission
+            # for remote listeners, which restrict also revokes
+            with self.assertRaises(asyncssh.ChannelListenError):
+                await conn.forward_remote_port('127.0.0.1', 0, '', 7)
+
+    @asynctest
+    async def test_restrict_custom_permission_granted(self):
+        """Test non-standard permission granted again after restrict"""
+
+        async with self._connect_key('rkey2') as conn:
+            listener = await conn.forward_remote_port('127.0.0.1', 0, '', 7)
+            listener.close()
+            await listener.wait_closed()
 
 
 @unittest.skipIf(sys.platform == 'win32',
@@ -1584,6 +2007,7 @@ class _TestUNIXForwarding(_CheckForwarding):
             with self.assertRaises(asyncssh.ChannelOpenError):
                 await conn.open_unix_connection(b'\xff')
 
+    @also_async
     @asynctest
     async def test_unix_server(self):
         """Test creating a remote UNIX listener"""
@@ -1600,6 +2024,7 @@ class _TestUNIXForwarding(_CheckForwarding):
 
         try_remove('echo')
 
+    @also_async
     @asynctest
     async def test_unix_server_open(self):
         """Test creating a UNIX listener which uses open_unix_connection"""
@@ -1633,6 +2058,7 @@ class _TestUNIXForwarding(_CheckForwarding):
 
         try_remove('echo')
 
+    @also_async
     @asynctest
     async def test_unix_server_failure(self):
         """Test failure in creating a remote UNIX listener"""
@@ -1651,58 +2077,53 @@ class _TestUNIXForwarding(_CheckForwarding):
 
         try_remove('local')
 
-    @asynctest
-    async def test_path_tracker_made_and_lost(self):
-        """A path tracker sees connection_made (no addr) and connection_lost"""
-
-        events = []
-        lost = asyncio.Event()
-
-        class _RecordingTracker(asyncssh.SSHPathForwardTracker):
-            """Tracker which records connection_made and connection_lost"""
-
-            def connection_made(self, forwarder):
-                events.append(('made', forwarder))
-
-            def connection_lost(self, exc):
-                events.append(('lost', exc))
-                lost.set()
+    async def _local_path(self, factory, client):
+        """Run a client over a tracked local path forward"""
 
         async with self.connect() as conn:
-            async with conn.forward_local_path(
-                    'local', '/echo',
-                    tracker_factory=_RecordingTracker):
-                await self._check_local_unix_connection('local')
-                await asyncio.wait_for(lost.wait(), timeout=1.0)
+            async with conn.forward_local_path('local', '/echo', factory):
+                reader, writer = \
+                    await cast(Any, asyncio).open_unix_connection('local')
+
+                await client(reader, writer)
+                await asyncio.sleep(0.1)
 
         try_remove('local')
 
-        kinds = [event[0] for event in events]
-        self.assertIn('made', kinds)
-        self.assertIn('lost', kinds)
+    @asynctest
+    async def test_local_path_tracker(self):
+        """Test a tracker on a local path forward"""
 
-        made = next(event for event in events if event[0] == 'made')
-        self.assertIsInstance(made[1], asyncssh.SSHForwarder)
+        trackers, factory = _recording(_PathRecorder)
+
+        await self._local_path(factory, self._check_echo_line)
+
+        tracker = self._check_made_lost(trackers)
+        self.assertEqual(len(tracker.events[0]), 2)
 
     @asynctest
-    async def test_path_tracker_hook_exception_swallowed(self):
-        """A path tracker whose connection_made raises does not break
-           forwarding"""
+    async def test_local_path_close(self):
+        """Test closing a local path forward from connection_made"""
 
-        class _BuggyTracker(asyncssh.SSHPathForwardTracker):
-            """Tracker whose connection_made hook raises, to verify it's
-               swallowed"""
+        trackers, factory = _recording(_PathCloser)
 
-            def connection_made(self, forwarder):
-                raise RuntimeError('made boom')
+        with patch.object(SSHLocalPathForwarder, 'forward') as forward:
+            await self._local_path(factory, self._check_closed)
 
-        async with self.connect() as conn:
-            async with conn.forward_local_path(
-                    'local', '/echo',
-                    tracker_factory=_BuggyTracker):
-                await self._check_local_unix_connection('local')
+        self._check_made_lost(trackers)
+        forward.assert_not_called()
 
-        try_remove('local')
+    @asynctest
+    async def test_local_path_buggy(self):
+        """Test a local path tracker whose hooks all raise"""
+
+        _BuggyPath.hooks = set()
+
+        await self._local_path(_BuggyPath, self._check_echo_line)
+
+        self.assertEqual(_BuggyPath.hooks,
+                         {'connection_made', 'connection_lost',
+                          'forward_local_bytes', 'forward_remote_bytes'})
 
     @asynctest
     async def test_forward_local_port_to_path_accept_handler(self):
@@ -1714,8 +2135,7 @@ class _TestUNIXForwarding(_CheckForwarding):
         async with self.connect() as conn:
             async with conn.forward_local_port_to_path(
                     '', 0, '/echo', accept_handler) as listener:
-                await self._check_local_connection(listener.get_port(),
-                                                   delay=0.1)
+                await self._check_local_connection(listener.get_port())
 
     @asynctest
     async def test_forward_local_port_to_path_accept_handler_denial(self):
@@ -1744,8 +2164,7 @@ class _TestUNIXForwarding(_CheckForwarding):
         async with self.connect() as conn:
             async with conn.forward_local_port_to_path('', 0,
                                                        '/echo') as listener:
-                await self._check_local_connection(listener.get_port(),
-                                                   delay=0.1)
+                await self._check_local_connection(listener.get_port())
 
     @asynctest
     async def test_forward_specific_local_port_to_path(self):
@@ -1759,17 +2178,14 @@ class _TestUNIXForwarding(_CheckForwarding):
         async with self.connect() as conn:
             async with conn.forward_local_port_to_path(
                     '', listen_port, '/echo') as listener:
-                await self._check_local_connection(listener.get_port(),
-                                                   delay=0.1)
+                await self._check_local_connection(listener.get_port())
 
+    @also_async
     @asynctest
     async def test_forward_remote_path(self):
         """Test forwarding of a remote UNIX domain path"""
 
-        # pylint doesn't think start_unix_server exists
-        # pylint: disable=no-member
-        server = await asyncio.start_unix_server(echo, 'local')
-        # pylint: enable=no-member
+        server = await cast(Any, asyncio).start_unix_server(echo, 'local')
 
         path = os.path.abspath('echo')
 
@@ -1783,6 +2199,7 @@ class _TestUNIXForwarding(_CheckForwarding):
         try_remove('echo')
         try_remove('local')
 
+    @also_async
     @asynctest
     async def test_forward_remote_path_to_port(self):
         """Test forwarding of a remote UNIX domain path to a local TCP port"""
@@ -1816,9 +2233,8 @@ class _TestUNIXForwarding(_CheckForwarding):
                 listener = await conn.forward_remote_path(path, dest, factory)
 
             async with listener:
-                # pylint: disable=no-member
-                reader, writer = await asyncio.open_unix_connection('echo')
-                # pylint: enable=no-member
+                reader, writer = \
+                    await cast(Any, asyncio).open_unix_connection('echo')
 
                 await client(reader, writer)
                 await asyncio.sleep(0.1)
@@ -1828,9 +2244,7 @@ class _TestUNIXForwarding(_CheckForwarding):
     async def _remote_unix_path(self, handler, factory, client):
         """Run a client over a tracked remote path forward to a handler"""
 
-        # pylint: disable=no-member
-        server = await asyncio.start_unix_server(handler, 'local')
-        # pylint: enable=no-member
+        server = await cast(Any, asyncio).start_unix_server(handler, 'local')
 
         await self._remote_path('local', factory, client)
 
@@ -1934,6 +2348,7 @@ class _TestUNIXForwarding(_CheckForwarding):
 
         self._check_made_lost(trackers, asyncssh.ChannelOpenError)
 
+    @also_async
     @asynctest
     async def test_forward_remote_path_failure(self):
         """Test failure of forwarding a remote UNIX domain path"""
@@ -1982,6 +2397,30 @@ class _TestUNIXForwarding(_CheckForwarding):
                 self.assertEqual(pkttype, asyncssh.MSG_REQUEST_FAILURE)
 
     @asynctest
+    async def test_cancel_forward_remote_path_not_found(self):
+        """Test canceling UNIX forwarding which isn't active"""
+
+        with patch('asyncssh.connection.SSHClientConnection', _ClientConn):
+            async with self.connect() as conn:
+                pkttype, _ = await conn.make_global_request(
+                    b'cancel-streamlocal-forward@openssh.com',
+                    String('missing'))
+
+                self.assertEqual(pkttype, asyncssh.MSG_REQUEST_FAILURE)
+
+                server = \
+                    await cast(Any, asyncio).start_unix_server(echo, 'local')
+
+                try:
+                    async with conn.forward_remote_path(
+                            os.path.abspath('echo'), 'local'):
+                        await self._check_local_unix_connection('echo')
+                finally:
+                    server.close()
+                    await server.wait_closed()
+                    try_remove('echo')
+
+    @asynctest
     async def test_upstream_forward_local_path(self):
         """Test upstream forwarding of a local path"""
 
@@ -2001,7 +2440,10 @@ class _TestUNIXForwarding(_CheckForwarding):
             upstream_listener.close()
 
 
-class _TestAsyncUNIXForwarding(_TestUNIXForwarding):
+@unittest.skipIf(sys.platform == 'win32',
+                 'skip UNIX domain socket tests on Windows')
+@add_async_tests(_TestUNIXForwarding)
+class _TestAsyncUNIXForwarding(_CheckForwarding):
     """Unit tests for AsyncSSH UNIX connection forwarding with async return"""
 
     @classmethod
@@ -2011,6 +2453,76 @@ class _TestAsyncUNIXForwarding(_TestUNIXForwarding):
         return await cls.create_server(
             _UNIXAsyncConnectionServer,
             authorized_client_keys='authorized_keys')
+
+
+class _TestSOCKSParsing(unittest.TestCase):
+    """Unit tests for parsing of SOCKS requests"""
+
+    def test_partial_messages(self):
+        """Test parsing requests which arrive one byte at a time"""
+
+        for msg, data, host, port in (
+                ('SOCKSv4 IPv4', '040100077f00000100', '127.0.0.1', 7),
+                ('SOCKSv4 hostname', '0401000700000001006c6f63616c686f737400',
+                 'localhost', 7),
+                ('SOCKSv5 IPv4', '050100050100017f0000010007',
+                 '127.0.0.1', 7),
+                ('SOCKSv5 hostname',
+                 '05010005010003096c6f63616c686f73740007', 'localhost', 7),
+                ('SOCKSv5 IPv6', '05010005010004' + 15*'00' + '010007',
+                 '::1', 7)):
+            with self.subTest(msg=msg):
+                transport = Mock()
+                transport.get_extra_info.side_effect = \
+                    {'peername': ('127.0.0.1', 1234)}.get
+
+                forwarder = SSHSOCKSForwarder(Mock(), Mock())
+                forwarder.connection_made(transport)
+
+                with patch.object(forwarder, 'forward') as forward:
+                    request = codecs.decode(data, 'hex')
+
+                    for i in range(len(request)):
+                        forward.assert_not_called()
+                        forwarder.data_received(request[i:i+1])
+
+                    forward.assert_called_once_with(host, port,
+                                                    '127.0.0.1', 1234)
+
+    def test_parse_errors(self):
+        """Test that no more data is parsed after a SOCKS error"""
+
+        valid_socks4 = '040100077f00000100'
+        valid_socks5 = '050100'
+
+        for msg, data in (
+                ('Bad version',          '0000' + valid_socks4),
+                ('Bad SOCKSv4 command',  '0400' + valid_socks5),
+                ('Bad SOCKSv5 auth',     '050101' + valid_socks5),
+                ('Bad SOCKSv4 hostname', '040100010000000100ff00' +
+                                         valid_socks4),
+                ('SOCKSv4 name too long', '040100010000000100' +
+                                          256 * 'ff')):
+            with self.subTest(msg=msg):
+                conn = Mock()
+                transport = Mock()
+                transport.get_extra_info.return_value = None
+
+                forwarder = SSHSOCKSForwarder(conn, Mock())
+                forwarder.connection_made(transport)
+
+                # Feed the data in two parts to test partial messages
+                request = codecs.decode(data, 'hex')
+                forwarder.data_received(request[:10])
+                forwarder.data_received(request[10:])
+
+                # Data arriving after the error should also be ignored
+                forwarder.data_received(codecs.decode(valid_socks4, 'hex') +
+                                        b'\0')
+
+                transport.close.assert_called_once()
+                transport.write.assert_not_called()
+                conn.create_task.assert_not_called()
 
 
 class _TestSOCKSForwarding(_CheckForwarding):
@@ -2062,9 +2574,7 @@ class _TestSOCKSForwarding(_CheckForwarding):
         self.assertEqual((await reader.readexactly(2)),
                          bytes((SOCKS5, SOCKS5_AUTH_NONE)))
 
-        writer.write(data[:20])
-        await asyncio.sleep(0.1)
-        writer.write(data[20:])
+        writer.write(data)
 
         expected = SOCKS5_OK_RESPONSE_HDR + bytes((addrtype,)) + \
                    (addrlen + 2) * b'\0'
@@ -2158,8 +2668,6 @@ class _TestSOCKSForwarding(_CheckForwarding):
             async with conn.forward_socks('', listen_port):
                 pass
 
-    @unittest.skipIf(sys.platform == 'win32',
-                     'Avoid issue with SO_REUSEADDR on Windows')
     @asynctest
     async def test_forward_bind_error_socks(self):
         """Test error binding a local dynamic forwarding port"""

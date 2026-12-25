@@ -1,4 +1,4 @@
-# Copyright (c) 2014-2025 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2014-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -32,19 +32,23 @@ from datetime import datetime
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
+from typing import Any, Dict, List, Optional, Tuple, cast
 import unittest
+from unittest.mock import patch
 
 from cryptography.exceptions import UnsupportedAlgorithm
 
 import asyncssh
 
-from asyncssh.asn1 import der_encode, BitString, ObjectIdentifier
+from asyncssh.asn1 import der_encode, der_decode, BitString, ObjectIdentifier
 from asyncssh.asn1 import TaggedDERObject
-from asyncssh.crypto import chacha_available, ed25519_available, ed448_available
-from asyncssh.misc import write_file
-from asyncssh.packet import MPInt, String, UInt32
+from asyncssh.crypto import chacha_available, ed25519_available
+from asyncssh.crypto import ed448_available, mldsa_available
+from asyncssh.misc import parse_time, write_file
+from asyncssh.packet import Byte, MPInt, String, UInt32, SSHPacket
 from asyncssh.pbe import pkcs1_decrypt
 from asyncssh.public_key import CERT_TYPE_USER, CERT_TYPE_HOST, SSHKey
 from asyncssh.public_key import SSHX509CertificateChain
@@ -56,7 +60,7 @@ from asyncssh.public_key import load_identities
 
 from .sk_stub import sk_available, stub_sk, unstub_sk
 from .util import bcrypt_available, get_test_key, x509_available
-from .util import make_certificate, run, TempDirTestCase
+from .util import make_certificate, openssh_key_algs, run, TempDirTestCase
 
 
 _ES1_SHA1_DES = ObjectIdentifier('1.2.840.113549.1.5.10')
@@ -65,6 +69,8 @@ _ES2 = ObjectIdentifier('1.2.840.113549.1.5.13')
 _ES2_PBKDF2 = ObjectIdentifier('1.2.840.113549.1.5.12')
 _ES2_AES128 = ObjectIdentifier('2.16.840.1.101.3.4.1.2')
 _ES2_DES3 = ObjectIdentifier('1.2.840.113549.3.7')
+_ES2_BF = ObjectIdentifier('1.3.6.1.4.1.3029.1.2')
+_ES2_BF_ALT = ObjectIdentifier('1.3.6.1.4.1.3029.1.1.2')
 
 try:
     _openssl_version = run('openssl version')
@@ -72,6 +78,9 @@ except subprocess.CalledProcessError: # pragma: no cover
     _openssl_version = b''
 
 _openssl_available = _openssl_version != b''
+
+# A DER SEQUENCE containing a UTF8String with invalid UTF-8
+_BAD_UTF8_DER = b'\x30\x03\x0c\x01\xff'
 
 if _openssl_available: # pragma: no branch
     _openssl_curves = run('openssl ecparam -list_curves')
@@ -92,7 +101,7 @@ else: # pragma: no cover
 try:
     if sys.platform != 'win32':
         _openssh_version = run('ssh -V')
-    else: # pragma: no cover
+    else: # pragma: cover only win32
         _openssh_version = b''
 except subprocess.CalledProcessError: # pragma: no cover
     _openssh_version = b''
@@ -141,7 +150,7 @@ pkcs8_ciphers = (
     ('des3-cbc',     'sha1',   2, '-v2 des-ede3-cbc',
                               _openssl_available,      False))
 
-openssh_ciphers = (
+openssh_ciphers: Tuple[Tuple[str, bool], ...] = (
     ('aes128-gcm@openssh.com',  _openssh_available),
     ('aes256-gcm@openssh.com',  _openssh_available),
     ('aes128-cbc',              _openssh_available),
@@ -155,6 +164,8 @@ openssh_ciphers = (
 
 if chacha_available: # pragma: no branch
     openssh_ciphers += (('chacha20-poly1305@openssh.com', _openssh_available),)
+
+_fp_hashes = ('md5', 'sha1', 'sha256', 'sha384', 'sha512')
 
 
 def select_passphrase(cipher, pbe_version=0):
@@ -174,32 +185,33 @@ def select_passphrase(cipher, pbe_version=0):
 class _TestPublicKey(TempDirTestCase):
     """Unit tests for public key modules"""
 
-    # pylint: disable=too-many-public-methods
-
-    keyclass = None
-    base_format = None
-    private_formats = ()
-    public_formats = ()
+    keyclass: Optional[str] = None
+    base_format: Optional[str] = None
+    private_formats: Tuple[str, ...] = ()
+    public_formats: Tuple[str, ...] = ()
     default_cert_version = ''
     x509_supported = False
-    generate_args = ()
+    generate_args: Tuple[Tuple[str, Dict[str, int]], ...] = ()
     single_cipher = True
+    openssh_rfc4716_cert_import = True
     use_openssh = _openssh_available
     use_openssl = _openssl_available
 
     def __init__(self, methodName='runTest'):
         super().__init__(methodName)
 
-        self.privkey = None
-        self.pubkey = None
-        self.privca = None
-        self.pubca = None
-        self.usercert = None
-        self.hostcert = None
-        self.rootx509 = None
-        self.userx509 = None
-        self.hostx509 = None
-        self.otherx509 = None
+        self.privkey: Any = None
+        self.pubkey: Any = None
+        self.privca: Any = None
+        self.pubca: Any = None
+        self.usercert: Any = None
+        self.hostcert: Any = None
+        self.rootx509: Any = None
+        self.userx509: Any = None
+        self.hostx509: Any = None
+        self.otherx509: Any = None
+        self.keygen_fps = {}
+        self.first_key = True
 
     def make_certificate(self, *args, **kwargs):
         """Construct an SSH certificate"""
@@ -211,31 +223,31 @@ class _TestPublicKey(TempDirTestCase):
 
         self.assertIsNone(cert.validate(cert_type, name))
 
-    def validate_x509(self, cert, user_principal=None):
+    def validate_x509(self, cert, user_principal=''):
         """Check X.509 certificate validation"""
 
         self.assertIsNone(cert.validate_chain([], [self.rootx509], [], 'any',
-                                              user_principal, None))
+                                              user_principal))
 
         with self.assertRaises(ValueError):
-            cert.validate_chain([self.rootx509], [], [], 'any', None, None)
+            cert.validate_chain([self.rootx509], [], [], 'any')
 
-        chain = SSHX509CertificateChain.construct_from_certs([cert])
+        chain: Any = SSHX509CertificateChain.construct_from_certs([cert])
         self.assertEqual(chain, decode_ssh_certificate(chain.public_data))
 
-        self.assertIsNone(chain.validate_chain([self.rootx509], [], [], 'any',
-                                               user_principal, None))
+        self.assertIsNone(chain.validate_chain([self.rootx509], [], set(),
+                                               'any', user_principal))
 
         self.assertIsNone(chain.validate_chain([self.rootx509],
-                                               [], [self.otherx509], 'any',
-                                               user_principal, None))
+                                               [], {self.otherx509}, 'any',
+                                               user_principal))
 
         with self.assertRaises(ValueError):
-            chain.validate_chain([], [], [], 'any', user_principal, None)
+            chain.validate_chain([], [], set(), 'any', user_principal)
 
         with self.assertRaises(ValueError):
-            chain.validate_chain([self.rootx509], [], [cert], 'any',
-                                 user_principal, None)
+            chain.validate_chain([self.rootx509], [], {cert}, 'any',
+                                 user_principal)
 
     def check_private(self, format_name, passphrase=None):
         """Check for a private key match"""
@@ -312,9 +324,9 @@ class _TestPublicKey(TempDirTestCase):
             newkey.append_private_key('list', format_name)
             write_file('list', b'Extra text at end of key list\n', 'ab')
 
-            keylist = asyncssh.read_private_key_list('list')
-            self.assertEqual(keylist[0].public_data, pubdata)
-            self.assertEqual(keylist[1].public_data, pubdata)
+            privkeys = asyncssh.read_private_key_list('list')
+            self.assertEqual(privkeys[0].public_data, pubdata)
+            self.assertEqual(privkeys[1].public_data, pubdata)
 
             newkey.write_private_key(Path('list'), format_name)
             newkey.append_private_key(Path('list'), format_name)
@@ -337,7 +349,8 @@ class _TestPublicKey(TempDirTestCase):
             self.assertEqual(keypair.public_data, chain.public_data)
             self.assertIsNotNone(keypair.get_agent_private_key())
 
-            newkey.write_private_key('new_bundle', format_name, passphrase)
+            newkey.write_private_key('new_bundle', format_name, passphrase,
+                                     rounds=1, ignore_few_rounds=True)
             cert.append_certificate('new_bundle', 'pem')
 
             keypair = asyncssh.load_keypairs('new_bundle', passphrase)[0]
@@ -350,7 +363,6 @@ class _TestPublicKey(TempDirTestCase):
         """Check for a public key match"""
 
         newkey = asyncssh.read_public_key('new')
-        pubkey = newkey.export_public_key()
         pubdata = newkey.public_data
 
         self.assertEqual(newkey, self.pubkey)
@@ -393,12 +405,11 @@ class _TestPublicKey(TempDirTestCase):
         self.assertEqual(keylist[0], newkey)
         self.assertEqual(keylist[1], newkey)
 
-        for hash_name in ('md5', 'sha1', 'sha256', 'sha384', 'sha512'):
+        for hash_name in _fp_hashes:
             fp = newkey.get_fingerprint(hash_name)
 
             if self.use_openssh: # pragma: no branch
-                keygen_fp = run(f'ssh-keygen -l -E {hash_name} -f sshpub')
-                self.assertEqual(fp, keygen_fp.decode('ascii').split()[1])
+                self.assertEqual(fp, self.keygen_fps[hash_name])
 
         with self.assertRaises(ValueError):
             newkey.get_fingerprint('xxx')
@@ -406,7 +417,7 @@ class _TestPublicKey(TempDirTestCase):
     def check_certificate(self, cert_type, format_name):
         """Check for a certificate match"""
 
-        cert = asyncssh.read_certificate('cert')
+        cert: Any = asyncssh.read_certificate('cert')
         certdata = cert.export_certificate()
 
         self.assertEqual(cert.key, self.pubkey)
@@ -416,7 +427,7 @@ class _TestPublicKey(TempDirTestCase):
         else:
             self.validate_openssh(cert, cert_type, 'name')
 
-        certlist = asyncssh.load_certificates(cert)
+        certlist: Any = asyncssh.load_certificates(cert)
         self.assertEqual(certlist[0], cert)
         self.assertEqual(hash(certlist[0]), hash(cert))
 
@@ -772,7 +783,8 @@ class _TestPublicKey(TempDirTestCase):
 
         cert.write_certificate('certout', 'rfc4716')
 
-        if self.use_openssh: # pragma: no branch
+        if self.use_openssh and \
+                self.openssh_rfc4716_cert_import: # pragma: no branch
             run('ssh-keygen -i -f certout -m rfc4716 > cert')
         else: # pragma: no cover
             cert = asyncssh.read_certificate('certout')
@@ -891,6 +903,14 @@ class _TestPublicKey(TempDirTestCase):
                 with self.assertRaises(asyncssh.KeyEncryptionError):
                     self.privkey.export_private_key('openssh', 'x', 'xxx')
 
+            for rounds in (0, -1, (1 << 20) + 1, 1 << 32):
+                with self.subTest('Encode with invalid openssh rounds',
+                                  rounds=rounds):
+                    with self.assertRaises(asyncssh.KeyExportError):
+                        self.privkey.export_private_key(
+                            'openssh', 'x', rounds=rounds,
+                            ignore_few_rounds=True)
+
         with self.subTest('Encode agent cert private from public'):
             with self.assertRaises(asyncssh.KeyExportError):
                 self.pubkey.encode_agent_cert_private()
@@ -898,9 +918,10 @@ class _TestPublicKey(TempDirTestCase):
     def check_decode_errors(self):
         """Check error code paths in key decoding"""
 
-        private_errors = [
+        private_errors: List[Tuple[str, Any]] = [
             ('Non-ASCII', '\xff'),
             ('Incomplete ASN.1', b''),
+            ('Invalid UTF-8 in ASN.1', _BAD_UTF8_DER),
             ('Invalid PKCS#1', der_encode(None)),
             ('Invalid PKCS#1 params',
              der_encode((1, b'', TaggedDERObject(0, b'')))),
@@ -913,6 +934,8 @@ class _TestPublicKey(TempDirTestCase):
              der_encode((0, (ObjectIdentifier('1.1'), None), b''))),
             ('Invalid PKCS#8 ASN.1',
              der_encode((0, (self.privkey.pkcs8_oid, None), b''))),
+            ('Invalid UTF-8 in PKCS#8 ASN.1',
+             der_encode((0, (self.privkey.pkcs8_oid, None), _BAD_UTF8_DER))),
             ('Invalid PKCS#8 params',
              der_encode((1, (self.privkey.pkcs8_oid, b''),
                          der_encode((1, b''))))),
@@ -922,6 +945,17 @@ class _TestPublicKey(TempDirTestCase):
              b'-----BEGIN XXX PRIVATE KEY-----\n' +
              binascii.b2a_base64(der_encode(None)) +
              b'-----END XXX PRIVATE KEY-----'),
+            ('Non-ASCII PEM key type',
+             b'-----BEGIN \xff PRIVATE KEY-----\n' +
+             binascii.b2a_base64(der_encode(None)) +
+             b'-----END \xff PRIVATE KEY-----'),
+            ('Regex metacharacters in PEM key type',
+             b'-----BEGIN ((( PRIVATE KEY-----\n' +
+             binascii.b2a_base64(der_encode(None)) +
+             b'-----END ((( PRIVATE KEY-----'),
+            ('Regex backtracking in PEM key type',
+             b'-----BEGIN ' + 22 * b'(a|a)*' + b'X PRIVATE KEY-----\n' +
+             b'-----END ' + 43 * b'a' + b' PRIVATE KEY-----'),
             ('Invalid PEM Base64',
              b'-----BEGIN PRIVATE KEY-----\n'
              b'X\n'
@@ -932,6 +966,10 @@ class _TestPublicKey(TempDirTestCase):
              b'-----END DSA PRIVATE KEY-----'),
             ('Incomplete PEM ASN.1',
              b'-----BEGIN PRIVATE KEY-----\n'
+             b'-----END PRIVATE KEY-----'),
+            ('Invalid UTF-8 in PEM ASN.1',
+             b'-----BEGIN PRIVATE KEY-----\n' +
+             binascii.b2a_base64(_BAD_UTF8_DER) +
              b'-----END PRIVATE KEY-----'),
             ('Missing PEM PKCS#8 passphrase',
              b'-----BEGIN ENCRYPTED PRIVATE KEY-----\n' +
@@ -1085,6 +1123,22 @@ class _TestPublicKey(TempDirTestCase):
                  ((_ES2, ((_ES2_PBKDF2, (b'', 1)),
                           (_ES2_AES128, None))), b''))) +
              b'-----END ENCRYPTED PRIVATE KEY-----'),
+            ('Invalid PEM PKCS#8 PBES2 PBKDF2 key length',
+             b'-----BEGIN ENCRYPTED PRIVATE KEY-----\n' +
+             binascii.b2a_base64(der_encode(
+                 ((_ES2, ((_ES2_PBKDF2, (b'', 1, 32)),
+                          (_ES2_AES128, 16*b'\0'))), b''))) +
+             b'-----END ENCRYPTED PRIVATE KEY-----'),
+            *((f'Out of range PEM PKCS#8 {desc} iteration count {count}',
+               b'-----BEGIN ENCRYPTED PRIVATE KEY-----\n' +
+               binascii.b2a_base64(der_encode((params, 16*b'\0'))) +
+               b'-----END ENCRYPTED PRIVATE KEY-----')
+              for count in (0, -1, 1 << 64)
+              for desc, params in (
+                  ('PBES1', (_ES1_SHA1_DES, (8*b'\0', count))),
+                  ('PBES1 PKCS#12', (_P12_RC4_40, (8*b'\0', count))),
+                  ('PBES2', (_ES2, ((_ES2_PBKDF2, (8*b'\0', count)),
+                                    (_ES2_AES128, 16*b'\0')))))),
             ('Invalid length PEM PKCS#8 PBES2 IV',
              b'-----BEGIN ENCRYPTED PRIVATE KEY-----\n' +
              binascii.b2a_base64(der_encode(
@@ -1097,11 +1151,24 @@ class _TestPublicKey(TempDirTestCase):
                  (b'openssh-key-v1\0', String('xxx'), String(''), String(''),
                   UInt32(1), String(''), String('')))) +
              b'-----END OPENSSH PRIVATE KEY-----'),
+            ('Non-ASCII OpenSSH cipher',
+             b'-----BEGIN OPENSSH PRIVATE KEY-----\n' +
+             binascii.b2a_base64(b''.join(
+                 (b'openssh-key-v1\0', String(b'\xff'), String(''),
+                  String(''), UInt32(1), String(''), String('')))) +
+             b'-----END OPENSSH PRIVATE KEY-----'),
             ('Invalid OpenSSH kdf',
              b'-----BEGIN OPENSSH PRIVATE KEY-----\n' +
              binascii.b2a_base64(b''.join(
                  (b'openssh-key-v1\0', String('aes256-cbc'), String('xxx'),
                   String(''), UInt32(1), String(''), String('')))) +
+             b'-----END OPENSSH PRIVATE KEY-----'),
+            ('Non-ASCII OpenSSH kdf',
+             b'-----BEGIN OPENSSH PRIVATE KEY-----\n' +
+             binascii.b2a_base64(b''.join(
+                 (b'openssh-key-v1\0', String('aes256-cbc'),
+                  String(b'\xff'), String(''), UInt32(1), String(''),
+                  String('')))) +
              b'-----END OPENSSH PRIVATE KEY-----'),
             ('Invalid OpenSSH kdf data',
              b'-----BEGIN OPENSSH PRIVATE KEY-----\n' +
@@ -1116,25 +1183,35 @@ class _TestPublicKey(TempDirTestCase):
                   String(b''.join((String(b''), UInt32(128)))), UInt32(1),
                   String(''), String('')))) +
              b'-----END OPENSSH PRIVATE KEY-----'),
+            *((f'Out of range OpenSSH rounds {rounds}',
+               b'-----BEGIN OPENSSH PRIVATE KEY-----\n' +
+               binascii.b2a_base64(b''.join(
+                   (b'openssh-key-v1\0', String('aes256-cbc'),
+                    String('bcrypt'),
+                    String(b''.join((String(16*b'\0'), UInt32(rounds)))),
+                    UInt32(1), String(''), String(32*b'\0')))) +
+               b'-----END OPENSSH PRIVATE KEY-----')
+              for rounds in (0, (1 << 20) + 1, 0xffffffff)),
             ('Invalid OpenSSH encrypted data',
              b'-----BEGIN OPENSSH PRIVATE KEY-----\n' +
              binascii.b2a_base64(b''.join(
                  (b'openssh-key-v1\0', String('aes256-cbc'), String('bcrypt'),
-                  String(b''.join((String(16*b'\0'), UInt32(128)))), UInt32(1),
+                  String(b''.join((String(16*b'\0'), UInt32(1)))), UInt32(1),
                   String(''), String('')))) +
              b'-----END OPENSSH PRIVATE KEY-----'),
             ('Unexpected OpenSSH trailing data',
              b'-----BEGIN OPENSSH PRIVATE KEY-----\n' +
              binascii.b2a_base64(b''.join(
                  (b'openssh-key-v1\0', String('aes256-cbc'), String('bcrypt'),
-                  String(b''.join((String(16*b'\0'), UInt32(128)))), UInt32(1),
+                  String(b''.join((String(16*b'\0'), UInt32(1)))), UInt32(1),
                   String(''), String(''), String('xxx')))) +
              b'-----END OPENSSH PRIVATE KEY-----')
         ]
 
-        public_errors = [
+        public_errors: List[Tuple[str, Any]] = [
             ('Non-ASCII', '\xff'),
             ('Invalid ASN.1', b'\x30'),
+            ('Invalid UTF-8 in ASN.1', _BAD_UTF8_DER),
             ('Invalid PKCS#1', der_encode(None)),
             ('Invalid PKCS#8', der_encode(((self.pubkey.pkcs8_oid, ()),
                                            BitString(der_encode(None))))),
@@ -1142,18 +1219,36 @@ class _TestPublicKey(TempDirTestCase):
                                                       None), BitString(b'')))),
             ('Invalid PKCS#8 ASN.1', der_encode(((self.pubkey.pkcs8_oid,
                                                   None), BitString(b'')))),
+            ('Invalid UTF-8 in PKCS#8 ASN.1',
+             der_encode(((self.pubkey.pkcs8_oid, None),
+                         BitString(_BAD_UTF8_DER)))),
             ('Invalid PEM header', b'-----BEGIN XXX-----\n'),
             ('Missing PEM footer', b'-----BEGIN PUBLIC KEY-----\n'),
             ('Invalid PEM key type',
              b'-----BEGIN XXX PUBLIC KEY-----\n' +
              binascii.b2a_base64(der_encode(None)) +
              b'-----END XXX PUBLIC KEY-----'),
+            ('Non-ASCII PEM key type',
+             b'-----BEGIN \xff PUBLIC KEY-----\n' +
+             binascii.b2a_base64(der_encode(None)) +
+             b'-----END \xff PUBLIC KEY-----'),
+            ('Regex metacharacters in PEM key type',
+             b'-----BEGIN ((( PUBLIC KEY-----\n' +
+             binascii.b2a_base64(der_encode(None)) +
+             b'-----END ((( PUBLIC KEY-----'),
+            ('Regex backtracking in PEM key type',
+             b'-----BEGIN ' + 22 * b'(a|a)*' + b'X PUBLIC KEY-----\n' +
+             b'-----END ' + 43 * b'a' + b' PUBLIC KEY-----'),
             ('Invalid PEM Base64',
              b'-----BEGIN PUBLIC KEY-----\n'
              b'X\n'
              b'-----END PUBLIC KEY-----'),
             ('Incomplete PEM ASN.1',
              b'-----BEGIN PUBLIC KEY-----\n'
+             b'-----END PUBLIC KEY-----'),
+            ('Invalid UTF-8 in PEM ASN.1',
+             b'-----BEGIN PUBLIC KEY-----\n' +
+             binascii.b2a_base64(_BAD_UTF8_DER) +
              b'-----END PUBLIC KEY-----'),
             ('Invalid PKCS#1 ASN.1',
              b'-----BEGIN DSA PUBLIC KEY-----\n' +
@@ -1215,7 +1310,7 @@ class _TestPublicKey(TempDirTestCase):
                     asyncssh.import_private_key(data)
 
         for fmt, data in decrypt_errors:
-            with self.subTest('fDecrypt private ({fmt})'):
+            with self.subTest(f'Decrypt private ({fmt})'):
                 with self.assertRaises((asyncssh.KeyEncryptionError,
                                         asyncssh.KeyImportError)):
                     asyncssh.import_private_key(data, 'x')
@@ -1274,21 +1369,19 @@ class _TestPublicKey(TempDirTestCase):
 
                             badsig = bytearray(sig)
                             badsig[-1] ^= 0xff
-                            badsig = bytes(badsig)
 
                             with self.subTest('Bad signature'):
-                                self.assertFalse(self.pubkey.verify(data,
-                                                 badsig))
+                                self.assertFalse(self.pubkey.verify(
+                                    data, bytes(badsig)))
 
                             if sig_alg.startswith(b'webauthn-'):
                                 idx = sig.rfind(b'ssh:')
                                 badpfx = bytearray(sig)
                                 badpfx[idx] = ord('x')
-                                badpfx = bytes(badpfx)
 
                                 with self.subTest('Bad prefix'):
-                                    self.assertFalse(self.pubkey.verify(data,
-                                                     badpfx))
+                                    self.assertFalse(self.pubkey.verify(
+                                        data, bytes(badpfx)))
                         except UnsupportedAlgorithm: # pragma: no cover
                             pass
 
@@ -1327,6 +1420,31 @@ class _TestPublicKey(TempDirTestCase):
 
         with self.assertRaises(ValueError):
             asyncssh.load_keypairs((key2, self.usercert))
+
+    def check_comment_line_breaks(self):
+        """Check exporting comments containing line breaks"""
+
+        with self.subTest('Comment line breaks'):
+            pubkey = self.pubkey.convert_to_public()
+            pubkey.set_comment(b'a\nb\r\nc')
+
+            cert = asyncssh.import_certificate(
+                self.usercert.export_certificate())
+            cert.set_comment(b'a\nb\r\nc')
+
+            for obj, export in ((pubkey, pubkey.export_public_key),
+                                (cert, cert.export_certificate)):
+                data = export('openssh')
+                self.assertEqual(data.count(b'\n'), 1)
+                self.assertNotIn(b'\r', data)
+                self.assertTrue(data.endswith(b' a b  c\n'))
+
+                data = export('rfc4716')
+                self.assertIn(b'Comment: "a b  c"\n', data)
+                self.assertNotIn(b'\r', data)
+
+                # The stored comment is left unchanged
+                self.assertEqual(obj.get_comment_bytes(), b'a\nb\r\nc')
 
     def check_comment(self):
         """Check getting and setting comments"""
@@ -1569,6 +1687,9 @@ class _TestPublicKey(TempDirTestCase):
             with self.subTest(f'Export PKCS#1 PEM private ({cipher})'):
                 self.export_pkcs1_private('pem', cipher, legacy_args)
 
+            if not self.first_key:
+                break
+
     def check_pkcs1_public(self):
         """Check PKCS#1 public key format"""
 
@@ -1627,6 +1748,19 @@ class _TestPublicKey(TempDirTestCase):
 
             if self.single_cipher:
                 break
+
+        with self.subTest('Import PKCS#8 private with alternate '
+                          'Blowfish OID'):
+            data = self.privkey.export_private_key(
+                'pkcs8-der', 'passphrase', 'blowfish-cbc', 'sha1', 2)
+
+            (es2, (kdf, (cipher_oid, iv))), enc_data = \
+                cast(Any, der_decode(data))
+            self.assertEqual(cipher_oid, _ES2_BF)
+
+            data = der_encode(((es2, (kdf, (_ES2_BF_ALT, iv))), enc_data))
+            newkey = asyncssh.import_private_key(data, 'passphrase')
+            self.assertEqual(newkey, self.privkey)
 
     def check_pkcs8_public(self):
         """Check PKCS#8 public key format"""
@@ -1768,25 +1902,41 @@ class _TestPublicKey(TempDirTestCase):
         """Check SSH certificate options"""
 
         cert = self.privca.generate_user_certificate(
-            self.pubkey, 'name', force_command='command',
+            self.pubkey, 'name', principals='name', force_command='command',
             source_address=['1.2.3.4'], permit_x11_forwarding=False,
             permit_agent_forwarding=False,
             permit_port_forwarding=False, permit_pty=False,
-            permit_user_rc=False, touch_required=False)
+            permit_user_rc=False, touch_required=False,
+            verify_required=True)
 
         cert.write_certificate('cert')
         self.check_certificate(CERT_TYPE_USER, 'openssh')
+
+        cert2: Any = asyncssh.read_certificate('cert')
+        self.assertTrue(cert2.options.get('verify-required'))
+
+        cert = self.privca.generate_host_certificate(
+            self.pubkey, 'name', principals='*.example.com,h?st,name')
+
+        for host in ('a.b.example.com', 'host', 'name'):
+            self.validate_openssh(cert, CERT_TYPE_HOST, host)
+
+        cert = self.privca.generate_user_certificate(self.pubkey, 'name')
+        self.assertEqual(cert.principals, [])
 
         for valid_after, valid_before in ((0, 1.),
                                           (datetime.now(), '+1m'),
                                           ('20160101', '20160102'),
                                           ('20160101000000', '20160102235959'),
+                                          ('20160101Z', '20160102Z'),
+                                          ('20160101000000Z',
+                                           '20160102235959Z'),
                                           ('now', '1w2d3h4m5s'),
                                           ('-52w', '+52w')):
 
             cert = self.privca.generate_host_certificate(
-                self.pubkey, 'name', valid_after=valid_after,
-                valid_before=valid_before)
+                self.pubkey, 'name', principals='name',
+                valid_after=valid_after, valid_before=valid_before)
 
             cert.write_certificate('cert')
             cert2 = asyncssh.read_certificate('cert')
@@ -1825,6 +1975,16 @@ class _TestPublicKey(TempDirTestCase):
                                          self.privca, ('name',),
                                          extensions={b'xxx': b''})
             self.assertIsNotNone(asyncssh.import_certificate(cert))
+
+        with self.subTest('Ignored certificate extension value'):
+            cert = self.make_certificate(cert_type, self.pubkey,
+                                         self.privca, ('name',),
+                                         extensions={
+                                             b'xxx': b'permit-pty',
+                                             b'': b''})
+            cert = asyncssh.import_certificate(cert)
+            self.assertNotIn(
+                'permit-pty', cert.options) # type: ignore[attr-defined]
 
         with self.subTest('Invalid certificate signature'):
             with self.assertRaises(asyncssh.KeyImportError):
@@ -1906,6 +2066,41 @@ class _TestPublicKey(TempDirTestCase):
                                              self.privca, ('name',))
                 cert = asyncssh.import_certificate(cert)
                 self.validate_openssh(cert, cert_type, 'name2')
+
+        with self.subTest('Certificate principal case'):
+            cert = self.make_certificate(cert_type, self.pubkey,
+                                         self.privca, ('Name',))
+            cert = asyncssh.import_certificate(cert)
+
+            if cert_type == CERT_TYPE_HOST:
+                self.validate_openssh(cert, cert_type, 'nAME')
+            else:
+                with self.assertRaises(ValueError):
+                    self.validate_openssh(cert, cert_type, 'name')
+
+        for name in ('name', None):
+            with self.subTest('Certificate with no principals', name=name):
+                with self.assertRaises(ValueError):
+                    cert = self.make_certificate(cert_type, self.pubkey,
+                                                 self.privca, ())
+                    cert = asyncssh.import_certificate(cert)
+                    self.validate_openssh(cert, cert_type, name)
+
+        if cert_type == CERT_TYPE_USER:
+            with self.subTest('User certificate wildcard principal'):
+                with self.assertRaises(ValueError):
+                    cert = self.make_certificate(cert_type, self.pubkey,
+                                                 self.privca, ('n*',))
+                    cert = asyncssh.import_certificate(cert)
+                    self.validate_openssh(cert, cert_type, 'name')
+        else:
+            with self.subTest('Host certificate wildcard mismatch'):
+                with self.assertRaises(ValueError):
+                    cert = self.make_certificate(
+                        cert_type, self.pubkey, self.privca,
+                        ('*.example.com',))
+                    cert = asyncssh.import_certificate(cert)
+                    self.validate_openssh(cert, cert_type, 'example.com')
 
         for fmt in ('der', 'pem', 'xxx'):
             with self.subTest('Invalid certificate export format', fmt=fmt):
@@ -2015,11 +2210,19 @@ class _TestPublicKey(TempDirTestCase):
                     alg_name, comment='comment', **kwargs)
                 self.privkey.write_private_key('priv', self.base_format)
 
+                self.first_key = (alg_name, kwargs) == self.generate_args[0]
+
                 self.pubkey = self.privkey.convert_to_public()
                 self.pubkey.set_comment('pub_comment')
 
                 self.pubkey.write_public_key('pub', self.base_format)
                 self.pubkey.write_public_key('sshpub', 'openssh')
+
+                if self.use_openssh: # pragma: no branch
+                    self.keygen_fps = {
+                        hash_name: run(f'ssh-keygen -l -E {hash_name} '
+                                       '-f sshpub').decode('ascii').split()[1]
+                        for hash_name in _fp_hashes}
 
                 self.privca = get_test_key(alg_name, 1, **kwargs)
                 self.privca.write_private_key('privca', self.base_format)
@@ -2028,13 +2231,14 @@ class _TestPublicKey(TempDirTestCase):
                 self.pubca.write_public_key('pubca', self.base_format)
 
                 self.usercert = self.privca.generate_user_certificate(
-                    self.pubkey, 'name', comment='user_comment')
+                    self.pubkey, 'name', principals='name',
+                    comment='user_comment')
                 self.usercert.write_certificate('usercert')
 
                 hostcert_sig_alg = self.privca.sig_algorithms[0].decode()
                 self.hostcert = self.privca.generate_host_certificate(
-                    self.pubkey, 'name', sig_alg=hostcert_sig_alg,
-                    comment='host_comment')
+                    self.pubkey, 'name', principals='name',
+                    sig_alg=hostcert_sig_alg, comment='host_comment')
                 self.hostcert.write_certificate('hostcert')
 
                 for f in ('priv', 'privca'):
@@ -2071,12 +2275,27 @@ class _TestPublicKey(TempDirTestCase):
 
                     self.otherx509.write_certificate('otherx509')
 
-                self.check_encode_errors()
-                self.check_decode_errors()
-                self.check_sshkey_base_errors()
+                # Error handling, comments, and certificate options don't
+                # depend on the key size, exponent, or curve, so they only
+                # need to be checked once for each type of key
+
+                if self.first_key:
+                    self.check_encode_errors()
+                    self.check_decode_errors()
+                    self.check_sshkey_base_errors()
+                    self.check_comment()
+                    self.check_comment_line_breaks()
+                    self.check_certificate_options()
+
+                    for cert_type in (CERT_TYPE_USER, CERT_TYPE_HOST):
+                        self.check_certificate_errors(cert_type)
+
+                    if self.x509_supported:
+                        self.check_x509_certificate_errors()
+                        self.check_x509_certificate_subject()
+
                 self.check_sign_and_verify()
                 self.check_set_certificate()
-                self.check_comment()
 
                 if 'pkcs1' in self.private_formats:
                     self.check_pkcs1_private()
@@ -2097,17 +2316,10 @@ class _TestPublicKey(TempDirTestCase):
                 self.check_rfc4716_public()
                 self.check_rfc4716_certificate()
 
-                self.check_certificate_options()
-
-                for cert_type in (CERT_TYPE_USER, CERT_TYPE_HOST):
-                    self.check_certificate_errors(cert_type)
-
                 if self.x509_supported:
                     self.check_der_x509_certificate()
                     self.check_pem_x509_certificate()
                     self.check_openssh_x509_certificate()
-                    self.check_x509_certificate_errors()
-                    self.check_x509_certificate_subject()
 
 
 class TestDSA(_TestPublicKey):
@@ -2151,7 +2363,7 @@ class TestECDSA(_TestPublicKey):
                      ('ecdsa-sha2-nistp521', {}))
 
     @property
-    def default_cert_version(self):
+    def default_cert_version(self): # type: ignore[override]
         """Return default SSH certificate version"""
 
         return self.privkey.algorithm.decode('ascii') + '-cert-v01@openssh.com'
@@ -2206,7 +2418,7 @@ class TestSKECDSA(_TestPublicKey):
         self.addCleanup(unstub_sk, *stub_sk([1]))
 
     @property
-    def default_cert_version(self):
+    def default_cert_version(self): # type: ignore[override]
         """Return default SSH certificate version"""
 
         return self.privkey.algorithm.decode('ascii')[:-12] + \
@@ -2233,11 +2445,105 @@ class TestSKEd25519(_TestPublicKey):
         self.addCleanup(unstub_sk, *stub_sk([2]))
 
 
+@unittest.skipUnless(mldsa_available, 'mldsa not available')
+@unittest.skipUnless(ed25519_available, 'ed25519 not available')
+class TestMLDSAEd25519(_TestPublicKey):
+    """Test hybrid ML-DSA-Ed25519 keys"""
+
+    keyclass = 'mldsa-ed25519'
+    base_format = 'openssh'
+    private_formats = ('openssh',)
+    public_formats = ('openssh',)
+    generate_args = (('ssh-mldsa44-ed25519', {}),)
+    use_openssh = b'ssh-mldsa44-ed25519' in openssh_key_algs
+    use_openssl = False
+
+    @property
+    def default_cert_version(self): # type: ignore[override]
+        """Return default SSH certificate version"""
+
+        return self.privkey.algorithm.decode('ascii') + '-cert'
+
+
+@unittest.skipUnless(mldsa_available, 'mldsa not available')
+class TestMLDSAP384(_TestPublicKey):
+    """Test hybrid ML-DSA-P384 keys"""
+
+    keyclass = 'mldsa-p384'
+    base_format = 'openssh'
+    private_formats = ('openssh',)
+    public_formats = ('openssh',)
+    generate_args = (('ssh-mldsa87-p384', {}),)
+    use_openssh = b'ssh-mldsa87-p384' in openssh_key_algs
+
+    # ssh-keygen limits imported RFC4716 data to 8096 base64 characters,
+    # which is too short for these certificates, reported upstream at
+    # https://bugzilla.mindrot.org/show_bug.cgi?id=4072
+    openssh_rfc4716_cert_import = False
+    use_openssl = False
+
+    @property
+    def default_cert_version(self): # type: ignore[override]
+        """Return default SSH certificate version"""
+
+        return self.privkey.algorithm.decode('ascii') + '-cert'
+
+
 del _TestPublicKey
+
+
+def _pem(pem_name, data):
+    """Return data wrapped in a PEM header and footer"""
+
+    return (b'-----BEGIN ' + pem_name + b'-----\n' +
+            binascii.b2a_base64(data) + b'-----END ' + pem_name + b'-----\n')
+
+
+def _openssh_public(alg, key_data):
+    """Return an OpenSSH public key with the specified key data"""
+
+    return alg + b' ' + binascii.b2a_base64(String(alg) + key_data)
+
+
+def _openssh_private(alg, key_data):
+    """Return an unencrypted OpenSSH private key with the specified key data"""
+
+    return _pem(b'OPENSSH PRIVATE KEY', b''.join((
+        b'openssh-key-v1\0', String('none'), String('none'), String(''),
+        UInt32(1), String(''),
+        String(b''.join((UInt32(1), UInt32(1), String(alg), key_data,
+                         String('')))))))
 
 
 class _TestPublicKeyTopLevel(TempDirTestCase):
     """Top-level public key module tests"""
+
+    @unittest.skipIf(sys.platform == 'win32', 'skip permission tests on Windows')
+    def test_key_file_permissions(self):
+        """Test permissions on newly created and existing key files"""
+
+        def check_perms(write, perms):
+            """Check permissions on a file after writing to it"""
+
+            write('key')
+            self.assertEqual(stat.S_IMODE(os.stat('key').st_mode), perms)
+
+        key = asyncssh.generate_private_key('ecdsa-sha2-nistp256')
+
+        self.addCleanup(os.umask, os.umask(0o022))
+
+        for write, perms in ((key.write_private_key, 0o600),
+                             (key.append_private_key, 0o600),
+                             (key.write_public_key, 0o644),
+                             (key.append_public_key, 0o644)):
+            with self.subTest('New file', method=write.__name__):
+                check_perms(write, perms)
+
+            with self.subTest('Existing file', method=write.__name__):
+                os.chmod('key', 0o640)
+                check_perms(write, 0o640)
+
+            os.remove('key')
 
     def test_public_key(self):
         """Test public key top-level functions"""
@@ -2260,6 +2566,209 @@ class _TestPublicKeyTopLevel(TempDirTestCase):
 
         with self.assertRaises(asyncssh.KeyImportError):
             asyncssh.read_public_key_list('list')
+
+    def test_certificate_algorithm_mismatch(self):
+        """Test algorithm mismatch in SSH certificate"""
+
+        privkey = get_test_key('ssh-rsa')
+        cert = privkey.generate_user_certificate(privkey, 'name')
+        certdata = cert.export_certificate('openssh')
+
+        # The certificate itself should still import
+        asyncssh.import_certificate(certdata)
+
+        certdata = b'ssh-ed25519-cert-v01@openssh.com ' + \
+            certdata.split(None, 1)[1]
+
+        with self.assertRaises(asyncssh.KeyImportError):
+            asyncssh.import_certificate(certdata)
+
+        write_file('list', certdata)
+
+        with self.assertRaises(asyncssh.KeyImportError):
+            asyncssh.read_certificate_list('list')
+
+    def test_invalid_key_params(self):
+        """Test importing keys with invalid key parameters"""
+
+        curve_oid = ObjectIdentifier('1.2.840.10045.3.1.7')
+        dsa_oid = ObjectIdentifier('1.2.840.10040.4.1')
+        sk_ecdsa = b'sk-ecdsa-sha2-nistp256@openssh.com'
+        sk_ed25519 = b'sk-ssh-ed25519@openssh.com'
+
+        # Valid keys with one value made negative
+        rsa_priv = list(cast(Tuple, der_decode(
+            get_test_key('ssh-rsa').export_private_key('pkcs1-der'))))
+        rsa_priv[3] = -1
+
+        dsa_pub = list(cast(Tuple, der_decode(
+            get_test_key('ssh-dss').export_public_key('pkcs1-der'))))
+        dsa_pub[0] = -1
+        dsa_p, dsa_q, dsa_g = dsa_pub[1:]
+
+        def dsa_pkcs8(p, q, g, x):
+            """Return a PKCS#8 DSA private key with the specified values"""
+
+            return der_encode((0, (dsa_oid, (p, q, g)), der_encode(x)))
+
+        private_keys = [
+            ('RSA', _pem(b'RSA PRIVATE KEY', der_encode(9*(0,)))),
+            ('RSA negative private exponent',
+             _pem(b'RSA PRIVATE KEY', der_encode(tuple(rsa_priv)))),
+            ('DSA', _pem(b'DSA PRIVATE KEY', der_encode(6*(0,)))),
+            ('DSA zero modulus', dsa_pkcs8(0, 1, 2, 1)),
+            ('DSA oversized modulus',
+             dsa_pkcs8((1 << 16384) - 1, dsa_q, dsa_g, (1 << 16384) - 1)),
+            ('DSA negative subgroup order',
+             dsa_pkcs8(dsa_p, -dsa_q, dsa_g, 1)),
+            ('DSA oversized private value',
+             dsa_pkcs8(dsa_p, dsa_q, dsa_g, 1 << 100000)),
+            ('EC', _pem(b'EC PRIVATE KEY',
+                        der_encode((1, b'\0', TaggedDERObject(0, curve_oid))))),
+            ('U2F ECDSA',
+             _openssh_private(sk_ecdsa, b''.join((
+                 String('nistp256'), String(b''), String('ssh:'), Byte(0),
+                 String(b''), String(b'')))))
+        ]
+
+        public_keys = [
+            ('RSA', _pem(b'RSA PUBLIC KEY', der_encode((0, 3)))),
+            ('RSA negative modulus',
+             _pem(b'RSA PUBLIC KEY', der_encode((-1, 3)))),
+            ('DSA', _openssh_public(b'ssh-dss', 4*MPInt(0))),
+            ('DSA negative public value',
+             _pem(b'DSA PUBLIC KEY', der_encode(tuple(dsa_pub)))),
+            ('EC', _openssh_public(b'ecdsa-sha2-nistp256',
+                                   String('nistp256') + String(b''))),
+            ('U2F ECDSA', _openssh_public(sk_ecdsa, String('nistp256') +
+                                          String(b'') + String('ssh:')))
+        ]
+
+        if ed25519_available: # pragma: no branch
+            private_keys.append(
+                ('U2F Ed25519',
+                 _openssh_private(sk_ed25519, b''.join((
+                     String(b'\0'), String('ssh:'), Byte(0),
+                     String(b''), String(b''))))))
+
+            public_keys.append(
+                ('U2F Ed25519', _openssh_public(sk_ed25519, String(b'\0') +
+                                                String('ssh:'))))
+
+        if mldsa_available: # pragma: no branch
+            mldsa87_p384 = b'ssh-mldsa87-p384'
+            mldsa87_pub = get_test_key('ssh-mldsa87-p384').public_value[:2592]
+
+            private_keys.append(
+                ('ML-DSA-87/P-384',
+                 _openssh_private(mldsa87_p384, String(b'') + String(b''))))
+
+            public_keys.extend((
+                ('ML-DSA-87/P-384',
+                 _openssh_public(mldsa87_p384, String(b''))),
+                ('ML-DSA-87/P-384 compressed point',
+                 _openssh_public(mldsa87_p384, String(
+                     mldsa87_pub + String(b'\x02' + 48*b'\0'))))))
+
+        for desc, data in private_keys:
+            with self.subTest(f'Import private key ({desc})'):
+                with self.assertRaises(asyncssh.KeyImportError):
+                    asyncssh.import_private_key(data)
+
+        for desc, data in public_keys:
+            with self.subTest(f'Import public key ({desc})'):
+                with self.assertRaises(asyncssh.KeyImportError):
+                    asyncssh.import_public_key(data)
+
+    def test_dsa_agent_cert_private(self):
+        """Test encoding DSA certificate private keys for an agent"""
+
+        key = asyncssh.generate_private_key('ssh-dss')
+
+        self.assertEqual(key.encode_ssh_public() +
+                         key.encode_agent_cert_private(),
+                         key.encode_ssh_private())
+
+    @unittest.skipUnless(bcrypt_available, 'bcrypt not available')
+    def test_bcrypt_unavailable(self):
+        """Test OpenSSH key encryption when bcrypt isn't available"""
+
+        key = get_test_key('ecdsa-sha2-nistp256')
+        data = key.export_private_key('openssh', 'x', rounds=1,
+                                      ignore_few_rounds=True)
+
+        with patch('asyncssh.public_key._bcrypt_available', False):
+            with self.assertRaises(asyncssh.KeyExportError):
+                key.export_private_key('openssh', 'x')
+
+            with self.assertRaises(asyncssh.KeyEncryptionError):
+                asyncssh.import_private_key(data, 'x')
+
+    def test_x509_unavailable(self):
+        """Test generating a certificate when X.509 isn't available"""
+
+        key = get_test_key('ecdsa-sha2-nistp256')
+
+        with patch('asyncssh.public_key._x509_available', False):
+            with self.assertRaises(asyncssh.KeyGenerationError):
+                key.generate_x509_user_certificate(key, 'OU=name')
+
+    @unittest.skipUnless(mldsa_available, 'mldsa not available')
+    def test_hybrid_agent_cert_private(self):
+        """Test encoding hybrid certificate private keys for an agent"""
+
+        key = get_test_key('ssh-mldsa87-p384')
+
+        self.assertEqual(key.encode_agent_cert_private(),
+                         String(key.private_value))
+
+    @unittest.skipUnless(mldsa_available, 'mldsa not available')
+    def test_hybrid_malformed_signature(self):
+        """Test verifying hybrid signatures with malformed ECDSA values"""
+
+        alg = b'ssh-mldsa87-p384'
+        key = get_test_key(alg.decode())
+        pubkey = key.convert_to_public()
+
+        packet = SSHPacket(key.sign(b'test', alg))
+        packet.get_string()
+        mldsa_sig = packet.get_string()[:4627]
+
+        for desc, ecdsa_sig in (('Missing s', MPInt(1)),
+                                ('Trailing data', 2*MPInt(1) + b'\0')):
+            with self.subTest(desc):
+                sig = String(alg) + String(mldsa_sig + ecdsa_sig)
+                self.assertFalse(pubkey.verify(b'test', sig))
+
+    def test_invalid_sk_application(self):
+        """Test importing security keys with invalid UTF-8 application"""
+
+        sk_ecdsa = b'sk-ecdsa-sha2-nistp256@openssh.com'
+        sk_ed25519 = b'sk-ssh-ed25519@openssh.com'
+        app = String(b'\xff')
+
+        private_keys = [_openssh_private(sk_ecdsa, b''.join((
+            String('nistp256'), String(b''), app, Byte(0),
+            String(b''), String(b''))))]
+
+        public_keys = [_openssh_public(sk_ecdsa, String('nistp256') +
+                                       String(b'') + app)]
+
+        if ed25519_available: # pragma: no branch
+            private_keys.append(_openssh_private(sk_ed25519, b''.join((
+                String(b''), app, Byte(0), String(b''), String(b'')))))
+
+            public_keys.append(_openssh_public(sk_ed25519, String(b'') + app))
+
+        for data in private_keys:
+            with self.subTest('Import private key', data=data):
+                with self.assertRaises(asyncssh.KeyImportError):
+                    asyncssh.import_private_key(data)
+
+        for data in public_keys:
+            with self.subTest('Import public key', data=data):
+                with self.assertRaises(asyncssh.KeyImportError):
+                    asyncssh.import_public_key(data)
 
     def test_pad_error(self):
         """Test for missing RFC 1423 padding on PBE decrypt"""
@@ -2301,7 +2810,8 @@ class _TestPublicKeyTopLevel(TempDirTestCase):
                                  ('ssh-ed448', {'xxx': 0})):
             with self.subTest(alg_name=alg_name, **kwargs):
                 with self.assertRaises(asyncssh.KeyGenerationError):
-                    asyncssh.generate_private_key(alg_name, **kwargs)
+                    asyncssh.generate_private_key(
+                        alg_name, **kwargs) # type: ignore[arg-type]
 
         privkey = get_test_key('ssh-rsa')
         pubkey = privkey.convert_to_public()
@@ -2315,6 +2825,12 @@ class _TestPublicKeyTopLevel(TempDirTestCase):
 
         with self.assertRaises(ValueError):
             privca.generate_user_certificate(pubkey, 'name', valid_after='xxx')
+
+        for valid_before in ('202612241', '202612241230450'):
+            with self.subTest(valid_before=valid_before):
+                with self.assertRaises(ValueError):
+                    privca.generate_user_certificate(
+                        pubkey, 'name', valid_before=valid_before)
 
         with self.assertRaises(ValueError):
             privca.generate_user_certificate(pubkey, 'name', valid_after='now',
@@ -2333,10 +2849,37 @@ class _TestPublicKeyTopLevel(TempDirTestCase):
                                                   valid_after='now',
                                                   valid_before='-1m')
 
-        privca.x509_algorithms = None
+        with patch.object(privca, 'x509_algorithms', None):
+            with self.assertRaises(asyncssh.KeyGenerationError):
+                privca.generate_x509_user_certificate(pubkey, 'OU=user')
 
-        with self.assertRaises(asyncssh.KeyGenerationError):
-            privca.generate_x509_user_certificate(pubkey, 'OU=user')
+    def test_time_values(self):
+        """Test parsing of time values"""
+
+        for value, expected in (('20160101Z', 1451606400),
+                                ('201601011234Z', 1451651640),
+                                ('20160101123456Z', 1451651696),
+                                (1451651696, 1451651696),
+                                (1451651696.5, 1451651696)):
+            with self.subTest('Absolute time', value=value):
+                self.assertEqual(parse_time(value), expected)
+
+        with patch('time.time', return_value=1000000000):
+            for value, expected in (('3600s', 1000003600),
+                                    ('+3600', 1000003600),
+                                    ('-3600', 999996400),
+                                    ('1h', 1000003600),
+                                    ('+1700000000', 2700000000),
+                                    ('1700000000s', 2700000000)):
+                with self.subTest('Relative time', value=value):
+                    self.assertEqual(parse_time(value), expected)
+
+        for value in ('', '0', '3600', '2016010', '201601011', '2016010112',
+                      '20160101123', '2016010112345', '201601011234567',
+                      '1700000000', '3600Z', '2016010112Z', '20161301'):
+            with self.subTest('Invalid time', value=value):
+                with self.assertRaises(ValueError):
+                    parse_time(value)
 
     def test_rsa_encrypt_error(self):
         """Test RSA encryption error"""
@@ -2353,6 +2896,43 @@ class _TestPublicKeyTopLevel(TempDirTestCase):
 
         self.assertIsNone(privkey.decrypt(b'', privkey.algorithm))
 
+    def test_pkcs8_iteration_limit(self):
+        """Test limit on the iteration count in PKCS#8 encrypted keys"""
+
+        privkey = get_test_key('ssh-rsa')
+
+        for cipher, hash_alg, pbe_version in (('des-cbc', 'sha1', 1),
+                                              ('des3-cbc', 'sha1', 1),
+                                              ('aes128-cbc', 'sha256', 2)):
+            with self.subTest(cipher=cipher, pbe_version=pbe_version):
+                data = privkey.export_private_key(
+                    'pkcs8-pem', 'x', cipher, hash_alg, pbe_version)
+
+                self.assertEqual(
+                    asyncssh.import_private_key(data, 'x').public_data,
+                    privkey.public_data)
+
+                with patch('asyncssh.pbe._MAX_PBE_ITERATIONS', 2047):
+                    with self.assertRaises((asyncssh.KeyEncryptionError,
+                                            asyncssh.KeyImportError)):
+                        asyncssh.import_private_key(data, 'x')
+
+    def test_pkcs8_pbkdf2_key_length(self):
+        """Test PKCS#8 PBKDF2 parameters with an explicit key length"""
+
+        privkey = get_test_key('ssh-rsa')
+        data = privkey.export_private_key('pkcs8-der', 'x', 'aes128-cbc',
+                                          'sha256', 2)
+
+        (alg, ((kdf, (salt, count, prf)), enc_params)), enc_data = \
+            cast(Any, der_decode(data))
+
+        data = der_encode(((alg, ((kdf, (salt, count, 16, prf)),
+                                  enc_params)), enc_data))
+
+        self.assertEqual(asyncssh.import_private_key(data, 'x').public_data,
+                         privkey.public_data)
+
     @unittest.skipUnless(x509_available, 'x509 not available')
     def test_x509_certificate_hashes(self):
         """Test X.509 certificate hash algorithms"""
@@ -2366,5 +2946,109 @@ class _TestPublicKeyTopLevel(TempDirTestCase):
 
             cert.write_certificate('cert', 'pem')
 
-            cert2 = asyncssh.read_certificate('cert')
+            cert2: Any = asyncssh.read_certificate('cert')
             self.assertEqual(str(cert2.subject), 'OU=user')
+
+    @unittest.skipUnless(x509_available, 'x509 not available')
+    def test_x509_certificate_unsupported(self):
+        """Test importing unsupported or malformed X.509 certificates"""
+
+        privkey = get_test_key('ssh-rsa')
+        pubkey = privkey.convert_to_public()
+        cert = privkey.generate_x509_user_certificate(pubkey, 'OU=user')
+        data = cert.public_data
+
+        rsa_oid = bytes.fromhex('06092a864886f70d010101')
+        v3_version = bytes.fromhex('a003020102')
+        basic_constraints_oid = bytes.fromhex('0603551d13')
+        subject_key_id_oid = bytes.fromhex('0603551d0e')
+
+        for desc, old, new in (
+                ('Unknown key algorithm', rsa_oid, rsa_oid[:-1] + b'\x7f'),
+                ('Invalid version', v3_version, v3_version[:-1] + b'\x05'),
+                ('Duplicate extension', basic_constraints_oid,
+                 subject_key_id_oid)):
+            with self.subTest(desc):
+                self.assertEqual(data.count(old), 1)
+                bad_data = data.replace(old, new)
+
+                with self.assertRaises(asyncssh.KeyImportError):
+                    asyncssh.import_certificate(bad_data)
+
+                with self.assertRaises(asyncssh.KeyImportError):
+                    decode_ssh_certificate(String('x509v3-ssh-rsa') +
+                                           UInt32(1) + String(bad_data) +
+                                           UInt32(0))
+
+    @unittest.skipUnless(x509_available, 'x509 not available')
+    def test_x509_chain_non_x509_certificate(self):
+        """Test a non-X.509 certificate in an X.509 certificate chain"""
+
+        privkey = get_test_key('ssh-rsa')
+        pubkey = privkey.convert_to_public()
+        x509_cert = privkey.generate_x509_user_certificate(pubkey, 'OU=user')
+        ssh_cert = privkey.generate_user_certificate(pubkey, 'name')
+
+        for certs in ((ssh_cert,), (x509_cert, ssh_cert)):
+            with self.subTest(count=len(certs)):
+                with self.assertRaises(asyncssh.KeyImportError):
+                    decode_ssh_certificate(
+                        String('x509v3-ssh-rsa') + UInt32(len(certs)) +
+                        b''.join(String(cert.export_certificate('openssh')
+                                        if cert is ssh_cert else
+                                        cert.public_data)
+                                 for cert in certs) + UInt32(0))
+
+                write_file('certlist', b''.join(
+                    cert.export_certificate('openssh' if cert is ssh_cert
+                                            else 'pem')
+                    for cert in certs))
+
+                with self.assertRaises(asyncssh.KeyImportError):
+                    SSHX509CertificateChain.construct_from_certs(
+                        asyncssh.read_certificate_list('certlist'))
+
+    @unittest.skipUnless(x509_available, 'x509 not available')
+    def test_x509_chain_algorithm(self):
+        """Test the algorithm in an X.509 certificate chain"""
+
+        privkey = get_test_key('ssh-rsa')
+        pubkey = privkey.convert_to_public()
+        cert = privkey.generate_x509_user_certificate(pubkey, 'OU=user')
+
+        def _chain(alg):
+            """Return a certificate chain with the requested algorithm"""
+
+            return (String(alg) + UInt32(1) + String(cert.public_data) +
+                    UInt32(0))
+
+        for alg in ('x509v3-ssh-rsa', 'x509v3-rsa2048-sha256'):
+            with self.subTest(alg=alg):
+                chain = decode_ssh_certificate(_chain(alg))
+                self.assertEqual(chain.algorithm, alg.encode())
+
+        for alg in ('x509v3-ecdsa-sha2-nistp256', 'x509v3-ssh-ed25519'):
+            with self.subTest(alg=alg):
+                with self.assertRaises(asyncssh.KeyImportError):
+                    decode_ssh_certificate(_chain(alg))
+
+    @unittest.skipUnless(x509_available, 'x509 not available')
+    def test_x509_certificate_default_hash(self):
+        """Test default X.509 hash with different CA and subject key types"""
+
+        alg_names = ['ssh-rsa', 'ecdsa-sha2-nistp256']
+
+        if ed25519_available: # pragma: no branch
+            alg_names.append('ssh-ed25519')
+
+        for ca_alg in alg_names:
+            ca_key = get_test_key(ca_alg)
+            ca_cert = ca_key.generate_x509_ca_certificate(ca_key, 'OU=CA')
+
+            for user_alg in alg_names:
+                with self.subTest(ca_alg=ca_alg, user_alg=user_alg):
+                    user_key = get_test_key(user_alg).convert_to_public()
+                    cert = ca_key.generate_x509_user_certificate(
+                        user_key, 'OU=user', 'OU=CA')
+
+                    cert.validate_chain([], [ca_cert], [], 'secureShellClient')

@@ -1,4 +1,4 @@
-# Copyright (c) 2017-2019 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2017-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -134,8 +134,6 @@ class SecurityContext:
 
     def verify_signature(self, _data, sig):
         """Verify a signature for a block of data"""
-
-        # pylint: disable=no-self-use
 
         if sig == b'fail':
             raise GSSError(99, 99)

@@ -1,4 +1,4 @@
-# Copyright (c) 2019-2025 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2019-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -22,17 +22,22 @@
 
 from contextlib import contextmanager
 from hashlib import sha256
+from typing import Any, cast
+from unittest.mock import patch
 
 import asyncssh
 from asyncssh.asn1 import der_encode, der_decode
 from asyncssh.crypto import ECDSAPrivateKey, EdDSAPrivateKey
 from asyncssh.packet import Byte, UInt32
+from asyncssh.sk import SSH_SK_ECDSA, SSH_SK_ED25519, SSH_SK_USER_PRESENCE_REQD
+from asyncssh.sk import SSH_SK_USER_VERIFICATION_REQD
 from asyncssh.sk import sk_available, sk_webauthn_prefix
 
 if sk_available: # pragma: no branch
-    from asyncssh.sk import SSH_SK_ECDSA, SSH_SK_ED25519
-    from asyncssh.sk import SSH_SK_USER_PRESENCE_REQD
     from asyncssh.sk import APDU, ApduError, CtapError
+
+
+_user_verified = False
 
 
 class _Registration:
@@ -101,7 +106,7 @@ class _RegistrationResponse:
 
 
 class _AuthenticatorData:
-    """Security key authenticator data in aseertion"""
+    """Security key authenticator data in assertion"""
 
     def __init__(self, flags, counter):
         self.flags = flags
@@ -109,7 +114,7 @@ class _AuthenticatorData:
 
 
 class _AssertionResponse:
-    """Security key aseertion response"""
+    """Security key assertion response"""
 
     def __init__(self, client_data, auth_data, signature):
         self.client_data = client_data
@@ -145,7 +150,7 @@ class _CtapStub:
         """Enroll a new security key"""
 
         if alg == SSH_SK_ECDSA:
-            key = ECDSAPrivateKey.generate(b'nistp256')
+            key: Any = ECDSAPrivateKey.generate(b'nistp256')
         else:
             key = EdDSAPrivateKey.generate(b'ed25519')
 
@@ -157,10 +162,10 @@ class _CtapStub:
     def _sign(message_hash, app_hash, key_handle, flags):
         """Sign a message with a security key"""
 
-        alg, public_value, private_value = der_decode(key_handle)
+        alg, public_value, private_value = cast(Any, der_decode(key_handle))
 
         if alg == SSH_SK_ECDSA:
-            key = ECDSAPrivateKey.construct(
+            key: Any = ECDSAPrivateKey.construct(
                 b'nistp256', public_value, int.from_bytes(private_value, 'big'))
             hash_alg = 'sha256'
         else:
@@ -168,6 +173,9 @@ class _CtapStub:
             hash_alg = None
 
         counter = 0x12345678
+
+        if _user_verified:
+            flags |= SSH_SK_USER_VERIFICATION_REQD
 
         sig = key.sign(app_hash + Byte(flags) + UInt32(counter) +
                        message_hash, hash_alg)
@@ -237,6 +245,7 @@ class Ctap2(_CtapStub):
         alg = key_params[0]['alg']
 
         if self.dev.error == 'err':
+            # pylint: disable-next=possibly-used-before-assignment
             raise CtapError(CtapError.ERR.INVALID_CREDENTIAL)
         elif self.dev.error == 'pinreq':
             raise CtapError(CtapError.ERR.PUAT_REQUIRED)
@@ -305,7 +314,7 @@ class WindowsClient(_CtapStub):
 
         app_hash = sha256(application.encode()).digest()
 
-        data = sk_webauthn_prefix(challenge, application) + b'}'
+        data = sk_webauthn_prefix(challenge, application.encode()) + b'}'
         message_hash = sha256(data).digest()
 
         flags, counter, sig = self._sign(message_hash, app_hash,
@@ -347,6 +356,9 @@ class CredentialManagement:
 
         # pylint: disable=unused-argument
 
+        if self.dev.pin_permissions != ClientPin.PERMISSION.CREDENTIAL_MGMT:
+            raise CtapError(CtapError.ERR.PIN_AUTH_INVALID)
+
         return self.dev.resident_keys
 
     def add_resident_key(self, user, cdata):
@@ -364,6 +376,7 @@ class Device:
     def __init__(self, version):
         self.version = version
         self.error = None
+        self.pin_permissions = None
         self.resident_keys = []
 
     def close(self):
@@ -373,14 +386,20 @@ class Device:
 class ClientPin:
     """Stub for unit testing U2F security device PINs"""
 
+    class PERMISSION:
+        """PIN token permissions"""
+
+        CREDENTIAL_MGMT = 4
+
     def __init__(self, ctap, protocol):
         # pylint: disable=unused-argument
-        pass
 
-    def get_pin_token(self, pin):
-        """Return a PIN token"""
+        self.dev = ctap.dev
 
-        # pylint: disable=no-self-use
+    def get_pin_token(self, pin, permissions=None):
+        """Return a PIN token with the requested permissions"""
+
+        self.dev.pin_permissions = permissions
 
         return pin
 
@@ -394,44 +413,58 @@ class PinProtocolV1:
 def stub_sk(devices, use_webauthn=False):
     """Stub out security key module functions for unit testing"""
 
+    sk_module: Any = asyncssh.sk
+    sk_ecdsa: Any = asyncssh.sk_ecdsa # type: ignore[attr-defined]
+
     devices = list(map(Device, devices))
 
-    old_ctap1 = asyncssh.sk.Ctap1
-    old_ctap2 = asyncssh.sk.Ctap2
-    old_windows_client = asyncssh.sk.WindowsClient
-    old_use_webauthn = asyncssh.sk.sk_use_webauthn
-    old_client_pin = asyncssh.sk.ClientPin
-    old_cred_mgmt = asyncssh.sk.CredentialManagement
-    old_pin_proto = asyncssh.sk.PinProtocolV1
-    old_list_devices = asyncssh.sk.CtapHidDevice.list_devices
+    old_ctap1 = sk_module.Ctap1
+    old_ctap2 = sk_module.Ctap2
+    old_windows_client = sk_module.WindowsClient
+    old_use_webauthn = sk_module.sk_use_webauthn
+    old_client_pin = sk_module.ClientPin
+    old_cred_mgmt = sk_module.CredentialManagement
+    old_pin_proto = sk_module.PinProtocolV1
+    old_list_devices = sk_module.CtapHidDevice.list_devices
 
-    asyncssh.sk.Ctap1 = Ctap1
-    asyncssh.sk.Ctap2 = Ctap2
-    asyncssh.sk.WindowsClient = WindowsClient
-    asyncssh.sk.sk_use_webauthn = use_webauthn
-    asyncssh.sk_ecdsa.sk_use_webauthn = use_webauthn
-    asyncssh.sk.ClientPin = ClientPin
-    asyncssh.sk.CredentialManagement = CredentialManagement
-    asyncssh.sk.PinProtocolV1 = PinProtocolV1
-    asyncssh.sk.CtapHidDevice.list_devices = lambda: iter(devices)
+    sk_module.Ctap1 = Ctap1
+    sk_module.Ctap2 = Ctap2
+    sk_module.WindowsClient = WindowsClient
+    sk_module.sk_use_webauthn = use_webauthn
+    sk_ecdsa.sk_use_webauthn = use_webauthn
+    sk_module.ClientPin = ClientPin
+    sk_module.CredentialManagement = CredentialManagement
+    sk_module.PinProtocolV1 = PinProtocolV1
+    sk_module.CtapHidDevice.list_devices = lambda: iter(devices)
+
+    poll_patch = patch('asyncssh.sk._CTAP1_POLL_INTERVAL', 0.001)
+    poll_patch.start()
 
     return old_ctap1, old_ctap2, old_windows_client, old_use_webauthn, \
-        old_client_pin, old_cred_mgmt, old_pin_proto, old_list_devices
+        old_client_pin, old_cred_mgmt, old_pin_proto, old_list_devices, \
+        poll_patch
 
 
 def unstub_sk(old_ctap1, old_ctap2, old_windows_client, old_use_webauthn,
-              old_client_pin, old_cred_mgmt, old_pin_proto, old_list_devices):
+              old_client_pin, old_cred_mgmt, old_pin_proto, old_list_devices,
+              poll_patch):
     """Restore security key module functions"""
 
-    asyncssh.sk.Ctap1 = old_ctap1
-    asyncssh.sk.Ctap2 = old_ctap2
-    asyncssh.sk.WindowsClient = old_windows_client
-    asyncssh.sk.sk_use_webauthn = old_use_webauthn
-    asyncssh.sk_ecdsa.sk_use_webauthn = old_use_webauthn
-    asyncssh.sk.ClientPin = old_client_pin
-    asyncssh.sk.CredentialManagement = old_cred_mgmt
-    asyncssh.sk.PinProtocolV1 = old_pin_proto
-    asyncssh.sk.CtapHidDevice.list_devices = old_list_devices
+    sk_module: Any = asyncssh.sk
+    sk_ecdsa: Any = asyncssh.sk_ecdsa # type: ignore[attr-defined]
+
+    sk_module.Ctap1 = old_ctap1
+    sk_module.Ctap2 = old_ctap2
+    sk_module.WindowsClient = old_windows_client
+    sk_module.sk_use_webauthn = old_use_webauthn
+    sk_ecdsa.sk_use_webauthn = old_use_webauthn
+    sk_module.ClientPin = old_client_pin
+    sk_module.CredentialManagement = old_cred_mgmt
+    sk_module.PinProtocolV1 = old_pin_proto
+    sk_module.CtapHidDevice.list_devices = old_list_devices
+
+    poll_patch.stop()
+
 
 @contextmanager
 def patch_sk(devices):
@@ -451,9 +484,25 @@ def sk_error(err):
 
     try:
         for dev in asyncssh.sk.CtapHidDevice.list_devices():
-            dev.error = err
+            dev.error = err # type: ignore[attr-defined]
 
         yield
     finally:
         for dev in asyncssh.sk.CtapHidDevice.list_devices():
-            dev.error = None
+            dev.error = None # type: ignore[attr-defined]
+
+
+@contextmanager
+def sk_user_verified():
+    """Report user verification in security key signatures"""
+
+    # pylint: disable=global-statement
+
+    global _user_verified
+
+    _user_verified = True
+
+    try:
+        yield
+    finally:
+        _user_verified = False

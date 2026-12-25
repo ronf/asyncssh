@@ -1,4 +1,4 @@
-# Copyright (c) 2013-2025 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2013-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -30,7 +30,7 @@ import sys
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, AnyStr, Awaitable, Callable
 from typing import Dict, Generic, Iterable, List, Mapping, Optional
-from typing import Set, Tuple, Union, cast
+from typing import Sequence, Set, Tuple, Union, cast
 
 from . import constants
 from .constants import DEFAULT_LANG, EXTENDED_DATA_STDERR
@@ -49,6 +49,7 @@ from .logging import SSHLogger
 from .misc import ChannelOpenError, EnvMap, MaybeAwait, ProtocolError
 from .misc import TermModes, TermSize, TermSizeArg
 from .misc import decode_env, encode_env, get_symbol_names, map_handler_name
+from .misc import match_env
 
 from .packet import Boolean, Byte, String, UInt32, SSHPacket, SSHPacketHandler
 
@@ -78,6 +79,9 @@ _signal_regex = re.compile(r'SIG[^_]')
 _signal_numbers = {k[3:]: int(v) for (k, v) in vars(_signal).items()
                    if _signal_regex.match(k)}
 _signal_names = {v: k for (k, v) in _signal_numbers.items()}
+
+# Limit on channel requests queued while an earlier request completes
+_MAX_QUEUED_REQUESTS = 256
 
 _ExitSignal = Tuple[str, bool, str, str]
 _RequestHandler = Optional[Callable[[SSHPacket], Optional[bool]]]
@@ -124,6 +128,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
 
         self._send_state = 'closed'
         self._send_chan: Optional[int] = None
+        self._reserved_send_chan: Optional[int] = None
         self._send_window: int = 0
         self._send_pktsize: int = 0
         self._send_paused = False
@@ -138,6 +143,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         self._recv_buf: List[Tuple[bytes, DataType]] = []
 
         self._request_queue: List[Tuple[str, SSHPacket, bool]] = []
+        self._servicing_requests = False
 
         self._open_waiter: Optional[asyncio.Future[SSHPacket]] = None
         self._request_waiters: List[asyncio.Future[bool]] = []
@@ -180,14 +186,19 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         self._encoding = encoding
         self._errors = errors
 
+        # Each data type is an independent stream, so partial characters
+        # and other codec state must be tracked separately for each one
+        self._encoders: Dict[DataType, codecs.IncrementalEncoder] = {}
+        self._decoders: Dict[DataType, codecs.IncrementalDecoder] = {}
+
         if encoding:
-            self._encoder: Optional[codecs.IncrementalEncoder] = \
-                codecs.getincrementalencoder(encoding)(errors)
-            self._decoder: Optional[codecs.IncrementalDecoder] = \
-                codecs.getincrementaldecoder(encoding)(errors)
-        else:
-            self._encoder = None
-            self._decoder = None
+            encoder = codecs.getincrementalencoder(encoding)
+            decoder = codecs.getincrementaldecoder(encoding)
+
+            self._encoders = {datatype: encoder(errors) for datatype in
+                              (None, *self._write_datatypes)}
+            self._decoders = {datatype: decoder(errors) for datatype in
+                              (None, *self._read_datatypes)}
 
     def get_recv_window(self) -> int:
         """Return the configured receive window for this channel"""
@@ -226,7 +237,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
             self._request_waiters = []
 
         if self._session is not None:
-            # pylint: disable=broad-except
+            # pylint: disable=broad-exception-caught
             try:
                 self._session.connection_lost(exc)
             except Exception:
@@ -237,17 +248,32 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
 
         self._close_event.set()
 
-        if self._conn: # pragma: no branch
+        if self._conn:
             self.logger.info('Channel closed%s',
                              ': ' + str(exc) if exc else '')
 
             self._conn.detach_x11_listener(self)
+            self._release_send_chan()
 
             assert self._recv_chan is not None
             self._conn.remove_channel(self._recv_chan)
             self._send_chan = None
             self._recv_chan = None
             self._conn = None
+
+    def _reserve_send_chan(self, send_chan: int) -> None:
+        """Reserve the peer's channel number for this channel"""
+
+        assert self._conn is not None
+        self._conn.reserve_send_chan(send_chan)
+        self._reserved_send_chan = send_chan
+
+    def _release_send_chan(self) -> None:
+        """Release the peer's channel number so it can be reused"""
+
+        if self._conn and self._reserved_send_chan is not None:
+            self._conn.release_send_chan(self._reserved_send_chan)
+            self._reserved_send_chan = None
 
     def _close_send(self) -> None:
         """Discard unsent data and close the channel for sending"""
@@ -344,8 +370,8 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
             if self._encoding and not exc and \
                     self._recv_state in ('eof_pending', 'close_pending'):
                 try:
-                    assert self._decoder is not None
-                    self._decoder.decode(b'', True)
+                    for decoder in self._decoders.values():
+                        decoder.decode(b'', True)
                 except UnicodeDecodeError as unicode_exc:
                     raise ProtocolError(str(unicode_exc)) from None
 
@@ -365,8 +391,6 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
     def _deliver_data(self, data: bytes, datatype: DataType) -> None:
         """Deliver incoming data to the session"""
 
-        self._recv_window -= len(data)
-
         if self._recv_window < self._init_recv_window / 2:
             adjust = self._init_recv_window - self._recv_window
 
@@ -378,8 +402,8 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
 
         if self._encoding:
             try:
-                assert self._decoder is not None
-                decoded_data = cast(AnyStr, self._decoder.decode(data))
+                decoded_data = cast(AnyStr,
+                                    self._decoders[datatype].decode(data))
             except UnicodeDecodeError as unicode_exc:
                 raise ProtocolError(str(unicode_exc)) from None
         else:
@@ -406,27 +430,46 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         if self._send_state in {'close_pending', 'closed'}:
             return
 
+        self._recv_window -= len(data)
+
         if self._recv_paused:
             self._recv_buf.append((data, datatype))
         else:
             self._deliver_data(data, datatype)
 
-    def _service_next_request(self) -> None:
-        """Process next item on channel request queue"""
+    def _service_requests(self) -> None:
+        """Process items on channel request queue
 
-        request, packet, _ = self._request_queue[0]
+           Requests are processed in a loop rather than recursively,
+           stopping when a request needs to complete asynchronously.
 
-        name = '_process_' + map_handler_name(request) + '_request'
-        handler = cast(_RequestHandler, getattr(self, name, None))
+        """
 
-        if handler:
-            result = cast(Optional[bool], handler(packet))
-        else:
-            self.logger.debug1('Received unknown channel request: %s', request)
-            result = False
+        if self._servicing_requests:
+            return
 
-        if result is not None:
-            self._report_response(result)
+        self._servicing_requests = True
+
+        try:
+            while self._request_queue:
+                request, packet, _ = self._request_queue[0]
+
+                name = '_process_' + map_handler_name(request) + '_request'
+                handler = cast(_RequestHandler, getattr(self, name, None))
+
+                if handler:
+                    result = cast(Optional[bool], handler(packet))
+                else:
+                    self.logger.debug1('Received unknown channel request: %s',
+                                       request)
+                    result = False
+
+                if result is None:
+                    break
+
+                self._report_response(result)
+        finally:
+            self._servicing_requests = False
 
     def _report_response(self, result: bool) -> None:
         """Report back the response to a previously issued channel request"""
@@ -445,7 +488,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
             self.resume_reading()
 
         if self._request_queue:
-            self._service_next_request()
+            self._service_requests()
 
     def process_connection_close(self, exc: Optional[Exception]) -> None:
         """Process the SSH connection closing"""
@@ -460,6 +503,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
                      session: MaybeAwait[SSHSession[AnyStr]]) -> None:
         """Process a channel open request"""
 
+        self._reserve_send_chan(send_chan)
         self._send_chan = send_chan
         self._send_window = send_window
         self._send_pktsize = send_pktsize
@@ -513,6 +557,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
                 assert self._send_chan is not None
                 self._conn.send_channel_open_failure(self._send_chan, exc.code,
                                                      exc.reason, exc.lang)
+                self._release_send_chan()
 
             self._loop.call_soon(self._cleanup)
 
@@ -523,6 +568,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         if not self._open_waiter:
             raise ProtocolError('Channel not being opened')
 
+        self._reserve_send_chan(send_chan)
         self._send_chan = send_chan
         self._send_window = send_window
         self._send_pktsize = send_pktsize
@@ -627,6 +673,11 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         self._recv_state = 'eof_pending'
         self._flush_recv_buf()
 
+    def _close_received(self) -> None:
+        """Handle a channel close received from the peer"""
+
+        # By default, do nothing
+
     def _process_close(self, _pkttype: int, _pktid: int,
                        packet: SSHPacket) -> None:
         """Process an incoming channel close"""
@@ -638,7 +689,12 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
 
         self.logger.info('Received channel close')
 
+        self._close_received()
         self._close_send()
+
+        # Close has now been both sent and received, so the peer is
+        # free to reuse its channel number
+        self._release_send_chan()
 
         self._recv_state = 'close_pending'
         self._flush_recv_buf()
@@ -658,9 +714,12 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         except UnicodeDecodeError:
             raise ProtocolError('Invalid channel request') from None
 
+        if len(self._request_queue) >= _MAX_QUEUED_REQUESTS:
+            raise ProtocolError('Too many queued channel requests')
+
         self._request_queue.append((request, packet, want_reply))
         if len(self._request_queue) == 1:
-            self._service_next_request()
+            self._service_requests()
 
     def _process_response(self, pkttype: int, _pktid: int,
                           packet: SSHPacket) -> None:
@@ -805,16 +864,16 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         """Get additional information about the channel
 
            This method returns extra information about the channel once
-           it is established. Supported values include `'connection'`
+           it is established. Supported values include ``'connection'``
            to return the SSH connection this channel is running over plus
            all of the values supported on that connection.
 
-           For TCP channels, the values `'local_peername'` and
-           `'remote_peername'` are added to return the local and remote
+           For TCP channels, the values ``'local_peername'`` and
+           ``'remote_peername'`` are added to return the local and remote
            host and port information for the tunneled TCP connection.
 
-           For UNIX channels, the values `'local_peername'` and
-           `'remote_peername'` are added to return the local and remote
+           For UNIX channels, the values ``'local_peername'`` and
+           ``'remote_peername'`` are added to return the local and remote
            path information for the tunneled UNIX domain socket connection.
            Since UNIX domain sockets provide no "source" address, only
            one of these will be filled in.
@@ -850,7 +909,6 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
 
         """
 
-        # pylint: disable=no-self-use
         return True
 
     def get_write_buffer_size(self) -> int:
@@ -904,7 +962,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
 
            An extended data type can optionally be provided. For
            instance, this is used from a :class:`SSHServerSession`
-           to write data to `stderr`.
+           to write data to ``stderr``.
 
            :param data:
                The data to send on the channel
@@ -930,8 +988,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
             return
 
         if self._encoding:
-            assert self._encoder is not None
-            encoded_data = self._encoder.encode(cast(str, data))
+            encoded_data = self._encoders[datatype].encode(cast(str, data))
         else:
             encoded_data = cast(bytes, data)
 
@@ -954,7 +1011,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         """Write a list of data bytes on the channel
 
            This method can be called to write a list (or any iterable) of
-           data bytes to the channel. It is functionality equivalent to
+           data bytes to the channel. It is functionally equivalent to
            calling :meth:`write` on each element in the list.
 
            :param list_of_data:
@@ -1037,12 +1094,22 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
     def get_environment(self) -> Mapping[str, str]:
         """Return the environment for this session
 
-           This method returns the environment set by the client when
-           the session was opened. Keys and values are of type `str`
-           and this object only provides access to keys and values sent
-           as valid UTF-8 strings. Use :meth:`get_environment_bytes`
-           if you need to access environment variables with keys or
-           values containing binary data or non-UTF-8 encodings.
+           This method returns the environment for this session. On
+           the client, this is the environment the client requested
+           be set when the session was opened. On the server, this
+           is the set of environment variables accepted from the
+           client, combined with any set by "environment" options in
+           authorized_keys and by the server's "env" option or
+           "SetEnv" config option. When the same variable is set by
+           more than one of these, server settings take precedence
+           over authorized_keys options, which take precedence over
+           client settings.
+
+           Keys and values are of type `str` and this object only
+           provides access to keys and values which are valid UTF-8
+           strings. Use :meth:`get_environment_bytes` if you need to
+           access environment variables with keys or values containing
+           binary data or non-UTF-8 encodings.
 
            On the server, calls to this method should only be made after
            :meth:`session_started <SSHServerSession.session_started>` has
@@ -1051,7 +1118,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
            the handler function has started up.
 
            :returns: A dictionary containing the environment variables
-                     set by the client
+                     for this session
 
         """
 
@@ -1063,10 +1130,10 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
     def get_environment_bytes(self) -> Mapping[bytes, bytes]:
         """Return the environment for this session
 
-           This method returns the environment set by the client when
-           the session was opened. Keys and values are of type `bytes`
-           and can include arbitrary binary data, with the exception
-           of NUL (\0) bytes.
+           This method returns the environment for this session, as
+           described in :meth:`get_environment`. Keys and values are
+           of type `bytes` and can include arbitrary binary data, with
+           the exception of NUL (\0) bytes.
 
            On the server, calls to this method should only be made after
            :meth:`session_started <SSHServerSession.session_started>` has
@@ -1075,7 +1142,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
            the handler function has started up.
 
            :returns: A dictionary containing the environment variables
-                     set by the client
+                     for this session
 
         """
 
@@ -1116,7 +1183,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         return self._subsystem
 
 
-class SSHClientChannel(SSHChannel, Generic[AnyStr]):
+class SSHClientChannel(SSHChannel[AnyStr]):
     """SSH client channel"""
 
     _conn: 'SSHClientConnection'
@@ -1216,6 +1283,7 @@ class SSHClientChannel(SSHChannel, Generic[AnyStr]):
                         self, x11_display, x11_auth_path, x11_single_connection)
             except ValueError as exc:
                 if x11_forwarding != 'ignore_failure':
+                    self.close()
                     raise ChannelOpenError(OPEN_REQUEST_X11_FORWARDING_FAILED,
                                            str(exc)) from None
                 else:
@@ -1231,10 +1299,11 @@ class SSHClientChannel(SSHChannel, Generic[AnyStr]):
                     UInt32(screen))
 
                 if not result:
-                    if self._conn: # pragma: no branch
+                    if self._conn:
                         self._conn.detach_x11_listener(self)
 
                     if x11_forwarding != 'ignore_failure':
+                        self.close()
                         raise ChannelOpenError(
                             OPEN_REQUEST_X11_FORWARDING_FAILED,
                             'X11 forwarding request failed')
@@ -1284,6 +1353,9 @@ class SSHClientChannel(SSHChannel, Generic[AnyStr]):
         status = packet.get_uint32() & 0xff
         packet.check_end()
 
+        if self._exit_status is not None or self._exit_signal is not None:
+            raise ProtocolError('Multiple exit results not allowed')
+
         self.logger.info('Received exit status %d', status)
 
         self._exit_status = status
@@ -1305,6 +1377,9 @@ class SSHClientChannel(SSHChannel, Generic[AnyStr]):
             lang = lang_bytes.decode('ascii')
         except UnicodeDecodeError:
             raise ProtocolError('Invalid exit signal request') from None
+
+        if self._exit_status is not None or self._exit_signal is not None:
+            raise ProtocolError('Multiple exit results not allowed')
 
         self.logger.info('Received exit signal %s', signal)
         self.logger.debug1('  Core dumped: %s', core_dumped)
@@ -1457,7 +1532,7 @@ class SSHClientChannel(SSHChannel, Generic[AnyStr]):
         """Terminate the remote process
 
            This method can be called to terminate the remote process or
-           service by sending it a `TERM` signal.
+           service by sending it a ``TERM`` signal.
 
            :raises: :exc:`OSError` if the channel is not open
 
@@ -1474,7 +1549,7 @@ class SSHClientChannel(SSHChannel, Generic[AnyStr]):
         """Forcibly kill the remote process
 
            This method can be called to forcibly stop the remote process
-           or service by sending it a `KILL` signal.
+           or service by sending it a ``KILL`` signal.
 
            :raises: :exc:`OSError` if the channel is not open
 
@@ -1488,7 +1563,7 @@ class SSHClientChannel(SSHChannel, Generic[AnyStr]):
         self.send_signal('KILL')
 
 
-class SSHServerChannel(SSHChannel, Generic[AnyStr]):
+class SSHServerChannel(SSHChannel[AnyStr]):
     """SSH server channel"""
 
     _conn: 'SSHServerConnection'
@@ -1498,6 +1573,7 @@ class SSHServerChannel(SSHChannel, Generic[AnyStr]):
 
     def __init__(self, conn: 'SSHServerConnection',
                  loop: asyncio.AbstractEventLoop, allow_pty: bool,
+                 accept_env: Sequence[bytes], set_env: Mapping[bytes, bytes],
                  line_editor: bool, line_echo: bool, line_history: int,
                  max_line_length: int, encoding: Optional[str], errors: str,
                  window: int, max_pktsize: int):
@@ -1505,18 +1581,23 @@ class SSHServerChannel(SSHChannel, Generic[AnyStr]):
 
         super().__init__(conn, loop, encoding, errors, window, max_pktsize)
 
-        env_opt = cast(EnvMap, conn.get_key_option('environment', {}))
-        self._env = dict(encode_env(env_opt))
-
         self._allow_pty = allow_pty
+        self._accept_env = accept_env
+        self._set_env = set_env
         self._line_editor = line_editor
         self._line_echo = line_echo
         self._line_history = line_history
         self._max_line_length = max_line_length
+        self._session_started = False
         self._term_type: Optional[str] = None
         self._term_size = (0, 0, 0, 0)
         self._term_modes: TermModes = {}
         self._x11_display: Optional[str] = None
+
+    def _close_received(self) -> None:
+        """Release this channel's session slot when the peer closes it"""
+
+        self._conn.release_session(self)
 
         self.logger.info('New SSH session requested')
 
@@ -1556,6 +1637,10 @@ class SSHServerChannel(SSHChannel, Generic[AnyStr]):
            not self._conn.check_key_permission('pty') or \
            not self._conn.check_certificate_permission('pty'):
             self.logger.info('PTY request denied: PTY not permitted')
+            return False
+
+        if self._term_type is not None:
+            self.logger.info('PTY already requested')
             return False
 
         try:
@@ -1630,8 +1715,21 @@ class SSHServerChannel(SSHChannel, Generic[AnyStr]):
                                       auth_data: bytes, screen: int) -> None:
         """Finish processing request to enable X11 forwarding"""
 
-        self._x11_display = await self._conn.attach_x11_listener(
+        if self._x11_display:
+            self.logger.debug1('  X11 forwarding already requested')
+            self._report_response(False)
+            return
+
+        conn = self._conn
+
+        self._x11_display = await conn.attach_x11_listener(
             self, auth_proto, auth_data, screen)
+
+        if self._x11_display and not self._conn:
+            self.logger.debug1('  Channel closed during X11 forwarding setup')
+            conn.detach_x11_listener(self)
+            self._x11_display = None
+            return
 
         if self._x11_display:
             self.logger.debug1('  X11 forwarding enabled')
@@ -1665,6 +1763,16 @@ class SSHServerChannel(SSHChannel, Generic[AnyStr]):
         value = packet.get_string()
         packet.check_end()
 
+        if self._session_started:
+            self.logger.debug1('  Env request after session start '
+                               'ignored: %s=%s', key, value)
+            return False
+
+        if not match_env(key, self._accept_env):
+            self.logger.debug1('  Env request not matching AcceptEnv '
+                               'ignored: %s=%s', key, value)
+            return False
+
         self.logger.debug1('  Env: %s=%s', key, value)
         self._env[key] = value
         return True
@@ -1683,6 +1791,22 @@ class SSHServerChannel(SSHChannel, Generic[AnyStr]):
             self.logger.info('  Forced command override: %s', forced_command)
 
             command = forced_command
+
+        if self._session_started:
+            self.logger.info('Session already requested')
+            return False
+
+        self._session_started = True
+
+        env_opt = cast(EnvMap, self._conn.get_key_option('environment', {}))
+
+        if env_opt:
+            self._env.update(encode_env(env_opt))
+            self._str_env = None
+
+        if self._set_env:
+            self._env.update(self._set_env)
+            self._str_env = None
 
         if command is not None:
             self._command = command
@@ -1942,7 +2066,7 @@ class SSHServerChannel(SSHChannel, Generic[AnyStr]):
         """Write a list of data bytes to stderr
 
            This method can be called to write a list (or any iterable) of
-           data bytes to the channel. It is functionality equivalent to
+           data bytes to the channel. It is functionally equivalent to
            calling :meth:`write_stderr` on each element in the list.
 
         """
@@ -1979,8 +2103,8 @@ class SSHServerChannel(SSHChannel, Generic[AnyStr]):
         """Send exit signal and close the channel
 
            This method can be called to report that the process
-           terminated abnormslly with a signal. A more detailed
-           error message may also provided, along with an indication
+           terminated abnormally with a signal. A more detailed
+           error message may also be provided, along with an indication
            of whether or not the process dumped core. After
            reporting the signal, the channel is closed.
 
@@ -2011,14 +2135,14 @@ class SSHServerChannel(SSHChannel, Generic[AnyStr]):
             self.close()
 
 
-class SSHForwardChannel(SSHChannel, Generic[AnyStr]):
+class SSHForwardChannel(SSHChannel[AnyStr]):
     """SSH channel for forwarding TCP and UNIX domain connections"""
 
     async def _finish_open_request(
             self, result: MaybeAwait[SSHSession[AnyStr]]) -> None:
         """Finish processing a forward channel open request"""
 
-        await super()._finish_open_request(result)
+        await super()._finish_open_request(result) # type: ignore[arg-type]
 
         if self._session is not None:
             self._session.session_started()
@@ -2044,7 +2168,7 @@ class SSHForwardChannel(SSHChannel, Generic[AnyStr]):
         return self._session
 
 
-class SSHTCPChannel(SSHForwardChannel, Generic[AnyStr]):
+class SSHTCPChannel(SSHForwardChannel[AnyStr]):
     """SSH TCP channel"""
 
     async def _open_tcp(self, session_factory: SSHTCPSessionFactory[AnyStr],
@@ -2087,7 +2211,7 @@ class SSHTCPChannel(SSHForwardChannel, Generic[AnyStr]):
                             remote_peername=(orig_host, orig_port))
 
 
-class SSHUNIXChannel(SSHForwardChannel, Generic[AnyStr]):
+class SSHUNIXChannel(SSHForwardChannel[AnyStr]):
     """SSH UNIX channel"""
 
     async def _open_unix(self, session_factory: SSHUNIXSessionFactory[AnyStr],

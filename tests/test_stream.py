@@ -1,4 +1,4 @@
-# Copyright (c) 2016-2025 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2016-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -26,7 +26,7 @@ import re
 import asyncssh
 
 from .server import Server, ServerTestCase
-from .util import asynctest, echo
+from .util import asynctest, echo, track_calls, wait_for_condition
 
 
 class _StreamServer(Server):
@@ -34,8 +34,6 @@ class _StreamServer(Server):
 
     async def _begin_session(self, stdin, stdout, stderr):
         """Begin processing a new session"""
-
-        # pylint: disable=no-self-use
 
         action = stdin.channel.get_command()
         if not action:
@@ -45,6 +43,20 @@ class _StreamServer(Server):
             await echo(stdin, stdout)
         elif action == 'echo_stderr':
             await echo(stdin, stdout, stderr)
+        elif action == 'split':
+            # Send each piece of the input in a separate message
+            for piece in (await stdin.read()).split('|'):
+                stdout.write(piece)
+        elif action == 'fill_stderr':
+            stdout.write('abc')
+            stderr.write(4*1024*1024*'e')
+            stdout.write('def\nghi\n')
+        elif action == 'fill_both':
+            # Together, these fill the window without either line ending
+            stdout.write(1536*1024*'o')
+            stderr.write(1536*1024*'e')
+            stdout.write('\n')
+            stderr.write('\n')
         elif action == 'close':
             await stdin.read(1)
             stdout.write('\n')
@@ -139,9 +151,9 @@ class _TestStream(ServerTestCase):
         stdout_data, stderr_data = await asyncio.gather(stdout.read(),
                                                         stderr.read())
 
-        data = ''.join(data)
-        self.assertEqual(data, stdout_data)
-        self.assertEqual(data, stderr_data)
+        expected = ''.join(data)
+        self.assertEqual(expected, stdout_data)
+        self.assertEqual(expected, stderr_data)
 
         await stdin.drain()
         stdin.close()
@@ -225,6 +237,27 @@ class _TestStream(ServerTestCase):
                 self.assertEqual(line, data.pop(0))
 
             self.assertEqual(data, [])
+
+    @asynctest
+    async def test_async_iterator_late_eof(self):
+        """Test async iterator stopping when EOF arrives after last line"""
+
+        async with self.connect() as conn:
+            stdin, stdout, _ = await conn.open_session()
+
+            data = ['Line 1\n', 'Line 2\n']
+
+            stdin.writelines(data)
+
+            lines = aiter(stdout)
+
+            for line in data:
+                self.assertEqual(await anext(lines), line)
+
+            stdin.write_eof()
+
+            with self.assertRaises(StopAsyncIteration):
+                await anext(lines)
 
     @asynctest
     async def test_write_broken_pipe(self):
@@ -326,6 +359,48 @@ class _TestStream(ServerTestCase):
         await conn.wait_closed()
 
     @asynctest
+    async def test_readline_other_stream_fills_window(self):
+        """Test readline when unread data on another stream fills the window"""
+
+        async with self.connect() as conn:
+            with track_calls('asyncssh.channel.SSHClientChannel.'
+                             'pause_reading') as paused:
+                _, stdout, stderr = await conn.open_session('fill_stderr')
+
+                async def read_lines():
+                    """Read lines from stdout until EOF"""
+
+                    return [line async for line in stdout]
+
+                await wait_for_condition(lambda: paused)
+
+                task = asyncio.create_task(read_lines())
+                await asyncio.sleep(0.1)
+                self.assertFalse(task.done())
+
+                self.assertEqual(len(await stderr.read()), 4*1024*1024)
+                self.assertEqual(await task, ['abcdef\n', 'ghi\n'])
+                self.assertTrue(stdout.at_eof())
+
+    @asynctest
+    async def test_readline_partial_lines_fill_window(self):
+        """Test readline when partial lines on two streams fill the window"""
+
+        async def read_all(reader):
+            """Read lines from a stream until EOF"""
+
+            return ''.join([line async for line in reader])
+
+        async with self.connect() as conn:
+            _, stdout, stderr = await conn.open_session('fill_both')
+
+            output, errors = await asyncio.wait_for(
+                asyncio.gather(read_all(stdout), read_all(stderr)), 10)
+
+            self.assertEqual(output, 1536*1024*'o' + '\n')
+            self.assertEqual(errors, 1536*1024*'e' + '\n')
+
+    @asynctest
     async def test_readline_timeout(self):
         """Test receiving a timeout while calling readline"""
 
@@ -350,30 +425,26 @@ class _TestStream(ServerTestCase):
         """Test pause reading"""
 
         async with self.connect() as conn:
-            stdin, stdout, _ = await conn.open_session()
+            with track_calls('asyncssh.channel.SSHClientChannel.'
+                             'pause_reading') as paused:
+                stdin, stdout, _ = await conn.open_session()
 
-            stdin.write(6*1024*1024*'\0')
+                stdin.write(6*1024*1024*'\0')
 
-            await asyncio.sleep(0.01)
-            await stdout.read(1)
-
-            await asyncio.sleep(0.01)
-            await stdout.read(1)
+                # Reading resumes after each read and then pauses again
+                for count in (1, 2):
+                    await wait_for_condition(
+                        lambda count=count: len(paused) >= count)
+                    await stdout.read(1)
 
     @asynctest
     async def test_readuntil(self):
         """Test readuntil with multi-character separator"""
 
         async with self.connect() as conn:
-            stdin, stdout, _ = await conn.open_session()
+            stdin, stdout, _ = await conn.open_session('split')
 
-            stdin.write('abc\r')
-            await asyncio.sleep(0.01)
-            stdin.write('\ndef')
-            await asyncio.sleep(0.01)
-            stdin.write('\r\n')
-            await asyncio.sleep(0.01)
-            stdin.write('ghi')
+            stdin.write('abc\r|\ndef|\r\n|ghi')
             stdin.write_eof()
 
             self.assertEqual((await stdout.readuntil('\r\n')), 'abc\r\n')
@@ -393,17 +464,9 @@ class _TestStream(ServerTestCase):
         seps = ('+', '-', '\r\n')
 
         async with self.connect() as conn:
-            stdin, stdout, _ = await conn.open_session()
+            stdin, stdout, _ = await conn.open_session('split')
 
-            stdin.write('ab')
-            await asyncio.sleep(0.01)
-            stdin.write('c+d')
-            await asyncio.sleep(0.01)
-            stdin.write('ef-gh')
-            await asyncio.sleep(0.01)
-            stdin.write('i\r')
-            await asyncio.sleep(0.01)
-            stdin.write('\n')
+            stdin.write('ab|c+d|ef-gh|i\r|\n')
             stdin.write_eof()
 
             self.assertEqual((await stdout.readuntil(seps)), 'abc+')

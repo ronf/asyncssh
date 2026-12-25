@@ -1,4 +1,4 @@
-# Copyright (c) 2016-2023 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2016-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -23,7 +23,7 @@
 import re
 
 from functools import partial
-from typing import TYPE_CHECKING, Callable, Dict, List
+from typing import TYPE_CHECKING, Any, Callable, Dict, List
 from typing import Optional, Set, Tuple, Union, cast
 from unicodedata import east_asian_width
 
@@ -240,6 +240,7 @@ class SSHLineEditor:
         """Update visible input window when not wrapping onto multiple lines"""
 
         line_len = len(self._line)
+        max_left_pos = new_pos
 
         if new_pos < self._left_pos:
             self._left_pos = new_pos
@@ -247,20 +248,17 @@ class SSHLineEditor:
             if new_pos < line_len:
                 new_pos += 1
 
-            pos = self._pos
-            column = self._cursor
-
-            while pos < new_pos:
-                column += self._char_width(pos)
-                pos += 1
+            column = self._start_column + \
+                sum(map(self._char_width, range(self._left_pos, new_pos)))
 
             if column >= self._width:
-                while column >= self._width:
+                while column >= self._width and \
+                        self._left_pos < max_left_pos:
                     column -= self._char_width(self._left_pos)
                     self._left_pos += 1
             else:
                 while self._left_pos > 0:
-                    column += self._char_width(self._left_pos)
+                    column += self._char_width(self._left_pos - 1)
 
                     if column < self._width:
                         self._left_pos -= 1
@@ -330,7 +328,7 @@ class SSHLineEditor:
     def _erase_input(self) -> None:
         """Erase current input line"""
 
-        self._move_cursor(self._start_column)
+        self._move_back(self._start_column)
         self._clear_to_end()
         self._early_wrap.clear()
 
@@ -342,6 +340,7 @@ class SSHLineEditor:
                 self._output(self._line[:self._pos], 0)
                 column = self._cursor
                 self._output(self._line[self._pos:], self._pos)
+                column += self._pos in self._early_wrap
             else:
                 self._update_input_window(self._pos)
                 self._output(self._line[self._left_pos:self._pos])
@@ -367,15 +366,21 @@ class SSHLineEditor:
 
         if self._echo:
             if self._wrap:
-                if pos in self._early_wrap:
+                if pos == 0:
+                    column = self._start_column
+                elif pos in self._early_wrap:
                     column -= 1
 
                 self._move_cursor(column)
-                prev_wrap = new_pos in self._early_wrap
                 self._output(self._line[pos:new_pos], pos)
                 column = self._cursor
                 self._output(self._line[new_pos:], new_pos)
-                column += (new_pos in self._early_wrap) - prev_wrap
+
+                line_len = len(self._line)
+                self._early_wrap = {wrap_pos for wrap_pos in self._early_wrap
+                                    if wrap_pos < line_len}
+
+                column += new_pos in self._early_wrap
             else:
                 self._update_input_window(new_pos)
                 self._move_back(self._start_column)
@@ -566,7 +571,7 @@ class SSHLineEditor:
     def _move_to_start(self) -> None:
         """Move to start of input line"""
 
-        self._reposition(0, self._start_column)
+        self._reposition(0, self._start_column + (0 in self._early_wrap))
 
     def _move_to_end(self) -> None:
         """Move to end of input line"""
@@ -634,7 +639,7 @@ class SSHLineEditor:
         if self._line and not line_mode:
             data = self._line
             self._erase_input()
-            self._line = ''
+            self._reset_line()
 
             self._session.data_received(data, None)
 
@@ -672,7 +677,7 @@ class SSHLineEditor:
             data_len = len(data)
             idx = 0
 
-            while idx < data_len:
+            while idx < data_len and self._line_mode:
                 self._reset_pending()
 
                 ch = data[idx]
@@ -708,7 +713,11 @@ class SSHLineEditor:
             if self._outbuf:
                 self._chan.write(''.join(self._outbuf))
                 self._outbuf.clear()
-        else:
+
+            # Deliver any input left after line mode is disabled
+            data = data[idx:]
+
+        if data:
             self._session.data_received(data, datatype)
 
     def process_output(self, data: str) -> None:
@@ -743,7 +752,7 @@ class SSHLineEditor:
 class SSHLineEditorChannel:
     """Input line editor channel wrapper
 
-       When creating server channels with `line_editor` set to `True`,
+       When creating server channels with ``line_editor`` set to `True`,
        this class is wrapped around the channel, providing the caller with
        the ability to enable and disable input line editing and echoing.
 
@@ -763,7 +772,7 @@ class SSHLineEditorChannel:
         self._max_line_length = max_line_length
         self._editor: Optional[SSHLineEditor] = None
 
-    def __getattr__(self, attr: str):
+    def __getattr__(self, attr: str) -> Any:
         """Delegate most channel functions to original channel"""
 
         return getattr(self._orig_chan, attr)
@@ -850,7 +859,7 @@ class SSHLineEditorChannel:
         self._editor.set_input('', 0)
 
     def set_input(self, line: str, pos: int) -> None:
-        """Clear input line
+        """Set input line
 
            This method sets the current input line and cursor position.
 
@@ -869,7 +878,7 @@ class SSHLineEditorChannel:
     def set_line_mode(self, line_mode: bool) -> None:
         """Enable/disable input line editing
 
-           This method enabled or disables input line editing. When set,
+           This method enables or disables input line editing. When set,
            only full lines of input are sent to the session, and each
            line of input can be edited before it is sent.
 
@@ -892,7 +901,7 @@ class SSHLineEditorChannel:
            input line editing is enabled.
 
            :param echo:
-               Whether or not input to echo input as it is entered
+               Whether or not to echo input as it is entered
            :type echo: `bool`
 
         """
@@ -921,7 +930,7 @@ class SSHLineEditorSession:
         self._orig_session = orig_session
         self._editor: Optional[SSHLineEditor] = None
 
-    def __getattr__(self, attr: str):
+    def __getattr__(self, attr: str) -> Any:
         """Delegate most channel functions to original session"""
 
         return getattr(self._orig_session, attr)

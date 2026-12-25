@@ -1,4 +1,4 @@
-# Copyright (c) 2013-2025 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2013-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -24,6 +24,6 @@ __author__ = 'Ron Frederick'
 
 __author_email__ = 'ronf@timeheart.net'
 
-__url__ = 'http://asyncssh.timeheart.net'
+__url__ = 'https://asyncssh.timeheart.net'
 
-__version__ = '2.23.0'
+__version__ = '2.25.0'

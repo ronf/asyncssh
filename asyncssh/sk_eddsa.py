@@ -1,4 +1,4 @@
-# Copyright (c) 2019-2024 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2019-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -25,10 +25,12 @@ from typing import Optional, Tuple, cast
 
 from .crypto import EdDSAPublicKey, ed25519_available
 from .packet import Byte, String, UInt32, SSHPacket
-from .public_key import KeyExportError, SSHKey, SSHOpenSSHCertificateV01
+from .public_key import KeyExportError, KeyImportError
+from .public_key import SSHKey, SSHOpenSSHCertificateV01
 from .public_key import register_public_key_alg, register_certificate_alg
 from .public_key import register_sk_alg
-from .sk import SSH_SK_ED25519, SSH_SK_USER_PRESENCE_REQD, sk_enroll, sk_sign
+from .sk import SSH_SK_ED25519, SSH_SK_USER_PRESENCE_REQD
+from .sk import SSH_SK_USER_VERIFICATION_REQD, sk_enroll, sk_sign
 
 
 _PrivateKeyArgs = Tuple[bytes, str, int, bytes, bytes]
@@ -57,9 +59,6 @@ class _SKEd25519Key(SSHKey):
         self._reserved = reserved
 
     def __eq__(self, other: object) -> bool:
-        # This isn't protected access - both objects are _SKEd25519Key instances
-        # pylint: disable=protected-access
-
         return (isinstance(other, type(self)) and
                 self._key.public_value == other._key.public_value and
                 self._application == other._application and
@@ -94,7 +93,11 @@ class _SKEd25519Key(SSHKey):
         public_value, application, flags, key_handle, reserved = \
             cast(_PrivateKeyArgs, key_params)
 
-        return cls(public_value, application, flags, key_handle, reserved)
+        try:
+            return cls(public_value, application, flags,
+                       key_handle, reserved)
+        except ValueError:
+            raise KeyImportError('Invalid U2F Ed25519 private key') from None
 
     @classmethod
     def make_public(cls, key_params: object) -> SSHKey:
@@ -102,7 +105,10 @@ class _SKEd25519Key(SSHKey):
 
         public_value, application = cast(_PublicKeyArgs, key_params)
 
-        return cls(public_value, application)
+        try:
+            return cls(public_value, application)
+        except ValueError:
+            raise KeyImportError('Invalid U2F Ed25519 public key') from None
 
     @classmethod
     def decode_ssh_private(cls, packet: SSHPacket) -> _PrivateKeyArgs:
@@ -149,8 +155,6 @@ class _SKEd25519Key(SSHKey):
     def sign_ssh(self, data: bytes, sig_algorithm: bytes) -> bytes:
         """Compute an SSH-encoded signature of the specified data"""
 
-        # pylint: disable=unused-argument
-
         if self._key_handle is None:
             raise ValueError('Key handle needed for signing')
 
@@ -163,8 +167,6 @@ class _SKEd25519Key(SSHKey):
                    packet: SSHPacket) -> bool:
         """Verify an SSH-encoded signature of the specified data"""
 
-        # pylint: disable=unused-argument
-
         sig = packet.get_string()
         flags = packet.get_byte()
         counter = packet.get_uint32()
@@ -173,15 +175,23 @@ class _SKEd25519Key(SSHKey):
         if self._touch_required and not flags & SSH_SK_USER_PRESENCE_REQD:
             return False
 
+        if self._verify_required and \
+                not flags & SSH_SK_USER_VERIFICATION_REQD:
+            return False
+
         return self._key.verify(self._app_hash + Byte(flags) +
                                 UInt32(counter) + sha256(data).digest(), sig)
 
 
-if ed25519_available: # pragma: no branch
-    register_sk_alg(SSH_SK_ED25519, _SKEd25519Key)
+def register_algorithms() -> None:
+    """Register U2F Ed25519 public key and certificate algorithms"""
 
-    register_public_key_alg(b'sk-ssh-ed25519@openssh.com', _SKEd25519Key, True)
+    if ed25519_available: # pragma: no branch
+        register_sk_alg(SSH_SK_ED25519, _SKEd25519Key)
 
-    register_certificate_alg(1, b'sk-ssh-ed25519@openssh.com',
-                             b'sk-ssh-ed25519-cert-v01@openssh.com',
-                             _SKEd25519Key, SSHOpenSSHCertificateV01, True)
+        register_public_key_alg(b'sk-ssh-ed25519@openssh.com',
+                                _SKEd25519Key, True)
+
+        register_certificate_alg(1, b'sk-ssh-ed25519@openssh.com',
+                                 b'sk-ssh-ed25519-cert-v01@openssh.com',
+                                 _SKEd25519Key, SSHOpenSSHCertificateV01, True)

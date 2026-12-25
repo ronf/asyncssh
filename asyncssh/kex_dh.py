@@ -1,4 +1,4 @@
-# Copyright (c) 2013-2025 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2013-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -21,18 +21,18 @@
 """SSH Diffie-Hellman, ECDH, and Edwards DH key exchange handlers"""
 
 from hashlib import sha1, sha224, sha256, sha384, sha512
-from typing import TYPE_CHECKING, Callable, Mapping, Optional, cast
-from typing_extensions import Protocol
+from typing import TYPE_CHECKING, Mapping, Optional, Protocol, Type, cast
 
 from .constants import DEFAULT_LANG
-from .crypto import Curve25519DH, Curve448DH, DH, ECDH, PQDH
+from .crypto import Curve25519DH, Curve448DH, DH, ECDH, PQClass, MLKEM, SNTRUP
 from .crypto import curve25519_available, curve448_available
 from .crypto import mlkem_available, sntrup_available
 from .gss import GSSError
 from .kex import Kex, register_kex_alg, register_gss_kex_alg
 from .misc import HashType, KeyExchangeFailed, ProtocolError
 from .misc import get_symbol_names, run_in_executor
-from .packet import Boolean, MPInt, String, UInt32, SSHPacket
+from .packet import Boolean, MPInt, String, UInt32
+from .packet import PacketHandler, SSHPacket
 from .public_key import SigningKey, VerifyingKey
 
 
@@ -42,20 +42,23 @@ if TYPE_CHECKING:
     from .connection import SSHServerConnection
 
 
-class DHKey(Protocol):
+class _ECDHKey(Protocol):
     """Protocol for performing Diffie-Hellman key exchange"""
 
     def get_public(self) -> bytes:
         """Return the public key to send to the peer"""
+        ...
 
     def get_shared_bytes(self, peer_public: bytes) -> bytes:
         """Return the shared key from the peer's public key in bytes"""
+        ...
 
     def get_shared(self, peer_public: bytes) -> int:
         """Return the shared key from the peer's public key"""
+        ...
 
 
-_ECDHClass = Callable[..., DHKey]
+_ECDHClass = Type[_ECDHKey]
 
 
 # pylint: disable=line-too-long
@@ -85,7 +88,7 @@ MSG_KEXGSS_GROUPREQ        = 40
 MSG_KEXGSS_GROUP           = 41
 
 # SSH KEX group exchange key sizes
-KEX_DH_GEX_MIN_SIZE        = 1024
+KEX_DH_GEX_MIN_SIZE        = 2048
 KEX_DH_GEX_PREFERRED_SIZE  = 2048
 KEX_DH_GEX_MAX_SIZE        = 8192
 
@@ -113,8 +116,7 @@ _group17_p = 0xffffffffffffffffc90fdaa22168c234c4c6628b80dc1cd129024e088a67cc740
 _group18_g = 2
 _group18_p = 0xffffffffffffffffc90fdaa22168c234c4c6628b80dc1cd129024e088a67cc74020bbea63b139b22514a08798e3404ddef9519b3cd3a431b302b0a6df25f14374fe1356d6d51c245e485b576625e7ec6f44c42e9a637ed6b0bff5cb6f406b7edee386bfb5a899fa5ae9f24117c4b1fe649286651ece45b3dc2007cb8a163bf0598da48361c55d39a69163fa8fd24cf5f83655d23dca3ad961c62f356208552bb9ed529077096966d670c354e4abc9804f1746c08ca18217c32905e462e36ce3be39e772c180e86039b2783a2ec07a28fb5c55df06f4c52c9de2bcbf6955817183995497cea956ae515d2261898fa051015728e5a8aaac42dad33170d04507a33a85521abdf1cba64ecfb850458dbef0a8aea71575d060c7db3970f85a6e1e4c7abf5ae8cdb0933d71e8c94e04a25619dcee3d2261ad2ee6bf12ffa06d98a0864d87602733ec86a64521f2b18177b200cbbe117577a615d6c770988c0bad946e208e24fa074e5ab3143db5bfce0fd108e4b82d120a92108011a723c12a787e6d788719a10bdba5b2699c327186af4e23c1a946834b6150bda2583e9ca2ad44ce8dbbbc2db04de8ef92e8efc141fbecaa6287c59474e6bc05d99b2964fa090c3a2233ba186515be7ed1f612970cee2d7afb81bdd762170481cd0069127d5b05aa993b4ea988d8fddc186ffb7dc90a6c08f4df435c93402849236c3fab4d27c7026c1d4dcb2602646dec9751e763dba37bdf8ff9406ad9e530ee5db382f413001aeb06a53ed9027d831179727b0865a8918da3edbebcf9b14ed44ce6cbaced4bb1bdb7f1447e6cc254b332051512bd7af426fb8f401378cd2bf5983ca01c64b92ecf032ea15d1721d03f482d7ce6e74fef6d55e702f46980c82b5a84031900b1c9e59e7c97fbec7e8f323a97a7e36cc88be0f1d45b7ff585ac54bd407b22b4154aacc8f6d7ebf48e1d814cc5ed20f8037e0a79715eef29be32806a1d58bb7c5da76f550aa3d8a1fbff0eb19ccb1a313d55cda56c9ec2ef29632387fe8d76e3c0468043e8f663f4860ee12bf2d5b0b7474d6e694f91e6dbe115974a3926f12fee5e438777cb6a932df8cd8bec4d073b931ba3bc832b68d9dd300741fa7bf8afc47ed2576f6936ba424663aab639c5ae4f5683423b4742bf1c978238f16cbe39d652de3fdb8befc848ad922222e04a4037c0713eb57a81a23f0c73473fc646cea306b4bcbc8862f8385ddfa9d4b7fa2c087e879683303ed5bdd3a062b3cf5b3a278a66d2a13f83f44f82ddf310ee074ab6a364597e899a0255dc164f31cc50846851df9ab48195ded7ea1b1d510bd7ee74d73faf36bc31ecfa268359046f4eb879f924009438b481c6cd7889a002ed5ee382bc9190da6fc026e479558e4475677e9aa9e3050e2765694dfc81f56e880b96e7160c980dd98edd3dfffffffffffffffff
 
-_dh_gex_groups = ((1024, _group1_g,  _group1_p),
-                  (2048, _group14_g, _group14_p),
+_dh_gex_groups = ((2048, _group14_g, _group14_p),
                   (3072, _group15_g, _group15_p),
                   (4096, _group16_g, _group16_p),
                   (6144, _group17_g, _group17_p),
@@ -272,7 +274,8 @@ class _KexDHBase(Kex):
         packet.check_end()
 
         client_conn = cast('SSHClientConnection', self._conn)
-        host_key = client_conn.validate_server_host_key(host_key_data)
+        host_key = client_conn.validate_server_host_key(host_key_data, sig)
+        client_conn.set_initial_host_key_sig(host_key_data, sig)
         self._verify_reply(host_key, host_key_data, sig)
 
     async def start(self) -> None:
@@ -296,7 +299,7 @@ class _KexDH(_KexDHBase):
 
         self._init_group(g, p)
 
-    _packet_handlers: Mapping[int, Callable]= {
+    _packet_handlers: Mapping[int, PacketHandler] = {
         MSG_KEXDH_INIT:     _KexDHBase._process_init,
         MSG_KEXDH_REPLY:    _KexDHBase._process_reply
     }
@@ -314,11 +317,13 @@ class _KexDHGex(_KexDHBase):
 
     def __init__(self, alg: bytes, conn: 'SSHConnection', hash_alg: HashType,
                  preferred_size: Optional[int] = None,
-                 max_size: Optional[int] = None):
+                 max_size: Optional[int] = None,
+                 min_size: Optional[int] = None):
         super().__init__(alg, conn, hash_alg)
 
         self._pref_size = preferred_size
         self._max_size = max_size
+        self._min_size = min_size
 
     def _send_request(self) -> None:
         """Send a DH gex request message"""
@@ -329,7 +334,7 @@ class _KexDHGex(_KexDHBase):
             args = UInt32(self._pref_size)
         else:
             pkttype = self._request_type
-            args = (UInt32(KEX_DH_GEX_MIN_SIZE) +
+            args = (UInt32(self._min_size or KEX_DH_GEX_MIN_SIZE) +
                     UInt32(self._pref_size or KEX_DH_GEX_PREFERRED_SIZE) +
                     UInt32(self._max_size or KEX_DH_GEX_MAX_SIZE))
 
@@ -349,25 +354,24 @@ class _KexDHGex(_KexDHBase):
         self._gex_data = packet.get_remaining_payload()
 
         if pkttype == MSG_KEX_DH_GEX_REQUEST_OLD:
+            min_size = KEX_DH_GEX_MIN_SIZE
             preferred_size = packet.get_uint32()
             max_size = KEX_DH_GEX_MAX_SIZE
         else:
-            _ = packet.get_uint32()
+            min_size = packet.get_uint32()
             preferred_size = packet.get_uint32()
             max_size = packet.get_uint32()
 
         packet.check_end()
 
-        g, p = _group1_g, _group1_p
+        groups = [group for group in _dh_gex_groups
+                  if min_size <= group[0] <= max_size]
 
-        for gex_size, gex_g, gex_p in _dh_gex_groups:
-            if gex_size > max_size:
-                break
-            else:
-                g, p = gex_g, gex_p
+        if not groups:
+            raise KeyExchangeFailed('No DH group in requested size range')
 
-                if gex_size >= preferred_size:
-                    break
+        _, g, p = next((group for group in groups
+                        if group[0] >= preferred_size), groups[-1])
 
         self._init_group(g, p)
         self._gex_data += MPInt(p) + MPInt(g)
@@ -387,6 +391,12 @@ class _KexDHGex(_KexDHBase):
         g = packet.get_mpint()
         packet.check_end()
 
+        min_size = self._min_size or KEX_DH_GEX_MIN_SIZE
+        max_size = self._max_size or KEX_DH_GEX_MAX_SIZE
+
+        if not min_size <= p.bit_length() <= max_size:
+            raise KeyExchangeFailed('DH group size out of requested range')
+
         self._init_group(g, p)
         self._gex_data += MPInt(p) + MPInt(g)
         self._perform_init()
@@ -397,7 +407,7 @@ class _KexDHGex(_KexDHBase):
         if self._conn.is_client():
             self._send_request()
 
-    _packet_handlers: Mapping[int, Callable] = {
+    _packet_handlers: Mapping[int, PacketHandler] = {
         MSG_KEX_DH_GEX_REQUEST_OLD: _process_request,
         MSG_KEX_DH_GEX_GROUP:       _process_group,
         MSG_KEX_DH_GEX_INIT:        _KexDHBase._process_init,
@@ -468,7 +478,7 @@ class _KexECDH(_KexDHBase):
         if self._conn.is_client():
             self._send_init()
 
-    _packet_handlers: Mapping[int, Callable] = {
+    _packet_handlers: Mapping[int, PacketHandler] = {
         MSG_KEX_ECDH_INIT:  _KexDHBase._process_init,
         MSG_KEX_ECDH_REPLY: _KexDHBase._process_reply
     }
@@ -478,14 +488,14 @@ class _KexHybridECDH(_KexECDH):
     """Handler for post-quantum key exchange"""
 
     def __init__(self, alg: bytes, conn: 'SSHConnection', hash_alg: HashType,
-                 pq_alg_name: bytes, ecdh_class: _ECDHClass, *args: object):
+                 pq_class: PQClass, pq_alg_name: bytes,
+                 ecdh_class: _ECDHClass, *args: object):
         super().__init__(alg, conn, hash_alg, ecdh_class, *args)
 
-        self._pq = PQDH(pq_alg_name)
+        self._pq = pq_class(pq_alg_name)
 
         if conn.is_client():
-            pq_pub, self._pq_priv = self._pq.keypair()
-            self._client_pub = pq_pub + self._client_pub
+            self._client_pub = self._pq.get_public() + self._client_pub
 
     def _compute_client_shared(self) -> bytes:
         """Compute client shared key"""
@@ -494,7 +504,7 @@ class _KexHybridECDH(_KexECDH):
         ec_pub = self._server_pub[self._pq.ciphertext_bytes:]
 
         try:
-            pq_secret = self._pq.decaps(pq_ciphertext, self._pq_priv)
+            pq_secret = self._pq.decaps(pq_ciphertext)
         except ValueError:
             raise ProtocolError('Invalid PQ server ciphertext') from None
 
@@ -635,6 +645,7 @@ class _KexGSSBase(_KexDHBase):
         if self._conn.is_server() and self._gss.complete:
             self._check_secure()
             self._perform_reply(self._gss, self._host_key_data)
+            self._conn.enable_gss_kex_auth()
         else:
             self._send_continue()
 
@@ -752,77 +763,85 @@ class _KexGSSECDH(_KexGSSBase, _KexECDH):
     }
 
 
-if mlkem_available: # pragma: no branch
+_dh_groups = (
+    (b'group14-sha256',         sha256, _group14_g, _group14_p, True),
+    (b'group15-sha512',         sha512, _group15_g, _group15_p, True),
+    (b'group16-sha512',         sha512, _group16_g, _group16_p, True),
+    (b'group17-sha512',         sha512, _group17_g, _group17_p, True),
+    (b'group18-sha512',         sha512, _group18_g, _group18_p, True),
+    (b'group14-sha256@ssh.com', sha256, _group14_g, _group14_p, True),
+    (b'group14-sha224@ssh.com', sha224, _group14_g, _group14_p, False),
+    (b'group15-sha256@ssh.com', sha256, _group15_g, _group15_p, False),
+    (b'group15-sha384@ssh.com', sha384, _group15_g, _group15_p, False),
+    (b'group16-sha384@ssh.com', sha384, _group16_g, _group16_p, False),
+    (b'group16-sha512@ssh.com', sha512, _group16_g, _group16_p, False),
+    (b'group18-sha512@ssh.com', sha512, _group18_g, _group18_p, False),
+    (b'group14-sha1',           sha1,   _group14_g, _group14_p, True),
+    (b'group1-sha1',            sha1,   _group1_g,  _group1_p,  False),
+)
+
+
+def register_algorithms() -> None:
+    """Register Diffie-Hellman and hybrid key exchange algorithms"""
+
+    if mlkem_available: # pragma: no branch
+        if curve25519_available: # pragma: no branch
+            register_kex_alg(b'mlkem768x25519-sha256', _KexHybridECDH,
+                             sha256, (MLKEM, b'mlkem768', Curve25519DH), True)
+
+        register_kex_alg(b'mlkem1024nistp384-sha384', _KexHybridECDH, sha384,
+                         (MLKEM, b'mlkem1024', ECDH, b'nistp384'), True)
+        register_kex_alg(b'mlkem768nistp256-sha256', _KexHybridECDH, sha256,
+                         (MLKEM, b'mlkem768', ECDH, b'nistp256'), True)
+
     if curve25519_available: # pragma: no branch
-        register_kex_alg(b'mlkem768x25519-sha256', _KexHybridECDH,
-                         sha256, (b'mlkem768', Curve25519DH), True)
+        if sntrup_available: # pragma: no branch
+            register_kex_alg(b'sntrup761x25519-sha512', _KexHybridECDH, sha512,
+                             (SNTRUP, b'sntrup761', Curve25519DH), True)
+            register_kex_alg(b'sntrup761x25519-sha512@openssh.com',
+                             _KexHybridECDH, sha512,
+                             (SNTRUP, b'sntrup761', Curve25519DH), True)
 
-    register_kex_alg(b'mlkem768nistp256-sha256', _KexHybridECDH,
-                     sha256, (b'mlkem768', ECDH, b'nistp256'), True)
-    register_kex_alg(b'mlkem1024nistp384-sha384', _KexHybridECDH,
-                     sha384, (b'mlkem1024', ECDH, b'nistp384'), True)
-
-if curve25519_available: # pragma: no branch
-    if sntrup_available: # pragma: no branch
-        register_kex_alg(b'sntrup761x25519-sha512', _KexHybridECDH,
-                         sha512, (b'sntrup761', Curve25519DH), True)
-        register_kex_alg(b'sntrup761x25519-sha512@openssh.com', _KexHybridECDH,
-                         sha512, (b'sntrup761', Curve25519DH), True)
-
-    register_kex_alg(b'curve25519-sha256', _KexECDH, sha256,
-                     (Curve25519DH,), True)
-    register_kex_alg(b'curve25519-sha256@libssh.org', _KexECDH, sha256,
-                     (Curve25519DH,), True)
-    register_gss_kex_alg(b'gss-curve25519-sha256', _KexGSSECDH, sha256,
+        register_kex_alg(b'curve25519-sha256', _KexECDH, sha256,
                          (Curve25519DH,), True)
+        register_kex_alg(b'curve25519-sha256@libssh.org', _KexECDH, sha256,
+                         (Curve25519DH,), True)
+        register_gss_kex_alg(b'gss-curve25519-sha256', _KexGSSECDH, sha256,
+                             (Curve25519DH,), True)
 
-if curve448_available: # pragma: no branch
-    register_kex_alg(b'curve448-sha512', _KexECDH, sha512,
-                     (Curve448DH,), True)
-    register_gss_kex_alg(b'gss-curve448-sha512', _KexGSSECDH, sha512,
+    if curve448_available: # pragma: no branch
+        register_kex_alg(b'curve448-sha512', _KexECDH, sha512,
                          (Curve448DH,), True)
+        register_gss_kex_alg(b'gss-curve448-sha512', _KexGSSECDH, sha512,
+                             (Curve448DH,), True)
 
-for _curve_id, _hash_name, _hash_alg, _default in (
-        (b'nistp521',     b'sha512', sha512, True),
-        (b'nistp384',     b'sha384', sha384, True),
-        (b'nistp256',     b'sha256', sha256, True),
-        (b'1.3.132.0.10', b'sha256', sha256, True)):
-    register_kex_alg(b'ecdh-sha2-' + _curve_id, _KexECDH, _hash_alg,
-                     (ECDH, _curve_id), _default)
-    register_gss_kex_alg(b'gss-' + _curve_id + b'-' + _hash_name, _KexGSSECDH,
-                         _hash_alg, (ECDH, _curve_id), _default)
+    for curve_id, hash_name, hash_alg, default in (
+            (b'nistp521',     b'sha512', sha512, True),
+            (b'nistp384',     b'sha384', sha384, True),
+            (b'nistp256',     b'sha256', sha256, True),
+            (b'1.3.132.0.10', b'sha256', sha256, True)):
+        register_kex_alg(b'ecdh-sha2-' + curve_id, _KexECDH, hash_alg,
+                         (ECDH, curve_id), default)
+        register_gss_kex_alg(b'gss-' + curve_id + b'-' + hash_name,
+                             _KexGSSECDH, hash_alg, (ECDH, curve_id), default)
 
-for _hash_name, _hash_alg, _default in (
-        (b'sha256',         sha256, True),
-        (b'sha224@ssh.com', sha224, False),
-        (b'sha384@ssh.com', sha384, False),
-        (b'sha512@ssh.com', sha512, False),
-        (b'sha1',           sha1,   False)):
-    register_kex_alg(b'diffie-hellman-group-exchange-' + _hash_name,
-                     _KexDHGex, _hash_alg, (), _default)
+    for hash_name, hash_alg, default in (
+            (b'sha256',         sha256, True),
+            (b'sha224@ssh.com', sha224, False),
+            (b'sha384@ssh.com', sha384, False),
+            (b'sha512@ssh.com', sha512, False),
+            (b'sha1',           sha1,   False)):
+        register_kex_alg(b'diffie-hellman-group-exchange-' + hash_name,
+                         _KexDHGex, hash_alg, (), default)
 
-    if not _hash_name.endswith(b'@ssh.com'):
-        register_gss_kex_alg(b'gss-gex-' + _hash_name,
-                             _KexGSSGex, _hash_alg, (), _default)
+        if not hash_name.endswith(b'@ssh.com'):
+            register_gss_kex_alg(b'gss-gex-' + hash_name,
+                                 _KexGSSGex, hash_alg, (), default)
 
-for _name, _hash_alg, _g, _p, _default in (
-        (b'group14-sha256',         sha256, _group14_g, _group14_p, True),
-        (b'group15-sha512',         sha512, _group15_g, _group15_p, True),
-        (b'group16-sha512',         sha512, _group16_g, _group16_p, True),
-        (b'group17-sha512',         sha512, _group17_g, _group17_p, True),
-        (b'group18-sha512',         sha512, _group18_g, _group18_p, True),
-        (b'group14-sha256@ssh.com', sha256, _group14_g, _group14_p, True),
-        (b'group14-sha224@ssh.com', sha224, _group14_g, _group14_p, False),
-        (b'group15-sha256@ssh.com', sha256, _group15_g, _group15_p, False),
-        (b'group15-sha384@ssh.com', sha384, _group15_g, _group15_p, False),
-        (b'group16-sha384@ssh.com', sha384, _group16_g, _group16_p, False),
-        (b'group16-sha512@ssh.com', sha512, _group16_g, _group16_p, False),
-        (b'group18-sha512@ssh.com', sha512, _group18_g, _group18_p, False),
-        (b'group14-sha1',           sha1,   _group14_g, _group14_p, True),
-        (b'group1-sha1',            sha1,   _group1_g,  _group1_p,  False)):
-    register_kex_alg(b'diffie-hellman-' + _name, _KexDH, _hash_alg,
-                     (_g, _p), _default)
+    for name, hash_alg, g, p, default in _dh_groups:
+        register_kex_alg(b'diffie-hellman-' + name, _KexDH, hash_alg,
+                         (g, p), default)
 
-    if not _name.endswith(b'@ssh.com'):
-        register_gss_kex_alg(b'gss-' + _name, _KexGSS, _hash_alg,
-                             (_g, _p), _default)
+        if not name.endswith(b'@ssh.com'):
+            register_gss_kex_alg(b'gss-' + name, _KexGSS, hash_alg,
+                                 (g, p), default)

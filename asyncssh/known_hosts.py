@@ -1,4 +1,4 @@
-# Copyright (c) 2015-2024 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2015-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -109,9 +109,15 @@ class _HashedHost:
         return hosthash == self._hosthash
 
     def matches(self, host: str, addr: str, _ip: Optional[IPAddress]) -> bool:
-        """Return whether a host or address matches this host hash"""
+        """Return whether a host or address matches this host hash
 
-        return self._match(host) or self._match(addr)
+           The host is checked both as given and in lowercase, since
+           OpenSSH lowercases host names before hashing them.
+
+        """
+
+        return self._match(host) or self._match(host.lower()) or \
+            self._match(addr)
 
 
 class SSHKnownHosts:
@@ -179,7 +185,7 @@ class SSHKnownHosts:
     def _add_exact(self, pattern: str, entry: _HostEntry) -> None:
         """Add an exact match entry"""
 
-        for host_pat in pattern.split(','):
+        for host_pat in pattern.lower().split(','):
             if host_pat not in self._exact_entries:
                 self._exact_entries[host_pat] = []
 
@@ -212,8 +218,8 @@ class SSHKnownHosts:
             addr = f'[{addr}]:{port}' if addr else ''
 
         matches = []
-        matches += self._exact_entries.get(host, [])
-        matches += self._exact_entries.get(addr, [])
+        matches += self._exact_entries.get(host.lower() if host else host, [])
+        matches += self._exact_entries.get(addr.lower() if addr else addr, [])
         matches += (match for (entry, match) in self._pattern_entries
                     if entry.matches(host, addr, ip))
 
@@ -253,8 +259,10 @@ class SSHKnownHosts:
               port: Optional[int]) -> _KnownHostsResult:
         """Match a host, IP address, and port against known_hosts patterns
 
-           If the port is not the default port and no match is found
-           for it, the lookup is attempted again without a port number.
+           If the port is not the default port and no trusted keys or
+           certificates are found for it, the lookup is attempted again
+           without a port number. Any revocations found for the port
+           are kept and combined with the results of the second lookup.
 
            :param host:
                The hostname of the target host
@@ -275,8 +283,17 @@ class SSHKnownHosts:
             x509_subjects, revoked_subjects = self._match(host, addr, port)
 
         if port and not (host_keys or ca_keys or x509_certs or x509_subjects):
+            port_revoked_keys = revoked_keys
+            port_revoked_certs = revoked_certs
+            port_revoked_subjects = revoked_subjects
+
             host_keys, ca_keys, revoked_keys, x509_certs, revoked_certs, \
                 x509_subjects, revoked_subjects = self._match(host, addr)
+
+            # Keep any revocations which were specific to this port
+            revoked_keys = [*port_revoked_keys, *revoked_keys]
+            revoked_certs = [*port_revoked_certs, *revoked_certs]
+            revoked_subjects = [*port_revoked_subjects, *revoked_subjects]
 
         return (host_keys, ca_keys, revoked_keys, x509_certs, revoked_certs,
                 x509_subjects, revoked_subjects)
@@ -329,10 +346,10 @@ def match_known_hosts(known_hosts: KnownHostsArg, host: str,
     """Match a host, IP address, and port against a known_hosts list
 
        This function looks up a host, IP address, and port in a list of
-       host patterns in OpenSSH `known_hosts` format and returns the
+       host patterns in OpenSSH ``known_hosts`` format and returns the
        host keys, CA keys, and revoked keys which match.
 
-       The `known_hosts` argument can be any of the following:
+       The ``known_hosts`` argument can be any of the following:
 
            * a string containing the filename to load host patterns from
            * a byte string containing host pattern data to load

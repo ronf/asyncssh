@@ -35,7 +35,7 @@ credentials provided by clients.
 
 Once an SSH client connection is established and authentication is successful,
 multiple simultaneous channels can be opened on it.  This is accomplished
-calling methods such as :meth:`create_session()
+by calling methods such as :meth:`create_session()
 <SSHClientConnection.create_session>`, :meth:`create_connection()
 <SSHClientConnection.create_connection>`, :meth:`create_unix_connection()
 <SSHClientConnection.create_unix_connection>`, :meth:`create_tun()
@@ -346,6 +346,7 @@ Connection Classes
    .. automethod:: forward_socks
    .. automethod:: forward_tun
    .. automethod:: forward_tap
+   .. automethod:: forward_connection
    =========================================== =
 
    =========================== =
@@ -479,12 +480,13 @@ Process Classes
    .. autoattribute:: stderr
    ============================== =
 
-   ============================== =
+   ================================ =
    Other server process methods
-   ============================== =
+   ================================ =
    .. automethod:: get_extra_info
    .. automethod:: redirect
-   ============================== =
+   .. automethod:: set_redirect_pid
+   ================================ =
 
    ================================ =
    Server process close methods
@@ -589,6 +591,24 @@ Process Classes
    .. automethod:: is_closing
    .. automethod:: wait_closed
    ======================================================================= =
+
+.. data:: DEVNULL
+
+   Special value for ``stdin``, ``stdout``, or ``stderr`` which provides no
+   input or discards output. This is the same as
+   :data:`asyncio.subprocess.DEVNULL`.
+
+.. data:: PIPE
+
+   Special value for ``stdin``, ``stdout``, or ``stderr`` which allows the
+   application to interactively read or write the associated stream.
+   This is the same as :data:`asyncio.subprocess.PIPE`.
+
+.. data:: STDOUT
+
+   Special value for ``stderr`` which redirects standard error to the
+   same place as standard output. This is the same as
+   :data:`asyncio.subprocess.STDOUT`.
 
 Session Classes
 ===============
@@ -749,15 +769,16 @@ Channel Classes
    .. autoattribute:: logger
    ========================= =
 
-   =============================== =
+   ===================================== =
    General channel info methods
-   =============================== =
+   ===================================== =
    .. automethod:: get_extra_info
    .. automethod:: set_extra_info
    .. automethod:: get_environment
+   .. automethod:: get_environment_bytes
    .. automethod:: get_command
    .. automethod:: get_subsystem
-   =============================== =
+   ===================================== =
 
    ============================== =
    Client channel read methods
@@ -807,15 +828,16 @@ Channel Classes
    .. autoattribute:: logger
    ======================================================================= =
 
-   =============================== =
+   ===================================== =
    General channel info methods
-   =============================== =
+   ===================================== =
    .. automethod:: get_extra_info
    .. automethod:: set_extra_info
    .. automethod:: get_environment
+   .. automethod:: get_environment_bytes
    .. automethod:: get_command
    .. automethod:: get_subsystem
-   =============================== =
+   ===================================== =
 
    ================================== =
    Server channel info methods
@@ -1055,8 +1077,9 @@ the local host and ``forward_remote_bytes`` reports bytes received over
 the SSH connection. For a remote forward, ``connection_made`` is called
 once the local destination is connected. If it can't be opened,
 ``connection_made`` is still called, immediately followed by
-``connection_lost`` with the :exc:`ChannelOpenError`. Closing the
-forwarder from ``connection_made`` rejects the forwarded connection.
+``connection_lost`` with the :exc:`ChannelOpenError`. In both directions,
+closing the forwarder from ``connection_made`` rejects the forwarded
+connection.
 
    .. code-block:: python
 
@@ -1345,11 +1368,12 @@ Public Key Support
 
 AsyncSSH has extensive public key and certificate support.
 
-Supported public key types include DSA, RSA, ECDSA, Ed25519, and Ed448.
+Supported public key types include DSA, RSA, ECDSA, Ed25519, Ed448,
+and the hybrid ML-DSA-44/Ed25519 and ML-DSA-87/ECDSA P-384 composite keys.
 
-Supported certificate types include OpenSSH version 01 certificates for
-DSA, RSA, ECDSA, Ed25519, and Ed448 keys and X.509 certificates for DSA,
-RSA, and ECDSA keys.
+Supported certificate types include OpenSSH certificates for all of
+these key types and X.509 certificates for DSA, RSA, ECDSA, Ed25519,
+and Ed448 keys.
 
 Support is also available for the certificate critical options of
 force-command and source-address and the extensions permit-X11-forwarding,
@@ -1500,7 +1524,7 @@ does not contain an ExtendedKeyUsage or if the ExtendedKeyUsage contains
 the OID 2.5.29.37.0, which indicates the certificate can be used for any
 purpose.
 
-This check defaults to requiring a purpose of 'secureShellCient' for
+This check defaults to requiring a purpose of 'secureShellClient' for
 client certificates and 'secureShellServer' for server certificates
 and should not normally need to be changed. However, certificates which
 contain other purposes can be supported by providing alternate values to
@@ -1519,16 +1543,21 @@ and :meth:`generate_host_certificate() <SSHKey.generate_host_certificate>`
 methods. These values can be specified in any of the following ways:
 
     * An int or float UNIX epoch time, such as what is returned by
-      :func:`time.time`.
+      :func:`time.time`. This must be passed as a number, not a string.
     * A :class:`datetime.datetime` value.
     * A string value of ``now`` to request the current time.
-    * A string value in the form ``YYYYMMDD`` to specify an absolute date.
-    * A string value in the form ``YYYYMMDDHHMMSS`` to specify an
-      absolute date and time.
-    * A time interval described in :ref:`SpecifyingTimeIntervals` which is
-      interpreted as a relative time from now. This value can be negative
-      to refer to times in the past or positive to refer to times in the
-      future.
+    * A string value in the form ``YYYYMMDD[Z]`` to specify midnight on the
+      requested date. If Z is present, the time will be based on the UTC time
+      zone. Otherwise, it will be based on the system's local time zone.
+    * A string value in the form ``YYYYMMDDHHMM[Z]`` or ``YYYYMMDDHHMMSS[Z]``
+      to specify an absolute date and time with the optional Z meaning the
+      same as above.
+    * A string containing a time interval, as described in
+      :ref:`SpecifyingTimeIntervals`, which is interpreted as a relative
+      time from now. This value can be negative to refer to times in the
+      past or positive to refer to times in the future. A string containing
+      only digits is always treated as an absolute time, so an interval
+      must include a sign or units.
 
 Key and certificate classes/functions
 -------------------------------------
@@ -1642,6 +1671,7 @@ socket are forwarded over the SSH connection to the client's ssh-agent.
    .. automethod:: lock
    .. automethod:: unlock
    .. automethod:: query_extensions
+   .. automethod:: bind_session
    .. automethod:: close
    .. automethod:: wait_closed
    ===================================== =
@@ -1673,10 +1703,18 @@ for the OpenSSH config options that AsyncSSH supports.
 
 AsyncSSH also supports "Host" and "Match" conditional blocks. As with
 the config options themselves, not all match criteria  are supported,
-but the supported criteria should function similar to OpenSSH.
+but the supported criteria should function similarly to OpenSSH.
 
 AsyncSSH also supports the "Include" directive, to allow one config
-file trigger the loading of others.
+file to trigger the loading of others. As in OpenSSH, wildcards in
+included paths don't match hidden files or directories unless the
+pattern explicitly begins with a '.', and matching files are loaded
+in sorted order. Relative paths are relative to "~/.ssh" in client
+config files and to the system SSH config directory in server config
+files, which is "/etc/ssh" on UNIX systems and "%PROGRAMDATA%\\ssh"
+on Windows. As an extension, AsyncSSH also allows a path component
+of '**' to match zero or more levels of directories, loading files
+at any depth below that point.
 
 .. index:: Supported client config options
 .. _SupportedClientConfigOptions:
@@ -1706,6 +1744,7 @@ The following OpenSSH client config options are currently supported:
   | GSSAPIAuthentication
   | GSSAPIDelegateCredentials
   | GSSAPIKeyExchange
+  | HostbasedAcceptedAlgorithms
   | HostbasedAuthentication
   | HostKeyAlgorithms
   | HostKeyAlias
@@ -1720,6 +1759,7 @@ The following OpenSSH client config options are currently supported:
   | Port
   | ProxyCommand
   | ProxyJump
+  | PubkeyAcceptedAlgorithms
   | PubkeyAuthentication
   | RekeyLimit
   | RemoteCommand
@@ -1747,13 +1787,14 @@ For the "Match" conditional, the following criteria are currently supported:
                objects manually within an asyncio task, you may block
                the event loop if the options refer to a config file with
                "Match Exec" directives which don't return immediate
-               results. In such cases, the asyncio `run_in_executor()`
+               results. In such cases, the asyncio
+               :meth:`run_in_executor() <asyncio.loop.run_in_executor>`
                function should be used. This is taken care of automatically
                when options objects are created by AsyncSSH APIs such as
                :func:`connect` and :func:`listen`.
 
 Match criteria can be negated by prefixing the criteria name with '!'.
-This will negate the criteria and causing the match block to be evaluated
+This will negate the criteria and cause the match block to be evaluated
 only if the negated criteria all fail to match.
 
 The following client config token expansions are currently supported:
@@ -1767,11 +1808,11 @@ The following client config token expansions are currently supported:
   %%    Literal '%'
   %C    SHA-1 Hash of connection info (local host, host, port, user)
   %d    Local user's home directory
-  %h    Remote host
+  %h    Remote host (in lowercase, unless it is an IP address)
   %i    Local uid (UNIX-only)
   %L    Short local hostname (without the domain)
   %l    Local hostname (including the domain)
-  %n    Original remote host
+  %n    Original remote host, as specified
   %p    Remote port
   %r    Remote username
   %u    Local username
@@ -1780,9 +1821,38 @@ The following client config token expansions are currently supported:
 These expansions are available in the values of the following config options:
 
   | CertificateFile
+  | ForwardAgent
   | IdentityAgent
   | IdentityFile
+  | ProxyCommand
   | RemoteCommand
+
+In ProxyCommand and RemoteCommand, the values substituted for some of
+these tokens are checked, and an error is raised if they are unsafe:
+
+  * The values of %h and %n can contain only letters, digits, and the
+    characters '.', '_', '-', ':', '%', '/', '+', '@', and '='. They can't
+    begin with '-' or contain more than one '%'.
+  * The values of %r and %u can't contain shell metacharacters or any
+    words which begin with '-', '#', or '~'.
+  * The value of %p must be numeric.
+
+As in OpenSSH, the values of %h and %r are not checked when they are set
+literally by Hostname or User in a config file, without using token or
+environment variable expansions. The local username in %u, and in %r
+when no User is set, is also not checked when it matches the name the
+OS reports for the current process, rather than one set in environment
+variables such as LOGNAME or USER.
+
+These checks aren't done in the other config options listed above. Since
+a host or user name containing '/' or '..' can change which file or agent
+socket is used there, names which aren't trusted should be validated
+before they are passed to AsyncSSH.
+
+  .. warning:: Literal values in a config file are trusted. When generating
+               a config file from data which isn't trusted, such as host
+               names from an inventory, validate that data before writing
+               it to the config file.
 
 .. index:: Supported server config options
 .. _SupportedServerConfigOptions:
@@ -1792,6 +1862,7 @@ Supported server config options
 
 The following OpenSSH server config options are currently supported:
 
+  | AcceptEnv
   | AddressFamily
   | AuthorizedKeysFile
   | AllowAgentForwarding
@@ -1809,21 +1880,47 @@ The following OpenSSH server config options are currently supported:
   | Compression
   | GSSAPIAuthentication
   | GSSAPIKeyExchange
+  | HostbasedAcceptedAlgorithms
   | HostbasedAuthentication
   | HostCertificate
   | HostKey
+  | HostKeyAlgorithms
   | KbdInteractiveAuthentication
   | KexAlgorithms
   | LoginGraceTime
   | MACs
+  | MaxAuthTries
+  | MaxSessions
+  | MaxStartups
   | PasswordAuthentication
   | PermitTTY
+  | PerSourceMaxStartups
+  | PerSourceNetBlockSize
   | Port
   | ProxyCommand
+  | PubkeyAcceptedAlgorithms
   | PubkeyAuthentication
   | RekeyLimit
+  | SetEnv
   | TCPKeepAlive
   | UseDNS
+
+  .. note:: Unlike OpenSSH, where AcceptEnv defaults to not accepting
+            any client environment variables, AsyncSSH defaults to
+            accepting all of them (equivalent to "AcceptEnv \*") when
+            neither AcceptEnv nor the ``accept_env`` argument in
+            :class:`SSHServerConnectionOptions` is set. This maintains
+            backward compatibility with earlier AsyncSSH releases, which
+            didn't support filtering of client environment variables.
+            To get the OpenSSH behavior of not accepting any environment
+            variables from the client, pass `None` as the ``accept_env``
+            argument or set "AcceptEnv -\*" in the server config.
+
+  .. note:: As with SendEnv in OpenSSH, AcceptEnv patterns beginning
+            with '-' remove any previously listed patterns matching
+            the rest of the value, so "AcceptEnv -\*" clears all
+            previously listed patterns. This is an AsyncSSH extension,
+            as OpenSSH doesn't support this in AcceptEnv.
 
 For the "Match" conditional, the following criteria are currently supported:
 
@@ -1841,14 +1938,23 @@ For the "Match" conditional, the following criteria are currently supported:
                objects manually within an asyncio task, you may block
                the event loop if the options refer to a config file with
                "Match Exec" directives which don't return immediate
-               results. In such cases, the asyncio `run_in_executor()`
+               results. In such cases, the asyncio
+               :meth:`run_in_executor() <asyncio.loop.run_in_executor>`
                function should be used. This is taken care of automatically
                when options objects are created by AsyncSSH APIs such as
                :func:`connect` and :func:`listen`.
 
 Match criteria can be negated by prefixing the criteria name with '!'.
-This will negate the criteria and causing the match block to be evaluated
+This will negate the criteria and cause the match block to be evaluated
 only if the negated criteria all fail to match.
+
+As in OpenSSH, options set in matching Match blocks override options
+set outside of them. Within the global options and within Match blocks,
+the first value set for an option is used. AcceptEnv patterns in
+matching Match blocks replace the global AcceptEnv list rather than
+adding to it, and a '-' pattern there removes only patterns listed in
+earlier matching Match blocks.
+
 The following server config token expansions are currently supported:
 
 .. table::
@@ -1898,7 +2004,7 @@ Known Hosts
 
 AsyncSSH supports OpenSSH-style known_hosts files, including both
 plain and hashed host entries. Regular and negated host patterns are
-supported in plain entries. AsyncSSH also supports the ``@cert_authority``
+supported in plain entries. AsyncSSH also supports the ``@cert-authority``
 marker to indicate keys and certificates which should be trusted as
 certificate authorities and the ``@revoked`` marker to indicate keys and
 certificates which should be explicitly reported as no longer trusted.
@@ -1956,9 +2062,24 @@ Authorized Keys
 
 AsyncSSH supports OpenSSH-style authorized_keys files, including the
 cert-authority option to validate user certificates, enforcement of
-from and principals options to restrict key matching, enforcement
-of no-X11-forwarding, no-agent-forwarding, no-pty, no-port-forwarding,
-and permitopen options, and support for command and environment options.
+from, principals, and expiry-time options to restrict key matching,
+enforcement of restrict, no-X11-forwarding, no-agent-forwarding, no-pty,
+no-port-forwarding, permitlisten, and permitopen options and of the
+X11-forwarding, agent-forwarding, pty, and port-forwarding options
+which grant permissions again after restrict, rejection of TUN/TAP
+tunnel requests when restrict is specified, enforcement of
+no-touch-required and verify-required options for security keys and of
+the touch-required and no-verify-required options which override them,
+and support for command and environment options. If a cert-authority
+entry has a command option and a user certificate has a force-command
+option, the entry only matches if the two commands are identical. As in
+OpenSSH, option names are case-insensitive and when options enabling and disabling the
+same permission or requirement are both present, the last one is used.
+
+Unlike OpenSSH, entries with options AsyncSSH doesn't recognize are
+not rejected. Applications can look up such options with
+:meth:`get_key_option() <SSHServerConnection.get_key_option>` and
+:meth:`check_key_permission() <SSHServerConnection.check_key_permission>`.
 
 .. index:: Specifying authorized keys
 .. _SpecifyingAuthorizedKeys:
@@ -1991,6 +2112,96 @@ Authorized keys classes/functions
 .. autofunction:: import_authorized_keys
 .. autofunction:: read_authorized_keys
 
+.. index:: SSHSIG support
+.. _SSHSIGSupport:
+
+SSHSIG Support
+==============
+
+AsyncSSH supports the creation and validation of SSHSIG signatures as
+well as OpenSSH-style allowed signers files which specify the set of
+keys allowed to perform signing as a given principal. SSH certificates
+can also be used for signing by using the "cert-authority" option in
+the signers file. Other supported options include a "namespaces" option
+to restrict which namespaces a signing key can be used for, and
+"valid-after" and "valid-before" options to restrict how long a signing
+key is valid for.
+
+As with "ssh-keygen -Y verify" in OpenSSH, validation requires the
+namespace in the signature to exactly match the namespace requested by
+the caller, which defaults to "file". This applies in addition to any
+"namespaces" option in allowed signers, and it keeps a signature made
+for one purpose from being accepted for another, even when the allowed
+signers entry doesn't restrict namespaces. Passing a namespace of `None`
+skips this check.
+
+When using SSH certificates in allowed signers, the principal is also
+matched against the principals listed in the certificate and the
+certificate's validity period is also enforced. Certificates with
+critical options other than "verify-required" are rejected, and
+certificates with "verify-required" must be used with a security key
+signature which indicates that the user was verified.
+
+.. index:: Specifying allowed signers
+.. _SpecifyingAllowedSigners:
+
+Specifying allowed signers
+--------------------------
+
+Allowed signers may be passed into AsyncSSH via the ``allowed_signers``
+argument to :func:`validate_sshsig`.
+
+Allowed signers can be provided as a byte string in allowed signers format,
+the name of a file or list of files to read allowed signers from, or an
+:class:`SSHAllowedSigners` object which was previously imported from a
+string by calling :func:`import_allowed_signers` or read from files by
+calling :func:`read_allowed_signers`.
+
+Each line in allowed signers should consist of a wildcard pattern of
+principal names, an optional comma-separated list of options and a
+public key or certificate in OpenSSH format. These fields should be
+separated by whitespace.
+
+Supported options are:
+
+  * **cert-authority**
+
+    An indicator that this entry's public key is a certificate authority
+    and that signatures created using certificates signed by this CA
+    should be trusted.
+
+  * **namespaces**
+
+    The set of namespaces this entry's key is trusted for. Signatures
+    using this key should only be trusted if the namespace in the signature
+    matches the namespace patterns specified here.
+
+  * **valid-after**
+
+    An indicator that this entry's key is only valid after the specified
+    time. See :ref:`SpecifyingTimeValues` for allowed time specifications.
+
+  * **valid-before**
+
+    An indicator that this entry's key is only valid before the specified
+    time. See :ref:`SpecifyingTimeValues` for allowed time specifications.
+
+As in OpenSSH, an unknown option or an option other than **cert-authority**
+which is specified more than once on the same line is an error. If any line
+contains such an error, a :exc:`ValueError` is raised and none of the allowed
+signers are loaded.
+
+SSHSIG classes/functions
+------------------------
+
+.. autoclass:: SSHAllowedSigners()
+
+.. autofunction:: import_allowed_signers
+.. autofunction:: read_allowed_signers
+
+.. autofunction:: create_sshsig
+.. autofunction:: validate_sshsig
+
 .. index:: Logging
 .. _Logging:
 
@@ -1998,8 +2209,8 @@ Logging
 =======
 
 AsyncSSH supports logging through the standard Python `logging` package.
-Logging is done under the logger named `'asyncssh'` as well as a child
-logger named `'asyncssh.sftp'` to allow different log levels to be set
+Logging is done under the logger named ``'asyncssh'`` as well as a child
+logger named ``'asyncssh.sftp'`` to allow different log levels to be set
 for SFTP related log messages.
 
 The base AsyncSSH log level can be set using the :func:`set_log_level`
@@ -2122,8 +2333,8 @@ by AsyncSSH:
   | gss-group18-sha512
   | gss-group14-sha1
   | mlkem768x25519-sha256
-  | mlkem768nistp256-sha256
   | mlkem1024nistp384-sha384
+  | mlkem768nistp256-sha256
   | sntrup761x25519-sha512
   | sntrup761x25519-sha512\@openssh.com
   | curve25519-sha256
@@ -2141,7 +2352,6 @@ by AsyncSSH:
   | diffie-hellman-group18-sha512
   | diffie-hellman-group14-sha256\@ssh.com
   | diffie-hellman-group14-sha1
-  | rsa2048-sha256
 
 The following key exchange algorithms are supported by AsyncSSH, but
 disabled by default:
@@ -2159,6 +2369,7 @@ disabled by default:
   | diffie-hellman-group16-sha512\@ssh.com
   | diffie-hellman-group18-sha512\@ssh.com
   | diffie-hellman-group1-sha1
+  | rsa2048-sha256
   | rsa1024-sha1
 
 GSS authentication support is only available when the gssapi package is
@@ -2246,8 +2457,8 @@ Compression algorithms
 The following are the default compression algorithms currently supported
 by AsyncSSH:
 
-  | zlib\@openssh.com
   | none
+  | zlib\@openssh.com
 
 The following compression algorithms are supported by AsyncSSH, but disabled
 by default:
@@ -2270,7 +2481,6 @@ supported by AsyncSSH:
   | x509v3-ecdsa-sha2-nistp256
   | x509v3-ecdsa-sha2-1.3.132.0.10
   | x509v3-rsa2048-sha256
-  | x509v3-ssh-rsa
   | sk-ssh-ed25519\@openssh.com
   | sk-ecdsa-sha2-nistp256\@openssh.com
   | webauthn-sk-ecdsa-sha2-nistp256\@openssh.com
@@ -2286,13 +2496,101 @@ supported by AsyncSSH:
   | ssh-rsa-sha256\@ssh.com
   | ssh-rsa-sha384\@ssh.com
   | ssh-rsa-sha512\@ssh.com
-  | ssh-rsa
+  | ssh-mldsa44-ed25519
 
 The following public key signature algorithms are supported by AsyncSSH,
 but disabled by default:
 
+  | x509v3-ssh-rsa
   | x509v3-ssh-dss
+  | ssh-rsa
   | ssh-dss
+  | ssh-mldsa87-p384
+
+The algorithms allowed for public key and host-based authentication
+are set separately, using the ``pubkey_signature_algs`` and
+``hostbased_signature_algs`` options or the OpenSSH
+PubkeyAcceptedAlgorithms and HostbasedAcceptedAlgorithms config
+options. On the server, the public key list is the one advertised to
+clients in the server-sig-algs extension. Clients try algorithms in
+the order listed. For public key auth, the first one which the key
+supports and the server lists in server-sig-algs is used. If the
+server doesn't send server-sig-algs, any algorithm is assumed to be
+accepted, so connecting to older servers which only support SHA-1
+RSA signatures requires putting ssh-rsa first, such as with
+``^ssh-rsa``. For host-based auth, which has no equivalent of
+server-sig-algs, clients try each allowed algorithm in turn, so the
+client's default host-based list leaves out the ssh-rsa-sha*\@ssh.com
+algorithms. They can be added back with a ``+`` prefix.
+
+These settings can also include OpenSSH certificate algorithms from
+the :ref:`list below <PublicKeyAlgs>`. If no certificate algorithms
+are included, certificates which use any of the listed signature
+algorithms are also allowed. Otherwise, only the listed algorithms
+are allowed, making it possible to accept certificates without
+accepting plain keys of the same type, or the reverse. When a
+setting begins with a ``+``, ``-``, or ``^``, it is applied to a
+default list which includes the certificate algorithms for each of
+the default signature algorithms. The same rule applies to the
+algorithms after the prefix: if none of them are certificate
+algorithms, each listed signature algorithm also adds, removes, or
+moves its certificate algorithms, so ``-ssh-ed25519`` disables both
+ssh-ed25519 keys and certificates. Listing certificate algorithms
+makes it possible to add or remove them individually.
+
+.. index:: CA signature algorithms
+.. _CASignatureAlgs:
+
+CA signature algorithms
+-----------------------
+
+The following are the default signature algorithms a certificate
+authority is allowed to use when signing OpenSSH certificates:
+
+  | sk-ssh-ed25519\@openssh.com
+  | sk-ecdsa-sha2-nistp256\@openssh.com
+  | webauthn-sk-ecdsa-sha2-nistp256\@openssh.com
+  | ssh-ed25519
+  | ssh-ed448
+  | ecdsa-sha2-nistp521
+  | ecdsa-sha2-nistp384
+  | ecdsa-sha2-nistp256
+  | ecdsa-sha2-1.3.132.0.10
+  | rsa-sha2-256
+  | rsa-sha2-512
+  | ssh-mldsa44-ed25519
+
+The following CA signature algorithms are supported by AsyncSSH, but
+disabled by default:
+
+  | ssh-rsa
+  | ssh-dss
+  | ssh-mldsa87-p384
+
+This setting can be configured using the OpenSSH CASignatureAlgorithms
+config option. When validating SSHSIG signatures made with
+certificates, the default list above is always used.
+
+.. index:: X.509 certificate signature algorithms
+.. _X509SignatureAlgs:
+
+X.509 certificate signature algorithms
+--------------------------------------
+
+AsyncSSH does not restrict the signature algorithms used to sign the
+certificates in an X.509 certificate chain. Chains are validated
+using OpenSSL's certificate verification with its default settings,
+which accept any signature algorithm OpenSSL supports, including
+those using SHA-1 and MD5. The trust anchor's own signature is never
+checked. Applications which need to reject chains signed with weak
+algorithms should do so in their own validation code.
+
+The algorithm used for the SSH handshake signature made with an X.509
+certificate's key, such as x509v3-rsa2048-sha256, is controlled
+separately by the ``pubkey_signature_algs``,
+``hostbased_signature_algs``, and ``server_host_key_algs`` options,
+using the x509v3 names listed in :ref:`public key & certificate
+algorithms <PublicKeyAlgs>`.
 
 .. index:: Public key & certificate algorithms
 .. _PublicKeyAlgs:
@@ -2310,9 +2608,9 @@ currently supported by AsyncSSH:
   | x509v3-ecdsa-sha2-nistp256
   | x509v3-ecdsa-sha2-1.3.132.0.10
   | x509v3-rsa2048-sha256
-  | x509v3-ssh-rsa
   | sk-ssh-ed25519-cert-v01\@openssh.com
   | sk-ecdsa-sha2-nistp256-cert-v01\@openssh.com
+  | webauthn-sk-ecdsa-sha2-nistp256-cert-v01\@openssh.com
   | ssh-ed25519-cert-v01\@openssh.com
   | ssh-ed448-cert-v01\@openssh.com
   | ecdsa-sha2-nistp521-cert-v01\@openssh.com
@@ -2321,9 +2619,10 @@ currently supported by AsyncSSH:
   | ecdsa-sha2-1.3.132.0.10-cert-v01\@openssh.com
   | rsa-sha2-256-cert-v01\@openssh.com
   | rsa-sha2-512-cert-v01\@openssh.com
-  | ssh-rsa-cert-v01\@openssh.com
+  | ssh-mldsa44-ed25519-cert
   | sk-ssh-ed25519\@openssh.com
   | sk-ecdsa-sha2-nistp256\@openssh.com
+  | webauthn-sk-ecdsa-sha2-nistp256\@openssh.com
   | ssh-ed25519
   | ssh-ed448
   | ecdsa-sha2-nistp521
@@ -2336,14 +2635,23 @@ currently supported by AsyncSSH:
   | ssh-rsa-sha256\@ssh.com
   | ssh-rsa-sha384\@ssh.com
   | ssh-rsa-sha512\@ssh.com
-  | ssh-rsa
+  | ssh-mldsa44-ed25519
 
 The following public key and certificate algorithms are supported by
 AsyncSSH, but disabled by default:
 
+  | x509v3-ssh-rsa
   | x509v3-ssh-dss
+  | ssh-rsa-cert-v01\@openssh.com
   | ssh-dss-cert-v01\@openssh.com
+  | ssh-mldsa87-p384-cert
+  | ssh-rsa
   | ssh-dss
+  | ssh-mldsa87-p384
+
+SHA-1 RSA host key algorithms are only offered when explicitly listed in
+the client or server ``server_host_key_algs`` option, even when an RSA key
+is configured or present in known_hosts.
 
 .. index:: Constants
 .. _Constants:

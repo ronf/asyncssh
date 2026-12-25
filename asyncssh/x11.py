@@ -1,4 +1,4 @@
-# Copyright (c) 2016-2024 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2016-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -26,7 +26,7 @@ from pathlib import Path
 import socket
 import time
 from typing import TYPE_CHECKING, Callable, Dict, Iterable
-from typing import NamedTuple, Optional, Sequence, Set, Tuple
+from typing import NamedTuple, Optional, Sequence, Set, Tuple, cast
 
 from .constants import OPEN_CONNECT_FAILED
 from .forward import SSHForwarder, SSHForwarderCoro
@@ -101,7 +101,7 @@ async def _lookup_host(loop: asyncio.AbstractEventLoop, host: str,
     except socket.gaierror:
         return []
 
-    return [ai[4][0] for ai in addrinfo]
+    return [cast(str, ai[4][0]) for ai in addrinfo]
 
 
 class SSHXAuthorityEntry(NamedTuple):
@@ -228,6 +228,7 @@ class SSHX11ClientForwarder(SSHForwarder):
                 pass
 
             self._inpbuf = b''
+            self.close()
         else:
             self._inpbuf = (self._prefix + self._auth_proto +
                             self._auth_proto_pad + self._auth_data +
@@ -272,7 +273,7 @@ class SSHX11ClientListener:
             self._connect_args: Sequence[object] = (host + ':' + dpynum,)
         elif host in ('', 'unix'):
             self._connect_coro = loop.create_unix_connection
-            self._connect_args = ('/tmp/.X11-unix/X' + dpynum,)
+            self._connect_args = ('/tmp/.X11-unix/X' + dpynum,) # nosec B108
         else:
             self._connect_coro = loop.create_connection
             self._connect_args = (host, X11_BASE_PORT + int(dpynum))
@@ -338,7 +339,7 @@ class SSHX11ServerListener:
     def __init__(self, tcp_listener: SSHListener, display: str):
         self._tcp_listener = tcp_listener
         self._display = display
-        self._channels: Set[object] = set()
+        self._channels: Set['SSHChannel'] = set()
 
     def attach(self, chan: 'SSHChannel', screen: int) -> str:
         """Attach a channel to this listener and return its display"""
@@ -350,16 +351,19 @@ class SSHX11ServerListener:
     def detach(self, chan: 'SSHChannel') -> bool:
         """Detach a channel from this listener"""
 
-        try:
-            self._channels.remove(chan)
-        except KeyError:
-            pass
+        self._channels.discard(chan)
 
         if not self._channels:
             self._tcp_listener.close()
             return True
         else:
             return False
+
+    def close(self) -> None:
+        """Close this listener"""
+
+        self._channels.clear()
+        self._tcp_listener.close()
 
 
 def get_xauth_path(auth_path: Optional[str]) -> str:
@@ -427,21 +431,21 @@ async def lookup_xauth(loop: asyncio.AbstractEventLoop,
 
     dpynum = dpynum.encode('ascii')
 
-    ipv4_addrs: Sequence[str] = []
-    ipv6_addrs: Sequence[str] = []
+    ipv4_addrs: Optional[Sequence[str]] = None
+    ipv6_addrs: Optional[Sequence[str]] = None
 
     for entry in walk_xauth(auth_path):
         if entry.dpynum and entry.dpynum != dpynum:
             continue
 
         if entry.family == XAUTH_FAMILY_IPV4:
-            if not ipv4_addrs:
+            if ipv4_addrs is None:
                 ipv4_addrs = await _lookup_host(loop, host, socket.AF_INET)
 
             addr = socket.inet_ntop(socket.AF_INET, entry.addr)
             match = addr in ipv4_addrs
         elif entry.family == XAUTH_FAMILY_IPV6:
-            if not ipv6_addrs:
+            if ipv6_addrs is None:
                 ipv6_addrs = await _lookup_host(loop, host, socket.AF_INET6)
 
             addr = socket.inet_ntop(socket.AF_INET6, entry.addr)

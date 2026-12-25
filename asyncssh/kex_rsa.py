@@ -1,4 +1,4 @@
-# Copyright (c) 2018-2024 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2018-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -103,14 +103,21 @@ class _KexRSA(Kex):
         packet.check_end()
 
         try:
-            pubkey = decode_ssh_public_key(self._trans_key_data)
+            trans_key = decode_ssh_public_key(self._trans_key_data)
         except KeyImportError:
             raise ProtocolError('Invalid KEXRSA pubkey msg') from None
 
-        trans_key = cast(RSAKey, pubkey)
+        if not isinstance(trans_key, RSAKey) or \
+                trans_key.key_size < self._key_size:
+            raise KeyExchangeFailed('Invalid KEXRSA transient key')
+
         self._k = randrange(self._k_limit)
-        self._encrypted_k = \
-            cast(bytes, trans_key.encrypt(MPInt(self._k), self.algorithm))
+        encrypted_k = trans_key.encrypt(MPInt(self._k), self.algorithm)
+
+        if not encrypted_k: # pragma: no cover
+            raise KeyExchangeFailed('Key exchange encryption failed')
+
+        self._encrypted_k = encrypted_k
 
         self.send_packet(MSG_KEXRSA_SECRET, String(self._encrypted_k))
 
@@ -132,6 +139,11 @@ class _KexRSA(Kex):
         packet = SSHPacket(decrypted_k)
         self._k = packet.get_mpint()
         packet.check_end()
+
+        # Values of K at or above the limit are too large to fit in an
+        # OAEP-encrypted block, so only negative values need checking
+        if self._k < 0:
+            raise KeyExchangeFailed('Invalid KEXRSA shared secret')
 
         server_conn = cast('SSHServerConnection', self._conn)
         host_key = server_conn.get_server_host_key()
@@ -155,12 +167,14 @@ class _KexRSA(Kex):
         packet.check_end()
 
         client_conn = cast('SSHClientConnection', self._conn)
-        host_key = client_conn.validate_server_host_key(self._host_key_data)
+        host_key = client_conn.validate_server_host_key(
+            self._host_key_data, sig)
 
         h = self._compute_hash()
         if not host_key.verify(h, sig):
             raise KeyExchangeFailed('Key exchange hash mismatch')
 
+        client_conn.set_initial_host_key_sig(self._host_key_data, sig)
         self._conn.send_newkeys(MPInt(self._k), h)
 
     _packet_handlers = {
@@ -170,8 +184,11 @@ class _KexRSA(Kex):
     }
 
 
-for _name, _hash_alg, _key_size, _hash_size, _default in (
-        (b'rsa2048-sha256', sha256, 2048, 256, True),
-        (b'rsa1024-sha1',   sha1,   1024, 160, False)):
-    register_kex_alg(_name, _KexRSA, _hash_alg,
-                     (_key_size, _hash_size), _default)
+def register_algorithms() -> None:
+    """Register RSA key exchange algorithms"""
+
+    for name, hash_alg, key_size, hash_size, default in (
+            (b'rsa2048-sha256', sha256, 2048, 256, False),
+            (b'rsa1024-sha1',   sha1,   1024, 160, False)):
+        register_kex_alg(name, _KexRSA, hash_alg,
+                         (key_size, hash_size), default)

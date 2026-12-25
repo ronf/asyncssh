@@ -1,4 +1,4 @@
-# Copyright (c) 2015-2018 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2015-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -23,6 +23,8 @@
 import os
 import unittest
 
+from typing import Any
+
 from asyncssh.compression import get_compression_algs, get_compression_params
 from asyncssh.compression import get_compressor, get_decompressor
 
@@ -40,8 +42,21 @@ class TestCompression(unittest.TestCase):
                 data = os.urandom(256)
 
                 compressor = get_compressor(alg)
-                decompressor = get_decompressor(alg)
+                decompressor: Any = get_decompressor(alg)
 
                 if compressor:
                     cmpdata = compressor.compress(data)
-                    self.assertEqual(decompressor.decompress(cmpdata), data)
+                    self.assertEqual(decompressor.decompress(cmpdata, 256),
+                                     data)
+
+    def test_decompression_limit(self):
+        """Unit test decompression output length limit"""
+
+        for alg in get_compression_algs():
+            compressor = get_compressor(alg)
+            decompressor: Any = get_decompressor(alg)
+
+            if compressor:
+                with self.subTest(alg=alg):
+                    cmpdata = compressor.compress(bytes(65537))
+                    self.assertIsNone(decompressor.decompress(cmpdata, 65536))

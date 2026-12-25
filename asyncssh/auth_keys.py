@@ -1,4 +1,4 @@
-# Copyright (c) 2015-2024 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2015-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -20,17 +20,20 @@
 
 """Parser for SSH authorized_keys files"""
 
+import time
+
+from pathlib import PurePath
 from typing import Dict, List, Mapping, Optional, Sequence
 from typing import Set, Tuple, Union, cast
 
 try:
-    # pylint: disable=unused-import
     from .crypto import X509Name, X509NamePattern
     _x509_available = True
 except ImportError: # pragma: no cover
     _x509_available = False
 
-from .misc import ip_address, read_file
+from .misc import FilePath, OptionsParser, ip_address, parse_abs_time
+from .misc import read_file
 from .pattern import HostPatternList, WildcardPatternList
 from .public_key import KeyImportError, SSHKey
 from .public_key import SSHX509Certificate, SSHX509CertificateChain
@@ -40,13 +43,55 @@ from .public_key import import_certificate_subject
 
 _EntryOptions = Mapping[str, object]
 
-class _SSHAuthorizedKeyEntry:
+# Permissions disabled by the "restrict" option, which can each be
+# enabled again by an option of the same name or disabled on their
+# own by an option with a "no-" prefix
+_restrict_permissions = ('agent-forwarding', 'port-forwarding', 'pty',
+                         'user-rc', 'x11-forwarding')
+
+# Permissions and requirements which can be set by an option of the
+# same name or cleared by an option with a "no-" prefix
+_negatable_flags = _restrict_permissions + ('touch-required',
+                                            'verify-required')
+
+
+def _parse_host_port(option: str, value: str,
+                     allow_bare_port: bool) -> Tuple[str, Optional[int]]:
+    """Parse a host and port in a permitopen or permitlisten option
+
+       A port of '*' matches any port and is returned as `None`. If
+       allow_bare_port is set, the host can be left out and acts as
+       if it were '*'.
+
+    """
+
+    try:
+        if allow_bare_port and ':' not in value:
+            host, port_str = '*', value
+        else:
+            host, port_str = value.rsplit(':', 1)
+
+            if host.startswith('[') and host.endswith(']'):
+                host = host[1:-1]
+
+        port = None if port_str == '*' else int(port_str)
+    except ValueError:
+        raise ValueError(f'Illegal {option} value: {value}') from None
+
+    return host, port
+
+
+class _SSHAuthorizedKeyEntry(OptionsParser):
     """An entry in an SSH authorized_keys list"""
 
+    _flags = ('cert-authority', 'restrict') + _negatable_flags + \
+             tuple('no-' + flag for flag in _negatable_flags)
+
     def __init__(self, line: str):
+        super().__init__()
+
         self.key: Optional[SSHKey] = None
         self.cert: Optional[SSHX509Certificate] = None
-        self.options: Dict[str, object] = {}
 
         try:
             self._import_key_or_cert(line)
@@ -110,22 +155,54 @@ class _SSHAuthorizedKeyEntry:
                              self.options.setdefault(option, []))
         from_patterns.append(HostPatternList(value))
 
+    def _set_flag(self, option: str) -> None:
+        """Set an option with no value
+
+           The "restrict" option and options enabling or disabling
+           the permissions it covers or security key requirements are
+           applied in order, so a later option overrides an earlier one.
+
+        """
+
+        if option == 'restrict':
+            for permission in _restrict_permissions:
+                self.options.pop(permission, None)
+                self.options['no-' + permission] = True
+        elif option in _negatable_flags:
+            self.options.pop('no-' + option, None)
+        elif option.startswith('no-') and option[3:] in _negatable_flags:
+            self.options.pop(option[3:], None)
+
+        self.options[option] = True
+
+    def _set_expiry_time(self, option: str, value: str) -> None:
+        """Set an expiry time, keeping the earliest one if repeated"""
+
+        try:
+            expiry_time = parse_abs_time(value)
+        except ValueError:
+            raise ValueError(f'Illegal {option} value: {value}') from None
+
+        old_expiry_time = cast(Optional[int], self.options.get(option))
+
+        if old_expiry_time is None or expiry_time < old_expiry_time:
+            self.options[option] = expiry_time
+
     def _add_permitopen(self, option: str, value: str) -> None:
         """Add a permitopen host/port pair"""
 
-        try:
-            host, port_str = value.rsplit(':', 1)
-
-            if host.startswith('[') and host.endswith(']'):
-                host = host[1:-1]
-
-            port = None if port_str == '*' else int(port_str)
-        except ValueError:
-            raise ValueError(f'Illegal permitopen value: {value}') from None
-
         permitted_opens = cast(Set[Tuple[str, Optional[int]]],
                                self.options.setdefault(option, set()))
-        permitted_opens.add((host, port))
+        permitted_opens.add(_parse_host_port(option, value, False))
+
+    def _add_permitlisten(self, option: str, value: str) -> None:
+        """Add a permitlisten host pattern/port pair"""
+
+        host, port = _parse_host_port(option, value, True)
+
+        permitted_listens = cast(Set[Tuple[str, Optional[int]]],
+                                 self.options.setdefault(option, set()))
+        permitted_listens.add((host.lower(), port))
 
     def _add_principals(self, option: str, value: str) -> None:
         """Add a principals wildcard pattern list"""
@@ -143,72 +220,33 @@ class _SSHAuthorizedKeyEntry:
             subject_patterns.append(X509NamePattern(value))
 
     _handlers = {
-        'command':     _set_string,
-        'environment': _add_environment,
-        'from':        _add_from,
-        'permitopen':  _add_permitopen,
-        'principals':  _add_principals,
-        'subject':     _add_subject
+        'command':      _set_string,
+        'environment':  _add_environment,
+        'expiry-time':  _set_expiry_time,
+        'from':         _add_from,
+        'permitlisten': _add_permitlisten,
+        'permitopen':   _add_permitopen,
+        'principals':   _add_principals,
+        'subject':      _add_subject
     }
-
-    def _add_option(self) -> None:
-        """Add an option value"""
-
-        if self._option.startswith('='):
-            raise ValueError('Missing option name in authorized_keys')
-
-        if '=' in self._option:
-            option, value = self._option.split('=', 1)
-
-            handler = self._handlers.get(option)
-            if handler:
-                handler(self, option, value)
-            else:
-                values = cast(List[str], self.options.setdefault(option, []))
-                values.append(value)
-        else:
-            self.options[self._option] = True
-
-    def _parse_options(self, line: str) -> str:
-        """Parse options in this entry"""
-
-        self._option = ''
-
-        idx = 0
-        quoted = False
-        escaped = False
-
-        for idx, ch in enumerate(line):
-            if escaped:
-                self._option += ch
-                escaped = False
-            elif ch == '\\':
-                escaped = True
-            elif ch == '"':
-                quoted = not quoted
-            elif quoted:
-                self._option += ch
-            elif ch in ' \t':
-                break
-            elif ch == ',':
-                self._add_option()
-                self._option = ''
-            else:
-                self._option += ch
-
-        self._add_option()
-
-        if quoted:
-            raise ValueError('Unbalanced quote in authorized_keys')
-        elif escaped:
-            raise ValueError('Unbalanced backslash in authorized_keys')
-
-        return line[idx:].strip()
 
     def match_options(self, client_host: str, client_addr: str,
                       cert_principals: Optional[Sequence[str]],
-                      cert_subject: Optional['X509Name'] = None) -> bool:
-        """Match "from", "principals" and "subject" options in entry"""
+                      cert_subject: Optional['X509Name'] = None,
+                      cert_command: Optional[str] = None) -> bool:
+        """Match options which restrict when an entry can be used
+
+           This matches the "expiry-time", "from", "principals", and
+           "subject" options. As in OpenSSH, it also requires "command"
+           to be identical to the forced command in a certificate when
+           both are present.
+
+        """
+
+        expiry_time = cast(Optional[int], self.options.get('expiry-time'))
+
+        if expiry_time is not None and time.time() > expiry_time:
+            return False
 
         from_patterns = cast(List[HostPatternList], self.options.get('from'))
 
@@ -235,6 +273,12 @@ class _SSHAuthorizedKeyEntry:
             if not all(pattern.matches(cert_subject)
                        for pattern in subject_patterns):
                 return False
+
+        command = cast(Optional[str], self.options.get('command'))
+
+        if (cert_command is not None and command is not None and
+                cert_command != command):
+            return False
 
         return True
 
@@ -277,13 +321,16 @@ class SSHAuthorizedKeys:
 
     def validate(self, key: SSHKey, client_host: str, client_addr: str,
                  cert_principals: Optional[Sequence[str]] = None,
-                 ca: bool = False) -> Optional[Mapping[str, object]]:
+                 ca: bool = False,
+                 cert_command: Optional[str] = None) -> \
+                     Optional[_EntryOptions]:
         """Return whether a public key or CA is valid for authentication"""
 
         for entry in self._ca_entries if ca else self._user_entries:
             if (entry.key == key and
                     entry.match_options(client_host, client_addr,
-                                        cert_principals)):
+                                        cert_principals,
+                                        cert_command=cert_command)):
                 return entry.options
 
         return None
@@ -297,7 +344,7 @@ class SSHAuthorizedKeys:
             if (entry.cert and 'cert-authority' not in entry.options and
                     (cert.key != entry.cert.key or
                      cert.subject != entry.cert.subject)):
-                continue # pragma: no cover (work around bug in coverage tool)
+                continue
 
             if entry.match_options(client_host, client_addr,
                                    cert.user_principals, cert.subject):
@@ -322,7 +369,7 @@ def import_authorized_keys(data: str) -> SSHAuthorizedKeys:
     return SSHAuthorizedKeys(data)
 
 
-def read_authorized_keys(filelist: Union[str, Sequence[str]]) -> \
+def read_authorized_keys(filelist: Union[FilePath, Sequence[FilePath]]) -> \
         SSHAuthorizedKeys:
     """Read SSH authorized keys from a file or list of files
 
@@ -331,7 +378,8 @@ def read_authorized_keys(filelist: Union[str, Sequence[str]]) -> \
 
        :param filelist:
            The file or list of files to read the keys from.
-       :type filenlist: `str` or `list` of `str`
+       :type filelist:
+           :class:`PurePath <pathlib.PurePath>`, `str`, or a list of these
 
        :returns: An :class:`SSHAuthorizedKeys` object
 
@@ -339,8 +387,8 @@ def read_authorized_keys(filelist: Union[str, Sequence[str]]) -> \
 
     authorized_keys = SSHAuthorizedKeys()
 
-    if isinstance(filelist, str):
-        files: Sequence[str] = [filelist]
+    if isinstance(filelist, (PurePath, str)):
+        files: Sequence[FilePath] = [filelist]
     else:
         files = filelist
 

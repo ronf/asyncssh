@@ -1,4 +1,4 @@
-# Copyright (c) 2020-2023 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2020-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -20,13 +20,16 @@
 
 """PKCS#11 smart card handler"""
 
+import threading
+
 from types import TracebackType
 from typing import Dict, List, Optional, Sequence, Tuple, Type, Union, cast
 
 try:
     import pkcs11
     from pkcs11 import Attribute, KeyType, Mechanism, ObjectClass
-    from pkcs11 import PrivateKey, Token
+    from pkcs11 import PrivateKey, PublicKey, Token
+    from pkcs11.types import SignMixin
     from pkcs11.util.rsa import encode_rsa_public_key
     from pkcs11.util.ec import encode_ec_public_key
     pkcs11_available = True
@@ -77,6 +80,17 @@ if pkcs11_available:
             self._session = session
             self._privkey = privkey
 
+            session.add_ref()
+
+        def __copy__(self) -> 'SSHPKCS11KeyPair':
+            """Copy this keypair, taking a new reference to its session"""
+
+            result = type(self).__new__(type(self))
+            result.__dict__.update(self.__dict__)
+            self._session.add_ref()
+
+            return result
+
         def __del__(self) -> None:
             self._session.close()
 
@@ -88,7 +102,8 @@ if pkcs11_available:
             if sig_algorithm.startswith(b'x509v3-'):
                 sig_algorithm = sig_algorithm[7:]
 
-            sig = self._privkey.sign(data, mechanism=mechanisms[sig_algorithm])
+            privkey = cast(SignMixin, self._privkey)
+            sig = privkey.sign(data, mechanism=mechanisms[sig_algorithm])
 
             if self._privkey.key_type == KeyType.EC:
                 length = len(sig) // 2
@@ -103,6 +118,7 @@ if pkcs11_available:
         """Work around PKCS#11 sessions not supporting simultaneous opens"""
 
         _sessions: _SessionMap = {}
+        _lock = threading.RLock()
 
         def __init__(self, token_id: _TokenID, token: Token,
                      pin: Optional[str]):
@@ -128,23 +144,38 @@ if pkcs11_available:
 
             token_id = (token.manufacturer_id, token.serial)
 
-            try:
-                session = cls._sessions[token_id]
-            except KeyError:
-                session = cls(token_id, token, pin)
-                cls._sessions[token_id] = session
+            with cls._lock:
+                try:
+                    session = cls._sessions[token_id]
+                except KeyError:
+                    session = cls(token_id, token, pin)
+                    cls._sessions[token_id] = session
 
-            session._refcount += 1
-            return session
+                session._refcount += 1
+                return session
+
+        @classmethod
+        def session_count(cls) -> int:
+            """Return the number of tokens with an open session"""
+
+            with cls._lock:
+                return len(cls._sessions)
+
+        def add_ref(self) -> None:
+            """Add a reference to an open session"""
+
+            with self._lock:
+                self._refcount += 1
 
         def close(self) -> None:
             """Drop one reference to an open session"""
 
-            self._refcount -= 1
+            with self._lock:
+                self._refcount -= 1
 
-            if self._refcount == 0:
-                self._session.close()
-                del self._sessions[self._token_id]
+                if self._refcount == 0:
+                    self._session.close()
+                    del self._sessions[self._token_id]
 
         def get_keys(self, load_certs: bool, key_label: Optional[str],
                      key_id: Optional[BytesOrStr]) -> \
@@ -182,7 +213,8 @@ if pkcs11_available:
                 encoder = encoders.get(privkey.key_type)
 
                 if encoder:
-                    pubkey = import_public_key(encoder(privkey))
+                    pubkey_data = encoder(cast(PublicKey, privkey))
+                    pubkey = import_public_key(pubkey_data)
 
                     cert = certdict.get(pubkey.public_data)
 
@@ -191,8 +223,6 @@ if pkcs11_available:
                                                      pubkey, cert))
 
                     keys.append(SSHPKCS11KeyPair(self, privkey, pubkey))
-
-            self._refcount += len(keys)
 
             return keys
 
@@ -207,7 +237,7 @@ if pkcs11_available:
         """Load PIV keys and X.509 certificates from a PKCS#11 token
 
            This function loads a list of SSH keypairs with optional X.509
-           cerificates from attached PKCS#11 security tokens. The PKCS#11
+           certificates from attached PKCS#11 security tokens. The PKCS#11
            provider must be specified, along with a user PIN if the
            tokens are set to require one.
 
@@ -227,7 +257,8 @@ if pkcs11_available:
                .. note:: If you have an active asyncio event loop at
                          the time you call this function, you may want
                          to consider running it via a call to
-                         :meth:`asyncio.AbstractEventLoop.run_in_executor`.
+                         :meth:`loop.run_in_executor()
+                         <asyncio.loop.run_in_executor>`.
                          While retrieving the keys generally takes only a
                          fraction of a second, calling this function
                          directly could block asyncio event processing
@@ -260,7 +291,7 @@ if pkcs11_available:
            :type key_label: `str`
            :type key_id: `bytes` or `str`
 
-           :returns: list of class:`SSHKeyPair`
+           :returns: list of :class:`SSHKeyPair`
 
         """
 

@@ -1,4 +1,4 @@
-# Copyright (c) 2013-2023 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2013-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -23,22 +23,26 @@
 from typing import Optional, Tuple, Union, cast
 
 from .asn1 import ASN1DecodeError, ObjectIdentifier, der_encode, der_decode
-from .crypto import DSAPrivateKey, DSAPublicKey
+from .crypto import dsa_available
 from .misc import all_ints
 from .packet import MPInt, String, SSHPacket
-from .public_key import SSHKey, SSHOpenSSHCertificateV01, KeyExportError
+from .public_key import SSHKey, SSHOpenSSHCertificateV01
+from .public_key import KeyImportError, KeyExportError
 from .public_key import register_public_key_alg, register_certificate_alg
 from .public_key import register_x509_certificate_alg
 
+if dsa_available: # pragma: no branch
+    from .crypto import DSAPrivateKey, DSAPublicKey
 
-_PrivateKeyArgs = Tuple[int, int, int, int, int]
+
+_PrivateKeyArgs = Tuple[int, int, int, Optional[int], int]
 _PublicKeyArgs = Tuple[int, int, int, int]
 
 
 class _DSAKey(SSHKey):
     """Handler for DSA public key encryption"""
 
-    _key: Union[DSAPrivateKey, DSAPublicKey]
+    _key: 'Union[DSAPrivateKey, DSAPublicKey]'
 
     algorithm = b'ssh-dss'
     default_x509_hash = 'sha256'
@@ -49,9 +53,6 @@ class _DSAKey(SSHKey):
     all_sig_algorithms = set(sig_algorithms)
 
     def __eq__(self, other: object) -> bool:
-        # This isn't protected access - both objects are _DSAKey instances
-        # pylint: disable=protected-access
-
         return (isinstance(other, type(self)) and
                 self._key.p == other._key.p and
                 self._key.q == other._key.q and
@@ -67,8 +68,9 @@ class _DSAKey(SSHKey):
     def generate(cls, algorithm: bytes) -> '_DSAKey': # type: ignore
         """Generate a new DSA private key"""
 
-        # pylint: disable=arguments-differ,unused-argument
+        # pylint: disable=arguments-differ
 
+        # pylint: disable-next=possibly-used-before-assignment
         return cls(DSAPrivateKey.generate(key_size=1024))
 
     @classmethod
@@ -77,7 +79,10 @@ class _DSAKey(SSHKey):
 
         p, q, g, y, x = cast(_PrivateKeyArgs, key_params)
 
-        return cls(DSAPrivateKey.construct(p, q, g, y, x))
+        try:
+            return cls(DSAPrivateKey.construct(p, q, g, y, x))
+        except ValueError:
+            raise KeyImportError('Invalid DSA private key') from None
 
     @classmethod
     def make_public(cls, key_params: object) -> SSHKey:
@@ -85,7 +90,11 @@ class _DSAKey(SSHKey):
 
         p, q, g, y = cast(_PublicKeyArgs, key_params)
 
-        return cls(DSAPublicKey.construct(p, q, g, y))
+        try:
+            # pylint: disable-next=possibly-used-before-assignment
+            return cls(DSAPublicKey.construct(p, q, g, y))
+        except ValueError:
+            raise KeyImportError('Invalid DSA public key') from None
 
     @classmethod
     def decode_pkcs1_private(cls, key_data: object) -> \
@@ -117,14 +126,13 @@ class _DSAKey(SSHKey):
 
         try:
             x = der_decode(data)
-        except ASN1DecodeError:
+        except (ASN1DecodeError, UnicodeDecodeError):
             return None
 
         if (isinstance(alg_params, tuple) and len(alg_params) == 3 and
                 all_ints(alg_params) and isinstance(x, int)):
             p, q, g = alg_params
-            y: int = pow(g, x, p)
-            return p, q, g, y, x
+            return p, q, g, None, x
         else:
             return None
 
@@ -135,7 +143,7 @@ class _DSAKey(SSHKey):
 
         try:
             y = der_decode(data)
-        except ASN1DecodeError:
+        except (ASN1DecodeError, UnicodeDecodeError):
             return None
 
         if (isinstance(alg_params, tuple) and len(alg_params) == 3 and
@@ -182,7 +190,7 @@ class _DSAKey(SSHKey):
 
         return (self._key.y, self._key.p, self._key.q, self._key.g)
 
-    def encode_pkcs8_private(self) -> Tuple[object, object]:
+    def encode_pkcs8_private(self) -> Tuple[object, bytes]:
         """Encode a PKCS#8 format DSA private key"""
 
         if not self._key.x:
@@ -190,7 +198,7 @@ class _DSAKey(SSHKey):
 
         return (self._key.p, self._key.q, self._key.g), der_encode(self._key.x)
 
-    def encode_pkcs8_public(self) -> Tuple[object, object]:
+    def encode_pkcs8_public(self) -> Tuple[object, bytes]:
         """Encode a PKCS#8 format DSA public key"""
 
         return (self._key.p, self._key.q, self._key.g), der_encode(self._key.y)
@@ -222,8 +230,6 @@ class _DSAKey(SSHKey):
     def sign_ssh(self, data: bytes, sig_algorithm: bytes) -> bytes:
         """Compute an SSH-encoded signature of the specified data"""
 
-        # pylint: disable=unused-argument
-
         if not self._key.x:
             raise ValueError('Private key needed for signing')
 
@@ -234,8 +240,6 @@ class _DSAKey(SSHKey):
     def verify_ssh(self, data: bytes, sig_algorithm: bytes,
                    packet: SSHPacket) -> bool:
         """Verify an SSH-encoded signature of the specified data"""
-
-        # pylint: disable=unused-argument
 
         sig = packet.get_string()
         packet.check_end()
@@ -249,10 +253,15 @@ class _DSAKey(SSHKey):
         return self._key.verify(data, der_encode((r, s)), 'sha1')
 
 
-register_public_key_alg(b'ssh-dss', _DSAKey, False)
+def register_algorithms() -> None:
+    """Register DSA public key and certificate algorithms"""
 
-register_certificate_alg(1, b'ssh-dss', b'ssh-dss-cert-v01@openssh.com',
-                         _DSAKey, SSHOpenSSHCertificateV01, False)
+    if dsa_available: # pragma: no branch
+        register_public_key_alg(b'ssh-dss', _DSAKey, False)
 
-for alg in _DSAKey.x509_algorithms:
-    register_x509_certificate_alg(alg, False)
+        register_certificate_alg(1, b'ssh-dss',
+                                 b'ssh-dss-cert-v01@openssh.com',
+                                 _DSAKey, SSHOpenSSHCertificateV01, False)
+
+        for alg in _DSAKey.x509_algorithms:
+            register_x509_certificate_alg(alg, False)

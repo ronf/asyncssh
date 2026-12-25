@@ -1,10 +1,11 @@
 [build-system]
-requires = ['setuptools']
+requires = ['setuptools >= 77.0.3']
 build-backend = 'setuptools.build_meta'
 
 [project]
 name        = 'asyncssh'
-license     = {text = 'EPL-2.0 OR GPL-2.0-or-later'}
+license     = 'EPL-2.0 OR GPL-2.0-or-later'
+license-files = ['LICENSE', 'COPYRIGHT']
 description = 'AsyncSSH: Asynchronous SSHv2 client and server library'
 readme      = 'README.rst'
 authors     = [{name = 'Ron Frederick', email = 'ronf@timeheart.net'}]
@@ -12,7 +13,6 @@ classifiers = [
     'Development Status :: 5 - Production/Stable',
     'Environment :: Console',
     'Intended Audience :: Developers',
-    'License :: OSI Approved',
     'Operating System :: MacOS :: MacOS X',
     'Operating System :: POSIX',
     'Programming Language :: Python :: 3.10',
@@ -20,6 +20,7 @@ classifiers = [
     'Programming Language :: Python :: 3.12',
     'Programming Language :: Python :: 3.13',
     'Programming Language :: Python :: 3.14',
+    'Programming Language :: Python :: 3.15',
     'Topic :: Internet',
     'Topic :: Security :: Cryptography',
     'Topic :: Software Development :: Libraries :: Python Modules',
@@ -27,7 +28,7 @@ classifiers = [
 ]
 requires-python = '>= 3.10'
 dependencies    = [
-    'cryptography >= 39.0',
+    'cryptography >= 48.0.1',
     'typing_extensions >= 4.0.0',
 ]
 dynamic = ['version']
@@ -43,7 +44,7 @@ pywin32   = ['pywin32 >= 227']
 
 
 [project.urls]
-Homepage      = 'http://asyncssh.timeheart.net'
+Homepage      = 'https://asyncssh.timeheart.net'
 Documentation = 'https://asyncssh.readthedocs.io'
 Source        = 'https://github.com/ronf/asyncssh'
 Tracker       = 'https://github.com/ronf/asyncssh/issues'
@@ -56,3 +57,11 @@ include = ['asyncssh*']
 
 [tool.setuptools.package-data]
 asyncssh = ['py.typed']
+
+[tool.codespell]
+# Separated by commas, specifies files or directories to skip
+skip = "*.json,*.csv,./docs/build"
+
+# Choose the dictionary confidence level (1-4, default is 3)
+# 1 = low confidence (more false positives), 4 = high confidence
+check-filenames = true

@@ -1,4 +1,4 @@
-# Copyright (c) 2013-2024 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2013-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -24,7 +24,7 @@ from typing import Dict, Optional, Tuple, Union, cast
 
 from .asn1 import ASN1DecodeError, BitString, ObjectIdentifier, TaggedDERObject
 from .asn1 import der_encode, der_decode
-from .crypto import CryptoKey, ECDSAPrivateKey, ECDSAPublicKey
+from .crypto import ECDSAPrivateKey, ECDSAPublicKey, ModernCryptoKey
 from .crypto import lookup_ec_curve_by_params
 from .packet import MPInt, String, SSHPacket
 from .public_key import SSHKey, SSHOpenSSHCertificateV01
@@ -58,7 +58,7 @@ class _ECKey(SSHKey):
     pem_name = b'EC'
     pkcs8_oid = ObjectIdentifier('1.2.840.10045.2.1')
 
-    def __init__(self, key: CryptoKey):
+    def __init__(self, key: ModernCryptoKey):
         super().__init__(key)
 
         self.algorithm = b'ecdsa-sha2-' + self._key.curve_id
@@ -70,9 +70,6 @@ class _ECKey(SSHKey):
         self._hash_alg = _hash_algs[self._key.curve_id]
 
     def __eq__(self, other: object) -> bool:
-        # This isn't protected access - both objects are _ECKey instances
-        # pylint: disable=protected-access
-
         return (isinstance(other, type(self)) and
                 self._key.curve_id == other._key.curve_id and
                 self._key.x == other._key.x and
@@ -135,8 +132,11 @@ class _ECKey(SSHKey):
         if isinstance(private_value, bytes):
             private_value = int.from_bytes(private_value, 'big')
 
-        return cls(ECDSAPrivateKey.construct(curve_id, public_value,
-                                             private_value))
+        try:
+            return cls(ECDSAPrivateKey.construct(curve_id, public_value,
+                                                 private_value))
+        except ValueError:
+            raise KeyImportError('Invalid EC private key') from None
 
     @classmethod
     def make_public(cls, key_params: object) -> SSHKey:
@@ -144,7 +144,10 @@ class _ECKey(SSHKey):
 
         curve_id, public_value = cast(_PublicKeyArgs, key_params)
 
-        return cls(ECDSAPublicKey.construct(curve_id, public_value))
+        try:
+            return cls(ECDSAPublicKey.construct(curve_id, public_value))
+        except ValueError:
+            raise KeyImportError('Invalid EC public key') from None
 
     @classmethod
     def decode_pkcs1_private(cls, key_data: object) -> \
@@ -176,8 +179,6 @@ class _ECKey(SSHKey):
             Optional[_PublicKeyArgs]:
         """Decode a PKCS#1 format EC public key"""
 
-        # pylint: disable=unused-argument
-
         raise KeyImportError('PKCS#1 not supported for EC public keys')
 
     @classmethod
@@ -187,7 +188,7 @@ class _ECKey(SSHKey):
 
         try:
             key_data = der_decode(data)
-        except ASN1DecodeError:
+        except (ASN1DecodeError, UnicodeDecodeError):
             key_data = None
 
         if (isinstance(key_data, tuple) and len(key_data) > 1 and
@@ -256,7 +257,7 @@ class _ECKey(SSHKey):
 
         raise KeyExportError('PKCS#1 is not supported for EC public keys')
 
-    def encode_pkcs8_private(self) -> Tuple[object, object]:
+    def encode_pkcs8_private(self) -> Tuple[object, bytes]:
         """Encode a PKCS#8 format EC private key"""
 
         if not self._key.private_value:
@@ -265,7 +266,7 @@ class _ECKey(SSHKey):
         return self._alg_oid, der_encode((1, self._key.private_value,
                                           self.encode_public_tagged()))
 
-    def encode_pkcs8_public(self) -> Tuple[object, object]:
+    def encode_pkcs8_public(self) -> Tuple[object, bytes]:
         """Encode a PKCS#8 format EC public key"""
 
         return self._alg_oid, self._key.public_value
@@ -297,8 +298,6 @@ class _ECKey(SSHKey):
     def sign_ssh(self, data: bytes, sig_algorithm: bytes) -> bytes:
         """Compute an SSH-encoded signature of the specified data"""
 
-        # pylint: disable=unused-argument
-
         if not self._key.private_value:
             raise ValueError('Private key needed for signing')
 
@@ -309,8 +308,6 @@ class _ECKey(SSHKey):
     def verify_ssh(self, data: bytes, sig_algorithm: bytes,
                    packet: SSHPacket) -> bool:
         """Verify an SSH-encoded signature of the specified data"""
-
-        # pylint: disable=unused-argument
 
         sig = packet.get_string()
         packet.check_end()
@@ -323,19 +320,26 @@ class _ECKey(SSHKey):
         return self._key.verify(data, der_encode((r, s)), self._hash_alg)
 
 
-for _curve_id, _oid_str in ((b'nistp521', '1.3.132.0.35'),
-                            (b'nistp384', '1.3.132.0.34'),
-                            (b'nistp256', '1.2.840.10045.3.1.7'),
-                            (b'1.3.132.0.10', '1.3.132.0.10')):
-    _algorithm = b'ecdsa-sha2-' + _curve_id
-    _cert_algorithm = _algorithm + b'-cert-v01@openssh.com'
-    _x509_algorithm = b'x509v3-' + _algorithm
+_curves = ((b'nistp521', '1.3.132.0.35'),
+           (b'nistp384', '1.3.132.0.34'),
+           (b'nistp256', '1.2.840.10045.3.1.7'),
+           (b'1.3.132.0.10', '1.3.132.0.10'))
 
+for _curve_id, _oid_str in _curves:
     _oid = ObjectIdentifier(_oid_str)
     _alg_oids[_curve_id] = _oid
     _alg_oid_map[_oid] = _curve_id
 
-    register_public_key_alg(_algorithm, _ECKey, True, (_algorithm,))
-    register_certificate_alg(1, _algorithm, _cert_algorithm,
-                             _ECKey, SSHOpenSSHCertificateV01, True)
-    register_x509_certificate_alg(_x509_algorithm, True)
+
+def register_algorithms() -> None:
+    """Register ECDSA public key and certificate algorithms"""
+
+    for curve_id, _ in _curves:
+        algorithm = b'ecdsa-sha2-' + curve_id
+        cert_algorithm = algorithm + b'-cert-v01@openssh.com'
+        x509_algorithm = b'x509v3-' + algorithm
+
+        register_public_key_alg(algorithm, _ECKey, True, (algorithm,))
+        register_certificate_alg(1, algorithm, cert_algorithm,
+                                 _ECKey, SSHOpenSSHCertificateV01, True)
+        register_x509_certificate_alg(x509_algorithm, True)

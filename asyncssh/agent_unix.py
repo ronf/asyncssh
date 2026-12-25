@@ -1,4 +1,4 @@
-# Copyright (c) 2016-2024 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2016-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -36,4 +36,5 @@ async def open_agent(agent_path: str) -> Tuple['AgentReader', 'AgentWriter']:
     if not agent_path:
         raise OSError(errno.ENOENT, 'Agent not found')
 
-    return await asyncio.open_unix_connection(agent_path)
+    return await asyncio.open_unix_connection( # type: ignore[attr-defined]
+        agent_path)

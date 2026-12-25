@@ -1,4 +1,4 @@
-# Copyright (c) 2015-2025 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2015-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -25,12 +25,15 @@ import inspect
 import unittest
 
 from hashlib import sha1
+from typing import Any
+from unittest.mock import patch
 
 import asyncssh
 
 from asyncssh.crypto import curve25519_available, curve448_available
-from asyncssh.crypto import sntrup_available
-from asyncssh.crypto import Curve25519DH, Curve448DH, ECDH, PQDH
+from asyncssh.crypto import mlkem_available, sntrup_available
+from asyncssh.crypto import Curve25519DH, Curve448DH, ECDH, MLKEM, SNTRUP
+from asyncssh.crypto.pq import _OQSKEM, _PyCAKEM
 from asyncssh.kex_dh import MSG_KEXDH_INIT, MSG_KEXDH_REPLY
 from asyncssh.kex_dh import MSG_KEX_DH_GEX_REQUEST, MSG_KEX_DH_GEX_GROUP
 from asyncssh.kex_dh import MSG_KEX_DH_GEX_INIT, MSG_KEX_DH_GEX_REPLY, _KexDHGex
@@ -42,6 +45,7 @@ from asyncssh.kex_rsa import MSG_KEXRSA_DONE
 from asyncssh.gss import GSSClient, GSSServer
 from asyncssh.kex import register_kex_alg, get_kex_algs, get_kex
 from asyncssh.packet import SSHPacket, Boolean, Byte, MPInt, String
+from asyncssh.packet import UInt32
 from asyncssh.public_key import decode_ssh_public_key
 
 from .util import asynctest, get_test_key, gss_available, patch_gss
@@ -55,10 +59,10 @@ class _KexConnectionStub(ConnectionStub):
         super().__init__(peer, server)
 
         self._gss = gss
-        self._key_waiter = asyncio.Future()
+        self._key_waiter: Any = asyncio.Future()
 
         self._duplicate = duplicate
-        self._kex = get_kex(self, alg)
+        self._kex: Any = get_kex(self, alg) # type: ignore[arg-type]
 
     async def start(self):
         """Start key exchange"""
@@ -85,8 +89,6 @@ class _KexConnectionStub(ConnectionStub):
 
     def get_hash_prefix(self):
         """Return the bytes used in calculating unique connection hashes"""
-
-        # pylint: disable=no-self-use
 
         return b'prefix'
 
@@ -156,7 +158,7 @@ class _KexConnectionStub(ConnectionStub):
         await self.process_packet(Byte(MSG_KEX_ECDH_INIT) + String(client_pub))
 
     async def simulate_ecdh_reply(self, host_key_data, server_pub, sig):
-        """Simulate receiving ab ECDH reply packet"""
+        """Simulate receiving an ECDH reply packet"""
 
         await self.process_packet(b''.join((Byte(MSG_KEX_ECDH_REPLY),
                                             String(host_key_data),
@@ -209,12 +211,17 @@ class _KexClientStub(_KexConnectionStub):
 
         self.close()
 
-    def validate_server_host_key(self, host_key_data):
+    def validate_server_host_key(self, host_key_data, sig):
         """Validate and return the server's host key"""
 
-        # pylint: disable=no-self-use
+        # pylint: disable=unused-argument
 
         return decode_ssh_public_key(host_key_data)
+
+    def set_initial_host_key_sig(self, key_data, sig):
+        """Record the server host key and signature from the initial kex"""
+
+        # pylint: disable=unused-argument
 
 
 class _KexServerStub(_KexConnectionStub):
@@ -293,19 +300,19 @@ class _TestKex(AsyncTestCase):
     async def test_dh_gex_old(self):
         """Unit test old DH group exchange request"""
 
-        register_kex_alg(b'dh-gex-sha1-1024', _KexDHGex, sha1, (1024,), True)
         register_kex_alg(b'dh-gex-sha1-2048', _KexDHGex, sha1, (2048,), True)
+        register_kex_alg(b'dh-gex-sha1-3072', _KexDHGex, sha1, (3072,), True)
 
-        for size in (b'1024', b'2048'):
+        for size in (b'2048', b'3072'):
             with self.subTest('Old DH group exchange', size=size):
                 await self._check_kex(b'dh-gex-sha1-' + size)
 
     @asynctest
     async def test_dh_gex(self):
-        """Unit test old DH group exchange request"""
+        """Unit test DH group exchange request"""
 
-        register_kex_alg(b'dh-gex-sha1-1024-1536', _KexDHGex, sha1,
-                         (1024, 1536), True)
+        register_kex_alg(b'dh-gex-sha1-2048-2048', _KexDHGex, sha1,
+                         (2048, 2048), True)
         register_kex_alg(b'dh-gex-sha1-1536-3072', _KexDHGex, sha1,
                          (1536, 3072), True)
         register_kex_alg(b'dh-gex-sha1-2560-2560', _KexDHGex, sha1,
@@ -314,11 +321,32 @@ class _TestKex(AsyncTestCase):
                          (2560, 4096), True)
         register_kex_alg(b'dh-gex-sha1-9216-9216', _KexDHGex, sha1,
                          (9216, 9216), True)
+        register_kex_alg(b'dh-gex-sha1-3500-4500', _KexDHGex, sha1,
+                         (3500, 4500, 3500), True)
 
-        for size in (b'1024-1536', b'1536-3072', b'2560-2560',
-                     b'2560-4096', b'9216-9216'):
-            with self.subTest('Old DH group exchange', size=size):
+        for size in (b'2048-2048', b'1536-3072', b'2560-2560',
+                     b'2560-4096', b'9216-9216', b'3500-4500'):
+            with self.subTest('DH group exchange', size=size):
                 await self._check_kex(b'dh-gex-sha1-' + size)
+
+    @asynctest
+    async def test_dh_gex_no_group(self):
+        """Unit test DH group exchange with no group in requested range"""
+
+        for sizes in ((512, 512, 768), (1024, 1024, 1536),
+                      (3500, 3500, 4000),
+                      (4096, 4096, 2048)):
+            with self.subTest('No DH group in range', sizes=sizes):
+                client_conn, server_conn = _KexClientStub.make_pair(
+                    b'diffie-hellman-group-exchange-sha1')
+
+                with self.assertRaises(asyncssh.KeyExchangeFailed):
+                    await server_conn.process_packet(
+                        Byte(MSG_KEX_DH_GEX_REQUEST) +
+                        b''.join(UInt32(size) for size in sizes))
+
+                client_conn.close()
+                server_conn.close()
 
     @asynctest
     async def test_dh_errors(self):
@@ -370,6 +398,14 @@ class _TestKex(AsyncTestCase):
         with self.subTest('Group sent to server'):
             with self.assertRaises(asyncssh.ProtocolError):
                 await server_conn.simulate_dh_gex_group(1, 2)
+
+        with self.subTest('Group too small'):
+            with self.assertRaises(asyncssh.KeyExchangeFailed):
+                await client_conn.simulate_dh_gex_group((1 << 2046) + 1, 2)
+
+        with self.subTest('Group too large'):
+            with self.assertRaises(asyncssh.KeyExchangeFailed):
+                await client_conn.simulate_dh_gex_group((1 << 8192) + 1, 2)
 
         with self.subTest('Init sent to client'):
             with self.assertRaises(asyncssh.ProtocolError):
@@ -577,15 +613,50 @@ class _TestKex(AsyncTestCase):
         client_conn.close()
         server_conn.close()
 
+    @unittest.skipUnless(mlkem_available, 'ML-KEM not available')
+    @asynctest
+    async def test_mlkemdh_errors(self):
+        """Unit test error conditions in ML-KEM key exchange"""
+
+        mlkem = MLKEM(b'mlkem768')
+
+        client_conn, server_conn = \
+            _KexClientStub.make_pair(b'mlkem768x25519-sha256')
+
+        with self.subTest('Invalid client ML-KEM public key'):
+            with self.assertRaises(asyncssh.ProtocolError):
+                await server_conn.simulate_ecdh_init(b'')
+
+        with self.subTest('Invalid client Curve25519 public key'):
+            with self.assertRaises(asyncssh.ProtocolError):
+                pub = mlkem.pubkey_bytes * b'\0'
+                await server_conn.simulate_ecdh_init(pub)
+
+        with self.subTest('Invalid server ML-KEM public key'):
+            with self.assertRaises(asyncssh.ProtocolError):
+                host_key = server_conn.get_server_host_key()
+                await client_conn.simulate_ecdh_reply(host_key.public_data,
+                                                      b'', b'')
+
+        with self.subTest('Invalid server Curve25519 public key'):
+            with self.assertRaises(asyncssh.ProtocolError):
+                host_key = server_conn.get_server_host_key()
+                ciphertext = mlkem.ciphertext_bytes * b'\0'
+                await client_conn.simulate_ecdh_reply(host_key.public_data,
+                                                      ciphertext, b'')
+
+        client_conn.close()
+        server_conn.close()
+
     @unittest.skipUnless(sntrup_available, 'SNTRUP761 not available')
     @asynctest
     async def test_sntrup761dh_errors(self):
         """Unit test error conditions in SNTRUP761 key exchange"""
 
-        pqdh = PQDH(b'sntrup761')
+        sntrup = SNTRUP(b'sntrup761')
 
         client_conn, server_conn = \
-            _KexClientStub.make_pair(b'sntrup761x25519-sha512@openssh.com')
+            _KexClientStub.make_pair(b'sntrup761x25519-sha512')
 
         with self.subTest('Invalid client SNTRUP761 public key'):
             with self.assertRaises(asyncssh.ProtocolError):
@@ -593,7 +664,7 @@ class _TestKex(AsyncTestCase):
 
         with self.subTest('Invalid client Curve25519 public key'):
             with self.assertRaises(asyncssh.ProtocolError):
-                pub = pqdh.pubkey_bytes * b'\0'
+                pub = sntrup.pubkey_bytes * b'\0'
                 await server_conn.simulate_ecdh_init(pub)
 
         with self.subTest('Invalid server SNTRUP761 public key'):
@@ -605,7 +676,7 @@ class _TestKex(AsyncTestCase):
         with self.subTest('Invalid server Curve25519 public key'):
             with self.assertRaises(asyncssh.ProtocolError):
                 host_key = server_conn.get_server_host_key()
-                ciphertext = pqdh.ciphertext_bytes * b'\0'
+                ciphertext = sntrup.ciphertext_bytes * b'\0'
                 await client_conn.simulate_ecdh_reply(host_key.public_data,
                                                       ciphertext, b'')
 
@@ -635,10 +706,33 @@ class _TestKex(AsyncTestCase):
             with self.assertRaises(asyncssh.ProtocolError):
                 await client_conn.simulate_rsa_pubkey(b'', b'')
 
+        for desc, alg_name, kwargs in (
+                ('Non-RSA transient key', 'ecdsa-sha2-nistp256', {}),
+                ('Transient key too small', 'ssh-rsa', {'key_size': 1024})):
+            with self.subTest(desc):
+                with self.assertRaises(asyncssh.KeyExchangeFailed):
+                    trans_key = get_test_key(alg_name, **kwargs)
+                    await client_conn.simulate_rsa_pubkey(
+                        b'', trans_key.public_data)
+
         with self.subTest('Invalid encrypted secret'):
             with self.assertRaises(asyncssh.KeyExchangeFailed):
                 await server_conn.start()
                 await server_conn.simulate_rsa_secret(b'')
+
+        # pylint: disable=protected-access
+        server_kex = server_conn._kex
+        trans_key = server_kex._trans_key.convert_to_public()
+
+        with self.subTest('Negative shared secret'):
+            with self.assertRaises(asyncssh.KeyExchangeFailed):
+                encrypted_k = trans_key.encrypt(MPInt(-1),
+                                                server_kex.algorithm)
+                await server_conn.simulate_rsa_secret(encrypted_k)
+
+        with self.subTest('Shared secret too large to encrypt'):
+            self.assertIsNone(trans_key.encrypt(MPInt(server_kex._k_limit),
+                                                server_kex.algorithm))
 
         with self.subTest('Invalid signature'):
             with self.assertRaises(asyncssh.KeyExchangeFailed):
@@ -655,4 +749,21 @@ class _TestKex(AsyncTestCase):
         """Test providing an invalid PQ algorithm"""
 
         with self.assertRaisesRegex(ValueError, 'Unknown PQ algorithm invalid'):
-            PQDH(b'invalid')
+            MLKEM(b'invalid')
+
+    def test_unsupported_pq_alg(self):
+        """Test providing a PQ algorithm a crypto library doesn't support"""
+
+        with patch.dict('asyncssh.crypto.pq._pq_alg_sizes',
+                        {b'invalid': (0, 0, 0, 0)}):
+            for cls in (_PyCAKEM, _OQSKEM):
+                with self.subTest(cls=cls.__name__):
+                    with self.assertRaisesRegex(
+                            ValueError, 'Unknown PQ algorithm invalid'):
+                        cls(b'invalid')
+
+    def test_invalid_ec_curve(self):
+        """Test providing an invalid EC curve"""
+
+        with self.assertRaisesRegex(ValueError, 'Unknown EC curve invalid'):
+            ECDH(b'invalid')

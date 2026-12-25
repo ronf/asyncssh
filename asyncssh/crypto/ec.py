@@ -1,4 +1,4 @@
-# Copyright (c) 2015-2024 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2015-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -27,11 +27,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.hazmat.primitives.serialization import PublicFormat
 
-from .misc import CryptoKey, PyCAKey, hashes
+from .misc import ModernCryptoKey, PyCAKey, hashes
 
-
-# Short variable names are used here, matching names in the spec
-# pylint: disable=invalid-name
 
 _curves: Mapping[bytes, Type[ec.EllipticCurve]] = {
     b'1.3.132.0.10': ec.SECP256K1,
@@ -41,7 +38,7 @@ _curves: Mapping[bytes, Type[ec.EllipticCurve]] = {
 }
 
 
-class _ECKey(CryptoKey):
+class _ECKey(ModernCryptoKey):
     """Base class for shim around PyCA for EC keys"""
 
     def __init__(self, pyca_key: PyCAKey, curve_id: bytes,
@@ -121,12 +118,27 @@ class ECDSAPrivateKey(_ECKey):
         return cls(priv_key, curve_id, pub, public_value, priv)
 
     @classmethod
+    def derive(cls, curve_id: bytes, private_value: int) -> 'ECDSAPrivateKey':
+        """Construct an ECDSA private key from only its private value"""
+
+        curve = cls.lookup_curve(curve_id)
+
+        return cls._from_pyca(curve_id,
+                              ec.derive_private_key(private_value, curve()))
+
+    @classmethod
     def generate(cls, curve_id: bytes) -> 'ECDSAPrivateKey':
         """Generate a new ECDSA private key"""
 
         curve = cls.lookup_curve(curve_id)
 
-        priv_key = ec.generate_private_key(curve())
+        return cls._from_pyca(curve_id, ec.generate_private_key(curve()))
+
+    @classmethod
+    def _from_pyca(cls, curve_id: bytes,
+                   priv_key: ec.EllipticCurvePrivateKey) -> 'ECDSAPrivateKey':
+        """Construct an ECDSA private key from a PyCA private key"""
+
         priv = priv_key.private_numbers()
 
         pub_key = priv_key.public_key()
@@ -137,10 +149,9 @@ class ECDSAPrivateKey(_ECKey):
 
         return cls(priv_key, curve_id, pub, public_value, priv)
 
-    def sign(self, data: bytes, hash_name: str = '') -> bytes:
+    def sign(self, data: bytes, hash_name: str = '',
+             context: bytes = b'') -> bytes:
         """Sign a block of data"""
-
-        # pylint: disable=unused-argument
 
         priv_key = cast('ec.EllipticCurvePrivateKey', self.pyca_key)
         return priv_key.sign(data, ec.ECDSA(hashes[hash_name]()))
@@ -162,7 +173,8 @@ class ECDSAPublicKey(_ECKey):
 
         return cls(pub_key, curve_id, pub, public_value)
 
-    def verify(self, data: bytes, sig: bytes, hash_name: str = '') -> bool:
+    def verify(self, data: bytes, sig: bytes, hash_name: str = '',
+               context: bytes = b'') -> bool:
         """Verify the signature on a block of data"""
 
         try:
@@ -179,7 +191,7 @@ class ECDH:
     def __init__(self, curve_id: bytes):
         try:
             curve = _curves[curve_id]
-        except KeyError: # pragma: no cover, other curves not registered
+        except KeyError:
             raise ValueError(f'Unknown EC curve {curve_id.decode()}') from None
 
         self._priv_key = ec.generate_private_key(curve())

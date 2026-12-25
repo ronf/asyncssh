@@ -1,4 +1,4 @@
-# Copyright (c) 2016-2024 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2016-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -24,13 +24,18 @@ import asyncio
 import os
 import sys
 from types import TracebackType
-from typing import TYPE_CHECKING, List, Optional, Sequence, Tuple, Type, Union
-from typing_extensions import Protocol, Self
+from typing import TYPE_CHECKING, List, Optional, Protocol, Sequence, Tuple
+from typing import Type, Union, cast
+from typing_extensions import Self
 
+from .forward import SSHForwarder
 from .listener import SSHForwardListener
 from .misc import async_context_manager, maybe_wait_closed
-from .packet import Byte, String, UInt32, PacketDecodeError, SSHPacket
-from .public_key import KeyPairListArg, SSHCertificate, SSHKeyPair
+from .packet import Boolean, Byte, String, UInt32
+from .packet import PacketDecodeError, SSHPacket
+from .public_key import KeyImportError, KeyPairListArg, SSHCertificate
+from .public_key import SSHKeyPair, SSHX509Certificate, SSHX509CertificateChain
+from .public_key import import_certificate
 from .public_key import load_default_keypairs, load_keypairs
 
 if TYPE_CHECKING:
@@ -42,6 +47,7 @@ class AgentReader(Protocol):
 
     async def readexactly(self, n: int) -> bytes:
         """Read exactly n bytes from the SSH agent"""
+        ...
 
 
 class AgentWriter(Protocol):
@@ -49,15 +55,18 @@ class AgentWriter(Protocol):
 
     def write(self, data: bytes) -> None:
         """Write bytes to the SSH agent"""
+        ...
 
     def close(self) -> None:
         """Close connection to the SSH agent"""
+        ...
 
     async def wait_closed(self) -> None:
         """Wait for the connection to the SSH agent to close"""
+        ...
 
 
-if sys.platform == 'win32': # pragma: no cover
+if sys.platform == 'win32': # pragma: cover only win32
     from .agent_win32 import open_agent
 else:
     from .agent_unix import open_agent
@@ -68,6 +77,7 @@ class _SupportsOpenAgentConnection(Protocol):
 
     async def open_agent_connection(self) -> Tuple[AgentReader, AgentWriter]:
         """Open a forwarded ssh-agent connection back to the client"""
+        ...
 
 
 _AgentPath = Union[str, _SupportsOpenAgentConnection]
@@ -93,6 +103,7 @@ SSH_AGENT_SUCCESS                        = 6
 SSH_AGENT_IDENTITIES_ANSWER              = 12
 SSH_AGENT_SIGN_RESPONSE                  = 14
 SSH_AGENT_EXTENSION_FAILURE              = 28
+SSH_AGENT_EXTENSION_RESPONSE             = 29
 
 # SSH agent constraint numbers
 SSH_AGENT_CONSTRAIN_LIFETIME             = 1
@@ -111,13 +122,14 @@ class SSHAgentKeyPair(SSHKeyPair):
 
     def __init__(self, agent: 'SSHAgentClient', algorithm: bytes,
                  public_data: bytes, comment: bytes):
-        is_cert = algorithm.endswith(b'-cert-v01@openssh.com')
+        # Hybrid certificate algorithms have no version or domain
+        is_cert = algorithm.endswith((b'-cert-v01@openssh.com', b'-cert'))
 
         if is_cert:
+            sig_algorithm = algorithm[:algorithm.rindex(b'-cert')]
+
             if algorithm.startswith(b'sk-'):
-                sig_algorithm = algorithm[:-21] + b'@openssh.com'
-            else:
-                sig_algorithm = algorithm[:-21]
+                sig_algorithm += b'@openssh.com'
         else:
             sig_algorithm = algorithm
 
@@ -145,12 +157,6 @@ class SSHAgentKeyPair(SSHKeyPair):
 
         return self._is_cert
 
-    @property
-    def has_x509_chain(self) -> bool:
-        """ Return if this key pair has an associated X.509 cert chain"""
-
-        return False
-
     def set_certificate(self, cert: SSHCertificate) -> None:
         """Set certificate to use with this key"""
 
@@ -163,15 +169,30 @@ class SSHAgentKeyPair(SSHKeyPair):
 
         super().set_sig_algorithm(sig_algorithm)
 
+        # Use the signature algorithm after any certificate algorithm
+        # name has been mapped to it
+        sig_algorithm = self.sig_algorithm
+
         if sig_algorithm in (b'rsa-sha2-256', b'x509v3-rsa2048-sha256'):
-            self._flags |= SSH_AGENT_RSA_SHA2_256
+            self._flags = SSH_AGENT_RSA_SHA2_256
         elif sig_algorithm == b'rsa-sha2-512':
-            self._flags |= SSH_AGENT_RSA_SHA2_512
+            self._flags = SSH_AGENT_RSA_SHA2_512
+        else:
+            self._flags = 0
 
     async def sign_async(self, data: bytes) -> bytes:
         """Asynchronously sign a block of data with this private key"""
 
-        return await self._agent.sign(self.key_public_data, data, self._flags)
+        sig = await self._agent.sign(self.key_public_data, data, self._flags)
+
+        if self.sig_algorithm.startswith(b'x509v3-'):
+            # X.509 signatures use their own names for RSA SHA-2
+            # algorithms, so replace the name returned by the agent
+            packet = SSHPacket(sig)
+            packet.get_string()
+            sig = String(self.sig_algorithm[7:]) + packet.get_remaining_payload()
+
+        return sig
 
     async def remove(self) -> None:
         """Remove this key pair from the agent"""
@@ -287,6 +308,16 @@ class SSHAgentClient:
                 if identities and key_blob not in identities:
                     continue
 
+                if key_blob[:1] == b'\x30':
+                    # PKIX-SSH reports X.509 identities as a DER-encoded
+                    # certificate rather than as an SSH public key
+                    x509_keypair = self._make_x509_keypair(key_blob, comment)
+
+                    if x509_keypair:
+                        result.append(x509_keypair)
+
+                    continue
+
                 packet = SSHPacket(key_blob)
                 algorithm = packet.get_string()
 
@@ -297,6 +328,22 @@ class SSHAgentClient:
             return result
         else:
             raise ValueError(f'Unknown SSH agent response: {resptype}')
+
+    def _make_x509_keypair(self, key_blob: bytes,
+                           comment: bytes) -> Optional['SSHAgentKeyPair']:
+        """Construct a key pair for an agent X.509 identity"""
+
+        try:
+            cert = cast(SSHX509Certificate, import_certificate(key_blob))
+        except KeyImportError:
+            return None
+
+        keypair = SSHAgentKeyPair(self, cert.key.algorithm,
+                                  cert.key.public_data, comment)
+        keypair.set_certificate(
+            SSHX509CertificateChain.construct_from_certs([cert]))
+
+        return keypair
 
     async def sign(self, key_blob: bytes, data: bytes,
                    flags: int = 0) -> bytes:
@@ -364,6 +411,10 @@ class SSHAgentClient:
         else:
             keypairs = load_default_keypairs(passphrase)
             ignore_failures = True
+
+        # Add X.509 identities last, as PKIX-SSH replaces an X.509
+        # identity when the plain key it contains is added afterward
+        keypairs = sorted(keypairs, key=lambda keypair: keypair.has_x509_chain)
 
         base_constraints = self.encode_constraints(lifetime, confirm)
 
@@ -450,9 +501,16 @@ class SSHAgentClient:
         """
 
         for keypair in keylist:
+            # PKIX-SSH doesn't accept an X.509 certificate chain here,
+            # but finds an X.509 identity by the plain key it contains
+            if keypair.has_x509_chain:
+                key_blob = keypair.key_public_data
+            else:
+                key_blob = keypair.public_data
+
             resptype, resp = \
                 await self._make_request(SSH_AGENTC_REMOVE_IDENTITY,
-                                         String(keypair.public_data))
+                                         String(key_blob))
 
             if resptype == SSH_AGENT_SUCCESS:
                 resp.check_end()
@@ -562,8 +620,15 @@ class SSHAgentClient:
         resptype, resp = await self._make_request(SSH_AGENTC_EXTENSION,
                                                   String('query'))
 
-        if resptype == SSH_AGENT_SUCCESS:
+        if resptype in (SSH_AGENT_SUCCESS, SSH_AGENT_EXTENSION_RESPONSE):
             result = []
+
+            # Newer agents return an extension response which echoes
+            # the "query" request name before the list of extensions
+
+            if resptype == SSH_AGENT_EXTENSION_RESPONSE and \
+                    resp.get_string() != b'query':
+                raise ValueError('Invalid extension query response')
 
             while resp:
                 exttype = resp.get_string()
@@ -576,8 +641,53 @@ class SSHAgentClient:
                 result.append(exttype_str)
 
             return result
-        elif resptype == SSH_AGENT_FAILURE:
+        elif resptype in (SSH_AGENT_FAILURE, SSH_AGENT_EXTENSION_FAILURE):
             return []
+        else:
+            raise ValueError(f'Unknown SSH agent response: {resptype}')
+
+    async def bind_session(self, host_key_data: bytes, session_id: bytes,
+                           signature: bytes,
+                           is_forwarding: bool = False) -> None:
+        """Bind this agent connection to an SSH session
+
+           This method sends an OpenSSH session-bind extension request
+           to the agent, binding this agent connection to the SSH
+           session identified by ``session_id``. The agent uses this to
+           enforce any destination constraints placed on its keys.
+
+           :param host_key_data:
+               The server host key blob received in the initial key
+               exchange of the SSH session
+           :param session_id:
+               The session identifier (the exchange hash of the initial
+               key exchange) of the SSH session
+           :param signature:
+               The server's signature of the session identifier from
+               the initial key exchange
+           :param is_forwarding: (optional)
+               Whether this agent connection is being forwarded to the
+               server, defaulting to `False`
+           :type host_key_data: `bytes`
+           :type session_id: `bytes`
+           :type signature: `bytes`
+           :type is_forwarding: `bool`
+
+           :raises: :exc:`ValueError` if the agent rejects the request
+
+        """
+
+        resptype, resp = \
+            await self._make_request(SSH_AGENTC_EXTENSION,
+                                     String('session-bind@openssh.com'),
+                                     encode_session_bind(host_key_data,
+                                                         session_id, signature,
+                                                         is_forwarding))
+
+        if resptype == SSH_AGENT_SUCCESS:
+            resp.check_end()
+        elif resptype in (SSH_AGENT_FAILURE, SSH_AGENT_EXTENSION_FAILURE):
+            raise ValueError('Unable to bind SSH agent session')
         else:
             raise ValueError(f'Unknown SSH agent response: {resptype}')
 
@@ -608,6 +718,67 @@ class SSHAgentClient:
             self._writer = None
 
 
+class SSHAgentBindForwarder(SSHForwarder):
+    """Forwarder which binds a forwarded agent connection to a session
+
+       When a connection to the local agent is opened on behalf of
+       an agent forwarding request, this forwarder sends a session-bind
+       request to the agent with is_forwarding set before relaying any
+       other data. The agent's response to this request is consumed
+       here rather than being passed on to the server.
+
+    """
+
+    def __init__(self, bind_request: bytes):
+        super().__init__()
+
+        self._bind_request = bind_request
+        self._resp_buf = b''
+        self._bind_pending = True
+
+    def connection_made(self, transport: asyncio.BaseTransport) -> None:
+        """Send a session-bind request when the agent connection opens"""
+
+        super().connection_made(transport)
+
+        payload = Byte(SSH_AGENTC_EXTENSION) + \
+            String('session-bind@openssh.com') + self._bind_request
+
+        self.write(UInt32(len(payload)) + payload)
+
+    def data_received(self, data: bytes,
+                      datatype: Optional[int] = None) -> None:
+        """Discard the agent's response to the session-bind request"""
+
+        if self._bind_pending:
+            self._resp_buf += data
+
+            if len(self._resp_buf) < 4:
+                return
+
+            resplen = 4 + int.from_bytes(self._resp_buf[:4], 'big')
+
+            if len(self._resp_buf) < resplen:
+                return
+
+            data = self._resp_buf[resplen:]
+            self._resp_buf = b''
+            self._bind_pending = False
+
+            if not data:
+                return
+
+        super().data_received(data, datatype)
+
+
+def encode_session_bind(host_key_data: bytes, session_id: bytes,
+                        signature: bytes, is_forwarding: bool) -> bytes:
+    """Encode the arguments of an agent session-bind request"""
+
+    return String(host_key_data) + String(session_id) + \
+        String(signature) + Boolean(is_forwarding)
+
+
 class SSHAgentListener:
     """Listener used to forward agent connections"""
 
@@ -634,8 +805,8 @@ async def connect_agent(agent_path: _AgentPath = '') -> 'SSHAgentClient':
     """Make a connection to the SSH agent
 
        This function attempts to connect to an ssh-agent process
-       listening on a UNIX domain socket at `agent_path`. If not
-       provided, it will attempt to get the path from the `SSH_AUTH_SOCK`
+       listening on a UNIX domain socket at ``agent_path``. If not
+       provided, it will attempt to get the path from the ``SSH_AUTH_SOCK``
        environment variable.
 
        If the connection is successful, an :class:`SSHAgentClient` object

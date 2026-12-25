@@ -1,4 +1,4 @@
-# Copyright (c) 2013-2025 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2013-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -72,13 +72,13 @@ class SSHClient:
 
     """
 
-    # pylint: disable=no-self-use,unused-argument
+    # pylint: disable=unused-argument
 
     def connection_made(self, conn: 'SSHClientConnection') -> None:
         """Called when a connection is made
 
            This method is called as soon as the TCP connection completes.
-           The `conn` parameter should be stored if needed for later use.
+           The ``conn`` parameter should be stored if needed for later use.
 
            :param conn:
                The connection which was successfully opened
@@ -126,7 +126,7 @@ class SSHClient:
         """Return whether key is an authorized key for this host
 
            Server host key validation can be supported by passing known
-           host keys in the `known_hosts` argument of
+           host keys in the ``known_hosts`` argument of
            :func:`create_connection`. However, for more flexibility
            in matching on the allowed set of keys, this method can be
            implemented by the application to do the matching itself. It
@@ -159,14 +159,14 @@ class SSHClient:
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def validate_host_ca_key(self, host: str, addr: str,
                              port: int, key: SSHKey) -> bool:
         """Return whether key is an authorized CA key for this host
 
            Server host certificate validation can be supported by passing
-           known host CA keys in the `known_hosts` argument of
+           known host CA keys in the ``known_hosts`` argument of
            :func:`create_connection`. However, for more flexibility
            in matching on the allowed set of keys, this method can be
            implemented by the application to do the matching itself. It
@@ -202,7 +202,7 @@ class SSHClient:
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def auth_banner_received(self, msg: str, lang: str) -> None:
         """An incoming authentication banner was received
@@ -224,7 +224,7 @@ class SSHClient:
         """Begin client authentication
 
            This method is called when client authentication is about to
-           begin, Applications may store the username passed here to
+           begin. Applications may store the username passed here to
            be used in future authentication callbacks.
 
         """
@@ -269,7 +269,7 @@ class SSHClient:
 
         """
 
-        return None # pragma: no cover
+        return None
 
     def password_auth_requested(self) -> MaybeAwait[Optional[str]]:
         """Password authentication has been requested
@@ -296,7 +296,7 @@ class SSHClient:
 
         """
 
-        return None # pragma: no cover
+        return None
 
     def password_change_requested(self, prompt: str, lang: str) -> \
             MaybeAwait[PasswordChangeResponse]:
@@ -305,7 +305,7 @@ class SSHClient:
            This method is called when password authentication was
            attempted and the user's password was expired on the
            server. To request a password change, this method should
-           return a tuple or two strings containing the old and new
+           return a tuple of two strings containing the old and new
            passwords. Otherwise, it should return `NotImplemented`.
 
            If blocking operations need to be performed to determine the
@@ -327,7 +327,7 @@ class SSHClient:
 
         """
 
-        return NotImplemented # pragma: no cover
+        return NotImplemented
 
     def password_changed(self) -> None:
         """The requested password change was successful
@@ -377,7 +377,7 @@ class SSHClient:
 
         """
 
-        return NotImplemented # pragma: no cover
+        return NotImplemented
 
     def kbdint_challenge_received(self, name: str, instructions: str,
                                   lang: str, prompts: KbdIntPrompts) -> \
@@ -423,4 +423,4 @@ class SSHClient:
 
         """
 
-        return None # pragma: no cover
+        return None

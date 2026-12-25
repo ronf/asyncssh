@@ -1,4 +1,4 @@
-# Copyright (c) 2015-2020 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2015-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -77,6 +77,5 @@ class _TestEncryption(unittest.TestCase):
     def test_unavailable_cipher(self):
         """Test registering encryption that uses an unavailable cipher"""
 
-        # pylint: disable=no-self-use
-
-        register_encryption_alg('xxx', 'xxx', '', True)
+        register_encryption_alg(
+            'xxx', 'xxx', '', True) # type: ignore[arg-type]

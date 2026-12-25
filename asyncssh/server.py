@@ -1,4 +1,4 @@
-# Copyright (c) 2013-2025 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2013-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -77,7 +77,7 @@ class SSHServer:
        is called with an exception representing the reason for the
        disconnect, or `None` if the connection was closed cleanly.
 
-       The method :meth:`begin_auth` can be overridden decide whether
+       The method :meth:`begin_auth` can be overridden to decide whether
        or not authentication is required, and additional callbacks are
        provided for each form of authentication in cases where authentication
        information is not provided in the call to :func:`create_server`.
@@ -97,13 +97,13 @@ class SSHServer:
 
     """
 
-    # pylint: disable=no-self-use,unused-argument
+    # pylint: disable=unused-argument
 
     def connection_made(self, conn: 'SSHServerConnection') -> None:
         """Called when a connection is made
 
            This method is called when a new TCP connection is accepted. The
-           `conn` parameter should be stored if needed for later use.
+           ``conn`` parameter should be stored if needed for later use.
 
            :param conn:
                The connection which was successfully opened
@@ -153,6 +153,10 @@ class SSHServer:
            succeed. Otherwise, it should return `True` to indicate that
            authentication should proceed.
 
+           Any false value is treated as `False`, including the `None`
+           returned when this method doesn't explicitly return a value,
+           so be sure to return `True` when authentication is required.
+
            If blocking operations need to be performed to prepare the
            state needed to complete the authentication, this method may
            be defined as a coroutine.
@@ -165,7 +169,7 @@ class SSHServer:
 
         """
 
-        return True # pragma: no cover
+        return True
 
     def auth_completed(self) -> MaybeAwait[None]:
         """Authentication was completed successfully
@@ -178,7 +182,9 @@ class SSHServer:
            are handled.
 
            If blocking operations need to be performed when authentication
-           completes, this method may be defined as a coroutine.
+           completes, this method may be defined as a coroutine. Requests
+           from the client to open sessions or set up forwarding will be
+           held until it finishes.
 
         """
 
@@ -236,14 +242,14 @@ class SSHServer:
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def validate_host_public_key(self, client_host: str, client_addr: str,
                                  client_port: int, key: SSHKey) -> bool:
         """Return whether key is an authorized host key for this client host
 
            Host key based client authentication can be supported by
-           passing authorized host keys in the `known_client_hosts`
+           passing authorized host keys in the ``known_client_hosts``
            argument of :func:`create_server`. However, for more flexibility
            in matching on the allowed set of keys, this method can be
            implemented by the application to do the matching itself. It
@@ -282,7 +288,7 @@ class SSHServer:
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def validate_host_ca_key(self, client_host: str, client_addr: str,
                              client_port: int, key: SSHKey) -> bool:
@@ -290,7 +296,7 @@ class SSHServer:
 
            Certificate based client host authentication can be
            supported by passing authorized host CA keys in the
-           `known_client_hosts` argument of :func:`create_server`.
+           ``known_client_hosts`` argument of :func:`create_server`.
            However, for more flexibility in matching on the allowed
            set of keys, this method can be implemented by the application
            to do the matching itself. It should return `True` if the
@@ -332,7 +338,7 @@ class SSHServer:
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def validate_host_based_user(self, username: str, client_host: str,
                                  client_username: str) -> MaybeAwait[bool]:
@@ -354,7 +360,12 @@ class SSHServer:
            :param username:
                The user being authenticated
            :param client_host:
-               The hostname of the client host making the request
+               The hostname of the client host making the request. If
+               ``trust_client_host`` is set, this is the hostname provided
+               by the client. Otherwise, it is the verified hostname of
+               the client's IP address if ``rdns_lookup`` is set and such
+               a hostname is available, or the client's IP address.
+               Hostnames are always passed in lowercase.
            :param client_username:
                The username of the user on the client host
            :type username: `str`
@@ -386,14 +397,14 @@ class SSHServer:
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def validate_public_key(self, username: str, key: SSHKey) -> \
             MaybeAwait[bool]:
         """Return whether key is an authorized client key for this user
 
            Key based client authentication can be supported by
-           passing authorized keys in the `authorized_client_keys`
+           passing authorized keys in the ``authorized_client_keys``
            argument of :func:`create_server`, or by calling
            :meth:`set_authorized_keys
            <SSHServerConnection.set_authorized_keys>` on the server
@@ -432,13 +443,13 @@ class SSHServer:
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def validate_ca_key(self, username: str, key: SSHKey) -> MaybeAwait[bool]:
         """Return whether key is an authorized CA key for this user
 
            Certificate based client authentication can be supported by
-           passing authorized CA keys in the `authorized_client_keys`
+           passing authorized CA keys in the ``authorized_client_keys``
            argument of :func:`create_server`, or by calling
            :meth:`set_authorized_keys
            <SSHServerConnection.set_authorized_keys>` on the server
@@ -481,7 +492,7 @@ class SSHServer:
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def password_auth_supported(self) -> bool:
         """Return whether or not password authentication is supported
@@ -500,7 +511,7 @@ class SSHServer:
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def validate_password(self, username: str, password: str) -> \
             MaybeAwait[bool]:
@@ -546,7 +557,7 @@ class SSHServer:
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def change_password(self, username: str, old_password: str,
                         new_password: str) -> MaybeAwait[bool]:
@@ -591,7 +602,7 @@ class SSHServer:
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def kbdint_auth_supported(self) -> bool:
         """Return whether or not keyboard-interactive authentication
@@ -616,7 +627,7 @@ class SSHServer:
 
         """
 
-        return NotImplemented # pragma: no cover
+        return NotImplemented
 
     def get_kbdint_challenge(self, username: str, lang: str,
                              submethods: str) -> MaybeAwait[KbdIntChallenge]:
@@ -648,7 +659,7 @@ class SSHServer:
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def validate_kbdint_response(
             self, username: str, responses: KbdIntResponse) -> \
@@ -682,7 +693,7 @@ class SSHServer:
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def session_requested(self) -> MaybeAwait[_NewSession]:
         """Handle an incoming session request
@@ -736,7 +747,7 @@ class SSHServer:
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def connection_requested(self, dest_host: str, dest_port: int,
                              orig_host: str, orig_port: int) -> _NewTCPSession:
@@ -763,7 +774,7 @@ class SSHServer:
            If the application wishes to process the data on the
            connection itself, this method should return either an
            :class:`SSHTCPSession` object which can be used to process the
-           data received on the channel or a tuple consisting of of an
+           data received on the channel or a tuple consisting of an
            :class:`SSHTCPChannel` object created with
            :meth:`create_tcp_channel()
            <SSHServerConnection.create_tcp_channel>` and an
@@ -810,7 +821,7 @@ class SSHServer:
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def server_requested(self, listen_host: str,
                          listen_port: int) -> MaybeAwait[_NewTCPListener]:
@@ -818,7 +829,7 @@ class SSHServer:
 
            This method is called when a client makes a request to
            listen on an address and port for incoming TCP connections.
-           The port to listen on may be `0` to request a dynamically
+           The port to listen on may be ``0`` to request a dynamically
            allocated port. Applications wishing to allow TCP/IP connection
            forwarding must override this method.
 
@@ -841,10 +852,14 @@ class SSHServer:
 
            By default, this method rejects all server requests.
 
+           Each listener uses a file descriptor while open, so servers
+           accepting requests from untrusted clients may want to limit
+           how many they allow, returning `False` once a limit is reached.
+
            :param listen_host:
                The address the server should listen on
            :param listen_port:
-               The port the server should listen on, or the value `0`
+               The port the server should listen on, or the value ``0``
                to request that the server dynamically allocate a port
            :type listen_host: `str`
            :type listen_port: `int`
@@ -862,7 +877,7 @@ class SSHServer:
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def unix_connection_requested(self, dest_path: str) -> _NewUNIXSession:
         """Handle a direct UNIX domain socket connection request
@@ -887,7 +902,7 @@ class SSHServer:
            If the application wishes to process the data on the
            connection itself, this method should return either an
            :class:`SSHUNIXSession` object which can be used to process the
-           data received on the channel or a tuple consisting of of an
+           data received on the channel or a tuple consisting of an
            :class:`SSHUNIXChannel` object created with
            :meth:`create_unix_channel()
            <SSHServerConnection.create_unix_channel>` and an
@@ -925,7 +940,7 @@ class SSHServer:
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def unix_server_requested(self, listen_path: str) -> \
             MaybeAwait[_NewUNIXListener]:
@@ -955,6 +970,10 @@ class SSHServer:
 
            By default, this method rejects all server requests.
 
+           Each listener uses a file descriptor while open, so servers
+           accepting requests from untrusted clients may want to limit
+           how many they allow, returning `False` once a limit is reached.
+
            :param listen_path:
                The path the server should listen on
            :type listen_path: `str`
@@ -969,7 +988,7 @@ class SSHServer:
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def tun_requested(self, unit: Optional[int]) -> _NewTunTapSession:
         """Handle a layer 3 tunnel request
@@ -994,7 +1013,7 @@ class SSHServer:
            If the application wishes to process the data on the
            connection itself, this method should return either an
            :class:`SSHTunTapSession` object which can be used to process the
-           data received on the channel or a tuple consisting of of an
+           data received on the channel or a tuple consisting of an
            :class:`SSHTunTapChannel` object created with
            :meth:`create_tuntap_channel()
            <SSHServerConnection.create_tuntap_channel>` and an
@@ -1007,11 +1026,13 @@ class SSHServer:
            the session itself. This can be either returned directly or as
            a part of a tuple with an :class:`SSHTunTapChannel` object.
 
-           By default, all layer 3 tunnel requests are rejected.
+           By default, all layer 3 tunnel requests are rejected. This
+           method is not called when the client's authorized_keys entry
+           has the "restrict" option, as tunnels are never allowed then.
 
-           :param dest_path:
-               The path the client wishes to connect to
-           :type dest_path: `str`
+           :param unit:
+               The unit number of the requested device, or `None`
+           :type unit: `int` or `None`
 
            :returns: One of the following:
 
@@ -1032,7 +1053,7 @@ class SSHServer:
 
         """
 
-        return False # pragma: no cover
+        return False
 
     def tap_requested(self, unit: Optional[int]) -> _NewTunTapSession:
         """Handle a layer 2 tunnel request
@@ -1057,7 +1078,7 @@ class SSHServer:
            If the application wishes to process the data on the
            connection itself, this method should return either an
            :class:`SSHTunTapSession` object which can be used to process the
-           data received on the channel or a tuple consisting of of an
+           data received on the channel or a tuple consisting of an
            :class:`SSHTunTapChannel` object created with
            :meth:`create_tuntap_channel()
            <SSHServerConnection.create_tuntap_channel>` and an
@@ -1070,11 +1091,13 @@ class SSHServer:
            the session itself. This can be either returned directly or as
            a part of a tuple with an :class:`SSHTunTapChannel` object.
 
-           By default, all layer 2 tunnel requests are rejected.
+           By default, all layer 2 tunnel requests are rejected. This
+           method is not called when the client's authorized_keys entry
+           has the "restrict" option, as tunnels are never allowed then.
 
-           :param dest_path:
-               The path the client wishes to connect to
-           :type dest_path: `str`
+           :param unit:
+               The unit number of the requested device, or `None`
+           :type unit: `int` or `None`
 
            :returns: One of the following:
 
@@ -1095,4 +1118,4 @@ class SSHServer:
 
         """
 
-        return False # pragma: no cover
+        return False

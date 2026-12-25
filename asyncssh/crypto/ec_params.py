@@ -1,4 +1,4 @@
-# Copyright (c) 2013-2021 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2013-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -20,10 +20,9 @@
 
 """Functions for looking up named elliptic curves by their parameters"""
 
-_curve_param_map = {}
+from typing import Dict, Tuple
 
-# Short variable names are used here, matching names in the spec
-# pylint: disable=invalid-name
+_curve_param_map: Dict[Tuple[int, int, int, bytes, int], bytes] = {}
 
 
 def register_prime_curve(curve_id: bytes, p: int, a: int, b: int,

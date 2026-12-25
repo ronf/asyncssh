@@ -1,4 +1,4 @@
-# Copyright (c) 2015-2025 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2015-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -22,23 +22,29 @@
 
 import asyncio
 import binascii
+import contextlib
 import functools
 import os
+import pkgutil
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
 import unittest
 
+from typing import Any, Dict, List, Tuple
 from unittest.mock import patch
 
 from asyncssh import set_default_skip_rsa_key_validation
 from asyncssh.gss import gss_available
 from asyncssh.logging import logger
-from asyncssh.misc import ConnectionLost, SignalReceived
+from asyncssh.misc import ChannelListenError, ConnectionLost, SignalReceived
 from asyncssh.packet import Byte, String, UInt32, UInt64
-from asyncssh.public_key import generate_private_key
+from asyncssh.public_key import SSHKey, generate_private_key
+
+from .gssapi_stub import Name, Credentials, RequirementFlag, SecurityContext
 
 
 # pylint: disable=ungrouped-imports, unused-import
@@ -65,19 +71,13 @@ except ImportError: # pragma: no cover
 
 # pylint: enable=ungrouped-imports, unused-import
 
-# pylint: disable=no-member
-
-if hasattr(asyncio, 'all_tasks'):
-    all_tasks = asyncio.all_tasks
-    current_task = asyncio.current_task
-else: # pragma: no cover
-    all_tasks = asyncio.Task.all_tasks
-    current_task = asyncio.Task.current_task
-
-# pylint: enable=no-member
+if gss_available and sys.platform == 'win32': # pragma: cover only win32
+    from .sspi_stub import SSPIAuth
+else:
+    SSPIAuth = None # type: ignore[assignment,misc]
 
 
-_test_keys = {}
+_test_keys: Dict[Tuple[object, ...], SSHKey] = {}
 
 set_default_skip_rsa_key_validation(True)
 
@@ -94,6 +94,40 @@ def asynctest(coro):
     return async_wrapper
 
 
+def also_async(func):
+    """Decorator for tests which should also be run on an async server
+
+       Tests marked with this are added to other test classes using
+       the :func:`add_async_tests` decorator.
+
+    """
+
+    func.also_async = True
+    return func
+
+
+def add_async_tests(base_cls):
+    """Decorator to add the tests marked with also_async in another class
+
+       This allows tests to be repeated against a server with async
+       callbacks without repeating tests which don't depend on that.
+       Only the marked tests are added. Decorators on the other class,
+       such as those to skip tests, are not.
+
+    """
+
+    def decorator(cls):
+        """Add marked tests to a class"""
+
+        for name, func in vars(base_cls).items():
+            if getattr(func, 'also_async', False):
+                setattr(cls, name, func)
+
+        return cls
+
+    return decorator
+
+
 def patch_getaddrinfo(cls):
     """Decorator for patching socket.getaddrinfo"""
 
@@ -103,16 +137,16 @@ def patch_getaddrinfo(cls):
 
     hosts = {'testhost.test': '',
              'testcname.test': 'cname.test',
+             'testcasecname.test': 'CName.test',
+             'testdotcname.test': 'cname.test.',
              'cname.test': ''}
 
     def getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
         """Mock DNS lookup of server hostname"""
 
-        # pylint: disable=unused-argument
-
         try:
             return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP,
-                     hosts[host], ('127.0.0.1', port))]
+                     hosts[host.removesuffix('.')], ('127.0.0.1', port))]
         except KeyError:
             return cls.orig_getaddrinfo(host, port, family, type, proto, flags)
 
@@ -132,13 +166,56 @@ def patch_getnameinfo(cls):
     return patch('socket.getnameinfo', getnameinfo)(cls)
 
 
+def patch_rdns(ptr_name, forward_addrs=()):
+    """Decorator for patching reverse and forward DNS lookups
+
+       The reverse lookup of any address returns ptr_name, or raises
+       an error if ptr_name is `None`. The forward lookup of ptr_name
+       returns forward_addrs. Lookups of other names are passed through.
+
+    """
+
+    orig_getaddrinfo = socket.getaddrinfo
+
+    def getnameinfo(sockaddr, flags):
+        """Mock reverse DNS lookup of client address"""
+
+        # pylint: disable=unused-argument
+
+        if ptr_name is None:
+            raise socket.gaierror()
+
+        return (ptr_name, str(sockaddr[1]))
+
+    def getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+        """Mock forward DNS lookup of reverse DNS name"""
+
+        # pylint: disable=redefined-builtin
+
+        if host == ptr_name:
+            if not forward_addrs:
+                raise socket.gaierror()
+
+            return [(socket.AF_INET, socket.SOCK_STREAM,
+                     socket.IPPROTO_TCP, '', (addr, port))
+                    for addr in forward_addrs]
+        else:
+            return orig_getaddrinfo(host, port, family, type, proto, flags)
+
+    def decorator(func):
+        """Apply reverse and forward DNS patches"""
+
+        func = patch('socket.getaddrinfo', getaddrinfo)(func)
+        return patch('socket.getnameinfo', getnameinfo)(func)
+
+    return decorator
+
+
 def patch_getnameinfo_error(cls):
     """Decorator for patching socket.getnameinfo to raise an error"""
 
     def getnameinfo_error(sockaddr, flags):
         """Mock failure of reverse DNS lookup of client address"""
-
-        # pylint: disable=unused-argument
 
         raise socket.gaierror()
 
@@ -165,23 +242,62 @@ def patch_gss(cls):
     if not gss_available: # pragma: no cover
         return cls
 
-    # pylint: disable=import-outside-toplevel
-
-    if sys.platform == 'win32': # pragma: no cover
-        from .sspi_stub import SSPIAuth
-
+    if sys.platform == 'win32': # pragma: cover only win32
         cls = patch('asyncssh.gss_win32.ClientAuth', SSPIAuth)(cls)
         cls = patch('asyncssh.gss_win32.ServerAuth', SSPIAuth)(cls)
     else:
-        from .gssapi_stub import Name, Credentials, RequirementFlag
-        from .gssapi_stub import SecurityContext
-
         cls = patch('asyncssh.gss_unix.Name', Name)(cls)
         cls = patch('asyncssh.gss_unix.Credentials', Credentials)(cls)
         cls = patch('asyncssh.gss_unix.RequirementFlag', RequirementFlag)(cls)
         cls = patch('asyncssh.gss_unix.SecurityContext', SecurityContext)(cls)
 
     return cls
+
+
+async def wait_for_condition(condition, timeout=5):
+    """Wait for a condition to become true, failing after a timeout"""
+
+    async def _poll():
+        while not condition():
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(_poll(), timeout)
+
+
+@contextlib.contextmanager
+def track_calls(target):
+    """Return a list of the objects a method has been called on
+
+       This can be used with wait_for_condition to wait for something
+       to happen inside of AsyncSSH, rather than sleeping.
+
+    """
+
+    def _tracked(obj, *args, **kwargs):
+        """Call the original method and record that it was called"""
+
+        result = method(obj, *args, **kwargs)
+        calls.append(obj)
+        return result
+
+    method = pkgutil.resolve_name(target)
+    calls: List[Any] = []
+
+    with patch(target, _tracked):
+        yield calls
+
+
+async def sync_with_server(conn):
+    """Wait for a server to process everything a client has sent so far
+
+       This requests a listener which the server will refuse to open.
+       Everything the server sent prior to receiving this request will
+       have also been received by the time this returns.
+
+    """
+
+    with contextlib.suppress(ChannelListenError):
+        await conn.start_unix_server(lambda: None, 'fail')
 
 
 async def echo(stdin, stdout, stderr=None):
@@ -262,16 +378,66 @@ def make_certificate(cert_version, cert_type, key, signing_key, principals,
                      binascii.b2a_base64(data)))
 
 
+def start_ssh_agent(agent_dir=None):
+    """Start an ssh-agent listening on 'agent' in the specified directory
+
+       If no directory is specified, the current directory is used.
+
+       The agent is started running a command which waits for this
+       process to exit, so that the agent also exits if a test run is
+       killed before it can stop the agent. Returns the agent process
+       ID, or `None` if an agent couldn't be started.
+
+    """
+
+    try:
+        proc: Any = subprocess.Popen(
+            ['ssh-agent', '-a', 'agent', 'sh', '-c',
+             'echo $SSH_AGENT_PID; exec cat >/dev/null'],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, cwd=agent_dir)
+    except OSError: # pragma: no cover
+        return None
+
+    try:
+        pid = int(proc.stdout.readline())
+    except ValueError: # pragma: no cover
+        proc.stdin.close()
+        proc.stdout.close()
+        proc.wait()
+        return None
+
+    def _stop_ssh_agent():
+        """Stop the agent and the command it is running"""
+
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError: # pragma: no cover
+            pass
+
+        proc.stdin.close()
+        proc.stdout.close()
+        proc.wait()
+
+    return pid, _stop_ssh_agent
+
+
 def run(cmd):
-    """Run a shell commands and return the output"""
+    """Run a shell command and return the output"""
 
     try:
         return subprocess.check_output(cmd, shell=True,
                                        stderr=subprocess.STDOUT)
     except subprocess.CalledProcessError as exc: # pragma: no cover
-        logger.error('Error running command: %s' % cmd)
+        logger.error('Error running command: %s', cmd)
         logger.error(exc.output.decode())
         raise
+
+
+try:
+    openssh_key_algs = run('ssh -Q key').split()
+except subprocess.CalledProcessError: # pragma: no cover
+    openssh_key_algs = []
 
 
 def try_remove(filename):
@@ -291,7 +457,7 @@ class ConnectionStub:
         self._server = server
 
         if peer:
-            self._packet_queue = asyncio.queues.Queue()
+            self._packet_queue: Any = asyncio.queues.Queue()
             self._queue_task = self.create_task(self._process_packets())
         else:
             self._packet_queue = None
@@ -308,7 +474,7 @@ class ConnectionStub:
     async def _run_task(self, coro):
         """Run an asynchronous task"""
 
-        # pylint: disable=broad-except
+        # pylint: disable=broad-exception-caught
         try:
             await coro
         except Exception as exc:
@@ -385,37 +551,10 @@ class ConnectionStub:
             self._queue_task = None
 
 
-if hasattr(unittest.TestCase, 'addClassCleanup'):
-    ClassCleanupTestCase = unittest.TestCase
-else: # pragma: no cover
-    class ClassCleanupTestCase(unittest.TestCase):
-        """Stripped down version of class cleanup for Python 3.7 & earlier"""
-
-        _class_cleanups = []
-
-        # pylint: disable=arguments-differ
-
-        @classmethod
-        def addClassCleanup(cls, function, *args, **kwargs):
-            """Add a cleanup to run after tearDownClass"""
-
-            cls._class_cleanups.append((function, args, kwargs))
-
-        @classmethod
-        def tearDownClass(cls):
-            """Run cleanups after tearDown"""
-
-            super().tearDownClass()
-
-            while cls._class_cleanups:
-                function, args, kwargs = cls._class_cleanups.pop()
-                function(*args, **kwargs)
-
-
-class TempDirTestCase(ClassCleanupTestCase):
+class TempDirTestCase(unittest.TestCase):
     """Unit test class which operates in a temporary directory"""
 
-    _tempdir = None
+    _tempdir: Any = None
 
     @classmethod
     def setUpClass(cls):
@@ -435,7 +574,7 @@ class TempDirTestCase(ClassCleanupTestCase):
 class AsyncTestCase(TempDirTestCase):
     """Unit test class which supports tests using asyncio"""
 
-    loop = None
+    loop: Any = None
 
     @classmethod
     def setUpClass(cls):
@@ -449,7 +588,8 @@ class AsyncTestCase(TempDirTestCase):
             cls.loop = asyncio.new_event_loop()
 
         try:
-            cls.loop.run_until_complete(cls.asyncSetUpClass())
+            cls.loop.run_until_complete(
+                cls.asyncSetUpClass()) # type: ignore[attr-defined]
         except AttributeError:
             pass
 
@@ -458,7 +598,8 @@ class AsyncTestCase(TempDirTestCase):
         """Run async class teardown and close event loop"""
 
         try:
-            cls.loop.run_until_complete(cls.asyncTearDownClass())
+            cls.loop.run_until_complete(
+                cls.asyncTearDownClass()) # type: ignore[attr-defined]
         except AttributeError:
             pass
 
@@ -470,7 +611,8 @@ class AsyncTestCase(TempDirTestCase):
         """Run async setup if any"""
 
         try:
-            self.loop.run_until_complete(self.asyncSetUp())
+            self.loop.run_until_complete(
+                self.asyncSetUp()) # type: ignore[attr-defined]
         except AttributeError:
             pass
 
@@ -478,6 +620,7 @@ class AsyncTestCase(TempDirTestCase):
         """Run async teardown if any"""
 
         try:
-            self.loop.run_until_complete(self.asyncTearDown())
+            self.loop.run_until_complete(
+                self.asyncTearDown()) # type: ignore[attr-defined]
         except AttributeError:
             pass

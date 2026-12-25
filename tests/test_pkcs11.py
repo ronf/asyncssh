@@ -1,4 +1,4 @@
-# Copyright (c) 2020-2024 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2020-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -20,9 +20,12 @@
 
 """Unit tests for AsyncSSH PKCS#11 security token support"""
 
+import copy
+import gc
 import unittest
 
 import asyncssh
+from asyncssh import pkcs11
 
 from .pkcs11_stub import pkcs11_available
 from .pkcs11_stub import get_pkcs11_public_keys, get_pkcs11_certs
@@ -71,9 +74,9 @@ class _CheckPKCS11Auth(ServerTestCase):
             ca_key.append_public_key('auth_keys')
             cert.write_certificate('pkcs11_cert.pub')
 
-        auth_keys = 'auth_keys' if cls._pkcs11_tokens else ()
+        client_keys = 'auth_keys' if cls._pkcs11_tokens else ()
 
-        return await cls.create_server(authorized_client_keys=auth_keys,
+        return await cls.create_server(authorized_client_keys=client_keys,
                                        x509_trusted_certs=certs)
 
 
@@ -150,6 +153,23 @@ class _TestPKCS11Auth(_CheckPKCS11Auth):
         keys = asyncssh.load_pkcs11_keys('xxx', key_id=b'\x02')
         self.assertEqual(len(keys), 2 if self._certs_available else 1)
 
+    def test_copy_keys(self):
+        """Test that copied keys hold their own session reference"""
+
+        gc.collect()
+        self.assertEqual(pkcs11.SSHPKCS11Session.session_count(), 0)
+
+        keys = asyncssh.load_pkcs11_keys('xxx')
+
+        copies = [copy.copy(key) for key in keys]
+        del copies
+
+        self.assertGreater(pkcs11.SSHPKCS11Session.session_count(), 0)
+
+        del keys
+        gc.collect()
+        self.assertEqual(pkcs11.SSHPKCS11Session.session_count(), 0)
+
     @asynctest
     async def test_pkcs11_auth(self):
         """Test authenticating with PKCS#11 token"""
@@ -162,8 +182,8 @@ class _TestPKCS11Auth(_CheckPKCS11Auth):
         """Test authenticating with explicitly loaded PKCS#11 keys"""
 
         for key in asyncssh.load_pkcs11_keys('xxx'):
-            for sig_alg in key.sig_algorithms:
-                sig_alg = sig_alg.decode('ascii')
+            for alg in key.sig_algorithms:
+                sig_alg = alg.decode('ascii')
 
                 # Disable unit tests that involve SHA-1 hashes
                 if sig_alg in ('ssh-rsa', 'x509v3-ssh-rsa'):
@@ -177,7 +197,7 @@ class _TestPKCS11Auth(_CheckPKCS11Auth):
 
     @asynctest
     async def test_pkcs11_with_replaced_cert(self):
-        """Test authenticating with a PKCS#11 with replaced cert"""
+        """Test authenticating with a PKCS#11 key with replaced cert"""
 
         ckey = asyncssh.load_pkcs11_keys('xxx')[1]
 

@@ -1,4 +1,4 @@
-# Copyright (c) 2017-2021 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2017-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -24,15 +24,18 @@ from datetime import datetime, timezone
 import re
 import sys
 from typing import Iterable, List, Optional, Sequence, Set, Union, cast
+import warnings
 
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.hazmat.primitives.serialization import PublicFormat
 from cryptography import x509
+from cryptography.utils import CryptographyDeprecationWarning
 
 from OpenSSL import crypto
 
 from ..asn1 import IA5String, der_decode, der_encode
-from ..misc import ip_address
+from ..misc import FilePath, ip_address
 
 from .misc import PyCAKey, PyCAPrivateKey, PyCAPublicKey, hashes
 
@@ -211,10 +214,7 @@ class X509NamePattern:
             self._prefix_len = None
 
     def __eq__(self, other: object) -> bool:
-        # This isn't protected access - both objects are _RSAKey instances
-        # pylint: disable=protected-access
-
-        if not isinstance(other, X509NamePattern): # pragma: no cover
+        if not isinstance(other, X509NamePattern):
             return NotImplemented
 
         return (self._pattern == other._pattern and
@@ -237,12 +237,16 @@ class X509Certificate:
 
         self.subject = X509Name(cert.subject)
         self.issuer = X509Name(cert.issuer)
-        self.key_data = cert.public_key().public_bytes(
+
+        # Loading DSA keys is deprecated in PyCA, but still supported here
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', CryptographyDeprecationWarning)
+            public_key = cert.public_key()
+
+        self.key_data = public_key.public_bytes(
             Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
 
         self.openssl_cert = crypto.X509.from_cryptography(cert)
-        self.subject_hash = hex(self.openssl_cert.get_subject().hash())[2:]
-        self.issuer_hash = hex(self.openssl_cert.get_issuer().hash())[2:]
 
         try:
             self.purposes: Optional[Set[bytes]] = \
@@ -268,13 +272,19 @@ class X509Certificate:
         try:
             comment = cert.extensions.get_extension_for_oid(_nscomment_oid)
             comment_der = cast(x509.UnrecognizedExtension, comment.value).value
-            self.comment: Optional[bytes] = \
-                cast(IA5String, der_decode(comment_der)).value
+            comment_value = der_decode(comment_der)
         except x509.ExtensionNotFound:
-            self.comment = None
+            comment_value = None
+
+        if comment_value is None:
+            self.comment: Optional[bytes] = None
+        elif isinstance(comment_value, IA5String):
+            self.comment = comment_value.value
+        else:
+            raise ValueError('Invalid X.509 certificate comment')
 
     def __eq__(self, other: object) -> bool:
-        if not isinstance(other, X509Certificate): # pragma: no cover
+        if not isinstance(other, X509Certificate):
             return NotImplemented
 
         return self.data == other.data
@@ -282,7 +292,9 @@ class X509Certificate:
     def __hash__(self) -> int:
         return hash(self.data)
 
-    def validate(self, trust_store: Sequence['X509Certificate'],
+    def validate(self, trust_chain: Sequence['X509Certificate'],
+                 trust_store: Sequence['X509Certificate'],
+                 trusted_cert_paths: Sequence[FilePath],
                  purposes: _Purposes, user_principal: str,
                  host_principal: str) -> None:
         """Validate an X.509 certificate"""
@@ -295,7 +307,8 @@ class X509Certificate:
         if user_principal and user_principal not in self.user_principals:
             raise ValueError('Certificate user principal mismatch')
 
-        if host_principal and host_principal not in self.host_principals:
+        if host_principal and host_principal.lower() not in \
+                (principal.lower() for principal in self.host_principals):
             raise ValueError('Certificate host principal mismatch')
 
         x509_store = crypto.X509Store()
@@ -303,9 +316,14 @@ class X509Certificate:
         for c in trust_store:
             x509_store.add_cert(c.openssl_cert)
 
+        for path in trusted_cert_paths:
+            x509_store.load_locations(None, path)
+
+        openssl_chain = [c.openssl_cert for c in trust_chain]
+
         try:
             x509_ctx = crypto.X509StoreContext(x509_store, self.openssl_cert,
-                                               None)
+                                               openssl_chain)
             x509_ctx.verify_certificate()
         except crypto.X509StoreContextError as exc:
             raise ValueError(f'X.509 chain validation error: {exc}') from None
@@ -414,5 +432,9 @@ def generate_x509_certificate(signing_key: PyCAKey, key: PyCAKey,
 def import_x509_certificate(data: bytes) -> X509Certificate:
     """Construct an X.509 certificate from DER data"""
 
-    cert = x509.load_der_x509_certificate(data)
-    return X509Certificate(cert, data)
+    try:
+        cert = x509.load_der_x509_certificate(data)
+        return X509Certificate(cert, data)
+    except (UnsupportedAlgorithm, x509.DuplicateExtension,
+            x509.InvalidVersion, x509.UnsupportedGeneralNameType) as exc:
+        raise ValueError(f'Invalid X.509 certificate: {exc}') from None

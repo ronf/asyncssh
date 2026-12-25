@@ -1,4 +1,4 @@
-# Copyright (c) 2015-2021 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2015-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -23,7 +23,15 @@
 import os
 import unittest
 
+from typing import Any, cast
+
 from asyncssh.mac import get_mac_algs, get_mac_params, get_mac
+
+try:
+    from asyncssh.crypto import umac32
+    _umac_available = True
+except ImportError: # pragma: no cover
+    _umac_available = False
 
 
 class _TestMAC(unittest.TestCase):
@@ -57,15 +65,12 @@ class _TestMAC(unittest.TestCase):
     def test_umac_wrapper(self):
         """Unit test some unused parts of the UMAC wrapper code"""
 
-        try:
-            # pylint: disable=import-outside-toplevel
-            from asyncssh.crypto import umac32
-        except ImportError: # pragma: no cover
+        if not _umac_available: # pragma: no cover
             self.skipTest('umac not available')
 
         mac_key = os.urandom(16)
 
-        mac1 = umac32(mac_key)
+        mac1 = cast(Any, umac32)(mac_key)
         mac1.update(b'test')
 
         mac2 = mac1.copy()

@@ -1,2 +1,5 @@
 include CONTRIBUTING.rst COPYRIGHT LICENSE README.rst pylintrc tox.ini
 include examples/*.py tests/*.py
+graft docs
+prune docs/_build
+global-exclude .DS_Store *.py[cod]

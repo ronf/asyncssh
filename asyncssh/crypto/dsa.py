@@ -1,4 +1,4 @@
-# Copyright (c) 2014-2023 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2014-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -21,23 +21,31 @@
 """A shim around PyCA for DSA public and private keys"""
 
 from typing import Optional, cast
+import warnings
 
 from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric import dsa
+from cryptography.utils import CryptographyDeprecationWarning
+
+with warnings.catch_warnings():
+    warnings.simplefilter('ignore', CryptographyDeprecationWarning)
+
+    from cryptography.hazmat.primitives.asymmetric.dsa import \
+        DSAParameterNumbers as _DSAParameterNumbers, \
+        DSAPrivateKey as _PyCADSAPrivateKey, \
+        DSAPrivateNumbers as _DSAPrivateNumbers, \
+        DSAPublicKey as _PyCADSAPublicKey, \
+        DSAPublicNumbers as _DSAPublicNumbers, \
+        generate_private_key as _generate_private_key
 
 from .misc import CryptoKey, PyCAKey, hashes
-
-
-# Short variable names are used here, matching names in the spec
-# pylint: disable=invalid-name
 
 
 class _DSAKey(CryptoKey):
     """Base class for shim around PyCA for DSA keys"""
 
-    def __init__(self, pyca_key: PyCAKey, params: dsa.DSAParameterNumbers,
-                 pub: dsa.DSAPublicNumbers,
-                 priv: Optional[dsa.DSAPrivateNumbers] = None):
+    def __init__(self, pyca_key: PyCAKey, params: _DSAParameterNumbers,
+                 pub: _DSAPublicNumbers,
+                 priv: Optional[_DSAPrivateNumbers] = None):
         super().__init__(pyca_key)
 
         self._params = params
@@ -80,12 +88,24 @@ class DSAPrivateKey(_DSAKey):
 
     @classmethod
     def construct(cls, p: int, q: int, g: int,
-                  y: int, x: int) -> 'DSAPrivateKey':
-        """Construct a DSA private key"""
+                  y: Optional[int], x: int) -> 'DSAPrivateKey':
+        """Construct a DSA private key, computing y if it isn't provided"""
 
-        params = dsa.DSAParameterNumbers(p, q, g)
-        pub = dsa.DSAPublicNumbers(y, params)
-        priv = dsa.DSAPrivateNumbers(x, pub)
+        params = _DSAParameterNumbers(p, q, g)
+
+        if y is None:
+            # Check the parameters before computing y, and reduce x
+            # mod q to bound the cost; an x >= q is rejected below
+
+            try:
+                params.parameters()
+            except OverflowError as exc:
+                raise ValueError(str(exc)) from None
+
+            y = pow(g, x % q, p)
+
+        pub = _DSAPublicNumbers(y, params)
+        priv = _DSAPrivateNumbers(x, pub)
         priv_key = priv.private_key()
 
         return cls(priv_key, params, pub, priv)
@@ -94,17 +114,18 @@ class DSAPrivateKey(_DSAKey):
     def generate(cls, key_size: int) -> 'DSAPrivateKey':
         """Generate a new DSA private key"""
 
-        priv_key = dsa.generate_private_key(key_size)
+        priv_key = _generate_private_key(key_size)
         priv = priv_key.private_numbers()
         pub = priv.public_numbers
         params = pub.parameter_numbers
 
         return cls(priv_key, params, pub, priv)
 
-    def sign(self, data: bytes, hash_name: str = '') -> bytes:
+    def sign(self, data: bytes, hash_name: str = '',
+             context: bytes = b'') -> bytes:
         """Sign a block of data"""
 
-        priv_key = cast('dsa.DSAPrivateKey', self.pyca_key)
+        priv_key = cast(_PyCADSAPrivateKey, self.pyca_key)
         return priv_key.sign(data, hashes[hash_name]())
 
 
@@ -115,17 +136,22 @@ class DSAPublicKey(_DSAKey):
     def construct(cls, p: int, q: int, g: int, y: int) -> 'DSAPublicKey':
         """Construct a DSA public key"""
 
-        params = dsa.DSAParameterNumbers(p, q, g)
-        pub = dsa.DSAPublicNumbers(y, params)
-        pub_key = pub.public_key()
+        params = _DSAParameterNumbers(p, q, g)
+        pub = _DSAPublicNumbers(y, params)
+
+        try:
+            pub_key = pub.public_key()
+        except OverflowError as exc:
+            raise ValueError(str(exc)) from None
 
         return cls(pub_key, params, pub)
 
-    def verify(self, data: bytes, sig: bytes, hash_name: str = '') -> bool:
+    def verify(self, data: bytes, sig: bytes, hash_name: str = '',
+               context: bytes = b'') -> bool:
         """Verify the signature on a block of data"""
 
         try:
-            pub_key = cast('dsa.DSAPublicKey', self.pyca_key)
+            pub_key = cast(_PyCADSAPublicKey, self.pyca_key)
             pub_key.verify(sig, data, hashes[hash_name]())
             return True
         except InvalidSignature:

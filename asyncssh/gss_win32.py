@@ -1,4 +1,4 @@
-# Copyright (c) 2017-2023 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2017-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -136,7 +136,7 @@ class GSSBase:
 
         try:
             return self._ctx.sign(data)
-        except SSPIError as exc: # pragna: no cover
+        except SSPIError as exc:
             raise GSSError(details=exc.strerror) from None
 
     def verify(self, data: bytes, sig: bytes) -> bool:
@@ -159,7 +159,7 @@ class GSSClient(GSSBase):
 
     def __init__(self, host: str, store: Optional[BytesOrStrDict],
                  delegate_creds: bool):
-        if store is not None: # pragna: no cover
+        if store is not None:
             raise GSSError(details='GSS store not supported on Windows')
 
         super().__init__(host)
@@ -172,7 +172,7 @@ class GSSClient(GSSBase):
         try:
             self._ctx = ClientAuth('Kerberos', targetspn=self._host,
                                    scflags=flags)
-        except SSPIError as exc: # pragna: no cover
+        except SSPIError as exc:
             raise GSSError(1, 1, details=exc.strerror) from None
 
         self._init_token = self.step(None)
@@ -185,7 +185,7 @@ class GSSServer(GSSBase):
     _integrity_flag = ASC_RET_INTEGRITY
 
     def __init__(self, host: str, store: Optional[BytesOrStrDict]):
-        if store is not None: # pragna: no cover
+        if store is not None:
             raise GSSError(details='GSS store not supported on Windows')
 
         super().__init__(host)

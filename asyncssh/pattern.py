@@ -1,4 +1,4 @@
-# Copyright (c) 2015-2021 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2015-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -20,8 +20,8 @@
 
 """Pattern matching for principal and host names"""
 
-from fnmatch import fnmatch
-from typing import Union
+from fnmatch import fnmatchcase
+from typing import Any, Union
 
 from .misc import IPAddress, ip_network
 
@@ -41,9 +41,15 @@ class _BaseWildcardPattern:
                                 ch for ch in pattern)
 
     def _matches(self, value: str) -> bool:
-        """Return whether a wild card pattern matches a value"""
+        """Return whether a wild card pattern matches a value
 
-        return fnmatch(value, self._pattern)
+           Matching is case-sensitive on all platforms. Callers which
+           want case-insensitive matching should lowercase both the
+           pattern and the value.
+
+        """
+
+        return fnmatchcase(value, self._pattern)
 
 
 class WildcardPattern(_BaseWildcardPattern):
@@ -56,13 +62,20 @@ class WildcardPattern(_BaseWildcardPattern):
 
 
 class WildcardHostPattern(_BaseWildcardPattern):
-    """Match a host name or address against a wildcard pattern"""
+    """Match a host name or address against a wildcard pattern
+
+       Host names and addresses are matched without regard to case.
+
+    """
+
+    def __init__(self, pattern: str):
+        super().__init__(pattern.lower())
 
     def matches(self, host: str, addr: str, _ip: IPAddress) -> bool:
         """Return whether a host or address matches a wild card host pattern"""
 
-        return (bool(host) and super()._matches(host)) or \
-               (bool(addr) and super()._matches(addr))
+        return (bool(host) and super()._matches(host.lower())) or \
+               (bool(addr) and super()._matches(addr.lower()))
 
 
 class CIDRHostPattern:
@@ -115,7 +128,7 @@ class _PatternList:
 
         raise NotImplementedError
 
-    def matches(self, *args) -> bool:
+    def matches(self, *args: Any) -> bool:
         """Match a set of values against positive & negative pattern lists"""
 
         pos_match = any(p.matches(*args) for p in self._pos_patterns)
@@ -137,9 +150,21 @@ class HostPatternList(_PatternList):
     """Match host names & addresses against wildcard and CIDR patterns"""
 
     def build_pattern(self, pattern: str) -> _HostPattern:
-        """Build a CIDR address or wild card host pattern"""
+        """Build a CIDR address or wild card host pattern
+
+           A pattern containing a '/' must be a valid CIDR network.
+           It is never treated as a wild card host pattern, as such
+           a pattern would never match. Silently ignoring it would
+           cause a negated pattern to allow access it was meant to
+           deny.
+
+        """
 
         try:
             return CIDRHostPattern(pattern)
         except ValueError:
+            if '/' in pattern:
+                raise ValueError(
+                    f'Invalid CIDR host pattern: {pattern}') from None
+
             return WildcardHostPattern(pattern)

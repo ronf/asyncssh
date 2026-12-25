@@ -1,4 +1,4 @@
-# Copyright (c) 2019-2023 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2019-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -229,7 +229,7 @@ class SSHSubprocessTransport(SSHClientProcess[AnyStr]):
     def connection_made(self, chan: 'SSHChannel[AnyStr]') -> None:
         """Handle a newly opened channel"""
 
-        super().connection_made(chan)
+        super().connection_made(chan) # type: ignore[arg-type]
 
         self._protocol.connection_made(self)
 
@@ -281,8 +281,6 @@ class SSHSubprocessTransport(SSHClientProcess[AnyStr]):
            remote PIDs.
 
         """
-
-        # pylint: disable=no-self-use
 
         return None
 

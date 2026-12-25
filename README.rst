@@ -1,9 +1,9 @@
-.. image:: https://readthedocs.org/projects/asyncssh/badge/?version=latest
+.. image:: https://app.readthedocs.org/projects/asyncssh/badge/?version=latest
     :target: https://asyncssh.readthedocs.io/en/latest/?badge=latest
     :alt: Documentation Status
 
 .. image:: https://img.shields.io/pypi/v/asyncssh.svg
-    :target: https://pypi.python.org/pypi/asyncssh/
+    :target: https://pypi.org/project/asyncssh/
     :alt: AsyncSSH PyPI Project
 
 
@@ -30,7 +30,7 @@ asyncio framework.
 
 Check out the `examples`__ to get started!
 
-__ http://asyncssh.readthedocs.io/en/stable/#client-examples
+__ https://asyncssh.readthedocs.io/en/stable/#client-examples
 
 Features
 --------
@@ -68,6 +68,7 @@ Features
 
 * Many types and formats of `public keys and certificates`__
 
+  * Including support for hybrid post-quantum ML-DSA algorithms
   * Including OpenSSH-compatible support for U2F and FIDO2 security keys
   * Including PKCS#11 support for accessing PIV security tokens
   * Including support for X.509 certificates as defined in RFC 6187
@@ -78,36 +79,41 @@ Features
 
 * Support for accessing keys managed by PuTTY's Pageant agent on Windows
 * Support for accessing host keys via OpenSSH's ssh-keysign
+* Partial support for `OpenSSH-style configuration files`__
 * OpenSSH-style `known_hosts file`__ support
 * OpenSSH-style `authorized_keys file`__ support
-* Partial support for `OpenSSH-style configuration files`__
+* Support for `creating and validating SSHSIG signatures`__
+
+  * Including support for OpenSSH-style allowed signers files
+
 * Compatibility with OpenSSH "Encrypt then MAC" option for better security
 * Time and byte-count based session key renegotiation
 * Designed to be easy to extend to support new forms of key exchange,
   authentication, encryption, and compression algorithms
 
-__ http://asyncssh.readthedocs.io/en/stable/api.html#key-exchange-algorithms
-__ http://asyncssh.readthedocs.io/en/stable/api.html#encryption-algorithms
-__ http://asyncssh.readthedocs.io/en/stable/api.html#mac-algorithms
-__ http://asyncssh.readthedocs.io/en/stable/api.html#compression-algorithms
-__ http://asyncssh.readthedocs.io/en/stable/api.html#public-key-support
-__ http://asyncssh.readthedocs.io/en/stable/api.html#ssh-agent-support
-__ http://asyncssh.readthedocs.io/en/stable/api.html#known-hosts
-__ http://asyncssh.readthedocs.io/en/stable/api.html#authorized-keys
-__ http://asyncssh.readthedocs.io/en/stable/api.html#config-file-support
+__ https://asyncssh.readthedocs.io/en/stable/api.html#key-exchange-algorithms
+__ https://asyncssh.readthedocs.io/en/stable/api.html#encryption-algorithms
+__ https://asyncssh.readthedocs.io/en/stable/api.html#mac-algorithms
+__ https://asyncssh.readthedocs.io/en/stable/api.html#compression-algorithms
+__ https://asyncssh.readthedocs.io/en/stable/api.html#public-key-support
+__ https://asyncssh.readthedocs.io/en/stable/api.html#ssh-agent-support
+__ https://asyncssh.readthedocs.io/en/stable/api.html#config-file-support
+__ https://asyncssh.readthedocs.io/en/stable/api.html#known-hosts
+__ https://asyncssh.readthedocs.io/en/stable/api.html#authorized-keys
+__ https://asyncssh.readthedocs.io/en/stable/api.html#sshsig-support
 
 License
 -------
 
 This package is released under the following terms:
 
-  Copyright (c) 2013-2025 by Ron Frederick <ronf@timeheart.net> and others.
+  Copyright (c) 2013-2026 by Ron Frederick <ronf@timeheart.net> and others.
 
   This program and the accompanying materials are made available under
   the terms of the Eclipse Public License v2.0 which accompanies this
   distribution and is available at:
 
-    http://www.eclipse.org/legal/epl-2.0/
+    https://www.eclipse.org/legal/epl-2.0/
 
   This program may also be made available under the following secondary
   licenses when the conditions for such availability set forth in the
@@ -119,7 +125,7 @@ This package is released under the following terms:
   SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-or-later
 
 For more information about this license, please see the `Eclipse
-Public License FAQ <https://www.eclipse.org/legal/epl-2.0/faq.php>`_.
+Public License FAQ <https://www.eclipse.org/legal/epl-2.0/faq/>`_.
 
 Prerequisites
 -------------
@@ -127,7 +133,7 @@ Prerequisites
 To use AsyncSSH 2.0 or later, you need the following:
 
 * Python 3.10 or later
-* cryptography (PyCA) 39.0 or later
+* cryptography (PyCA) 48.0.1 or later
 
 Installation
 ------------
@@ -144,7 +150,7 @@ Optional Extras
 There are some optional modules you can install to enable additional
 functionality:
 
-* Install bcrypt from https://pypi.python.org/pypi/bcrypt
+* Install bcrypt from https://pypi.org/project/bcrypt/
   if you want support for OpenSSH private key encryption.
 
 * Install fido2 from https://pypi.org/project/fido2 if you want support
@@ -156,7 +162,7 @@ functionality:
 * Install python-pkcs11 from https://pypi.org/project/python-pkcs11 if
   you want support for accessing PIV keys on PKCS#11 security tokens.
 
-* Install gssapi from https://pypi.python.org/pypi/gssapi if you
+* Install gssapi from https://pypi.org/project/gssapi/ if you
   want support for GSSAPI key exchange and authentication on UNIX.
 
 * Install liboqs from https://github.com/open-quantum-safe/liboqs
@@ -166,10 +172,10 @@ functionality:
 * Install libnettle from http://www.lysator.liu.se/~nisse/nettle/
   if you want support for UMAC cryptographic hashes.
 
-* Install pyOpenSSL from https://pypi.python.org/pypi/pyOpenSSL
+* Install pyOpenSSL from https://pypi.org/project/pyOpenSSL/
   if you want support for X.509 certificate authentication.
 
-* Install pywin32 from https://pypi.python.org/pypi/pywin32 if you
+* Install pywin32 from https://pypi.org/project/pywin32/ if you
   want support for using the Pageant agent or support for GSSAPI
   key exchange and authentication on Windows.
 
@@ -221,6 +227,6 @@ Three mailing lists are available for AsyncSSH:
 * `asyncssh-dev@googlegroups.com`__: Development discussions
 * `asyncssh-users@googlegroups.com`__: End-user discussions
 
-__ http://groups.google.com/d/forum/asyncssh-announce
-__ http://groups.google.com/d/forum/asyncssh-dev
-__ http://groups.google.com/d/forum/asyncssh-users
+__ https://groups.google.com/g/asyncssh-announce
+__ https://groups.google.com/g/asyncssh-dev
+__ https://groups.google.com/g/asyncssh-users

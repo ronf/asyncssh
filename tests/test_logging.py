@@ -1,4 +1,4 @@
-# Copyright (c) 2017-2024 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2017-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -20,9 +20,15 @@
 
 """Unit tests for AsyncSSH logging API"""
 
+import logging
+import unittest
+
+from typing import Any
+from unittest.mock import MagicMock
+
 import asyncssh
 
-from asyncssh.logging import logger
+from asyncssh.logging import SSHLogger, logger
 from asyncssh.session import SSHClientSession
 from asyncssh.sftp import SFTPServer
 
@@ -47,6 +53,41 @@ class _SFTPServer(SFTPServer):
         self.logger.info('stat called')
 
         return super().stat(path)
+
+
+class _TestSSHLogger(unittest.TestCase):
+    """Unit tests for log argument conversion"""
+
+    def test_disabled_logging(self):
+        """Disabled messages should not convert their arguments"""
+
+        for level, disabled in ((logging.WARNING, False), (logging.INFO, True)):
+            with self.subTest(level=level, disabled=disabled):
+                parent = logging.Logger('test', level)
+                parent.disabled = disabled
+                ssh_logger = SSHLogger(parent)
+                item = MagicMock()
+
+                ssh_logger.info('Test %s', [item])
+
+                self.assertEqual(item.mock_calls, [])
+
+    def test_enabled_logging(self):
+        """Enabled messages should retain argument conversion and context"""
+
+        parent = logging.Logger('test', logging.INFO)
+        ssh_logger = SSHLogger(parent, context='test context')
+        item: Any = MagicMock()
+        item.__str__.return_value = 'item'
+
+        with self.assertLogs(parent, level='INFO') as log:
+            ssh_logger.info('Test %s %s %s', [b'bytes', 'str', item],
+                            ('localhost', 22), b'line\n')
+
+        self.assertEqual(len(item.mock_calls), 1)
+        self.assertEqual(log.records[0].getMessage(),
+                         '[test context] Test bytes,str,item '
+                         'localhost, port 22 line\\n')
 
 
 class _TestLogging(ServerTestCase):

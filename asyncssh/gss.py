@@ -1,4 +1,4 @@
-# Copyright (c) 2017-2024 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2017-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -30,7 +30,7 @@ from .misc import BytesOrStrDict
 try:
     # pylint: disable=unused-import
 
-    if sys.platform == 'win32': # pragma: no cover
+    if sys.platform == 'win32': # pragma: cover only win32
         from .gss_win32 import GSSBase, GSSClient, GSSServer, GSSError
     else:
         from .gss_unix import GSSBase, GSSClient, GSSServer, GSSError
@@ -61,7 +61,7 @@ except ImportError: # pragma: no cover
             raise GSSError(0, 0)
 
     class GSSServer(GSSBase): # type: ignore
-        """Stub client class for reporting that GSS is not available"""
+        """Stub server class for reporting that GSS is not available"""
 
         def __init__(self, _host: str, _store: Optional[BytesOrStrDict]):
             raise GSSError(0, 0)

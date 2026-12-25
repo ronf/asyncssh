@@ -1,4 +1,4 @@
-# Copyright (c) 2024 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2024-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -30,17 +30,21 @@ import threading
 
 from typing import Callable, Optional, Tuple, cast
 
+from .misc import AnyBytes
+
 if sys.platform != 'win32': # pragma: no branch
     import fcntl
 
 
 SSH_TUN_MODE_POINTTOPOINT = 1   # layer 3 IP packets
-SSH_TUN_MODE_ETHERNET = 2       # layer 2 Ethenet frames
+SSH_TUN_MODE_ETHERNET = 2       # layer 2 Ethernet frames
 
 SSH_TUN_UNIT_ANY = 0x7fffffff   # The server may choose the unit
 
 SSH_TUN_AF_INET = 2             # IPv4
 SSH_TUN_AF_INET6 = 24           # IPv6
+
+DARWIN_SYSPROTO_CONTROL = 2     # Not defined in socket on PyPy
 
 DARWIN_CTLIOCGINFO = 0xc0644e03
 DARWIN_CTLIOCGINFO_FMT = 'I96s'
@@ -120,7 +124,7 @@ class SSHTunTapTransport(asyncio.Transport):
     def write_eof(self) -> None:
         """Ignore writing EOF on this transport"""
 
-    def write(self, data: bytes) -> None:
+    def write(self, data: AnyBytes) -> None:
         """Write a packet"""
 
         raise NotImplementedError
@@ -164,13 +168,16 @@ class SSHTunTapOSXTransport(SSHTunTapTransport):
 
         try:
             ifr = struct.pack(IFF_FMT, name, 0)
-            ifr = fcntl.ioctl(sock, DARWIN_SIOCGIFFLAGS, ifr)
+            # pylint: disable-next=possibly-used-before-assignment
+            ifr = fcntl.ioctl( # type: ignore[name-defined]
+                sock, DARWIN_SIOCGIFFLAGS, ifr)
 
             _, flags = struct.unpack(IFF_FMT, ifr)
             flags |= IFF_UP
 
             ifr = struct.pack(IFF_FMT, name, flags)
-            fcntl.ioctl(sock, DARWIN_SIOCSIFFLAGS, ifr)
+            fcntl.ioctl( # type: ignore[name-defined]
+                sock, DARWIN_SIOCSIFFLAGS, ifr)
         finally:
             sock.close()
 
@@ -178,47 +185,73 @@ class SSHTunTapOSXTransport(SSHTunTapTransport):
 
         self._file = file
         self._read_thread: Optional[threading.Thread] = None
+        self._reading = threading.Event()
+        self._closing = False
         os.set_blocking(file.fileno(), True)
 
-    def is_reading(self) -> bool:
+    def is_reading(self) -> bool: # pragma: no cover
         """Return if the transport is reading data"""
 
-        return self._read_thread is not None # pragma: no cover
+        return self._reading.is_set()
 
     def pause_reading(self) -> None:
-        """Pause reading"""
+        """Pause reading
 
-        if self._read_thread: # pragma: no branch
-            self._read_thread.join()
-            self._read_thread = None
+           The read thread may be blocked waiting for a packet, so it
+           isn't joined here. Instead, it waits until reading is
+           resumed before reading another packet.
+
+        """
+
+        self._reading.clear()
 
     def resume_reading(self) -> None:
         """Resume reading"""
 
-        if not self._read_thread: # pragma: no branch
+        self._reading.set()
+
+        if not self._read_thread:
             self._read_thread = threading.Thread(target=self._read_loop)
             self._read_thread.daemon = True
             self._read_thread.start()
 
-    def _read_loop(self) -> None:
-        """Loop reading packets until read is paused or done"""
+    def _data_received(self, data: bytes) -> None:
+        """Deliver a packet read by the read thread"""
 
         assert self._protocol is not None
 
+        if not self._closing: # pragma: no branch
+            self._protocol.data_received(data)
+
+    def _connection_lost(self, exc: Exception) -> None: # pragma: no cover
+        """Report a read error from the read thread"""
+
+        assert self._protocol is not None
+
+        if not self._closing:
+            self._protocol.connection_lost(exc)
+
+    def _read_loop(self) -> None:
+        """Loop reading packets until the transport is closed"""
+
         while True:
+            self._reading.wait()
+
+            if self._closing:
+                break
+
             try:
                 data = self._file.read(65536)
-            except OSError as exc:
-                if exc.errno != errno.EBADF: # pragma: no cover
+            except (OSError, ValueError) as exc:
+                if not self._closing: # pragma: no cover
                     self._loop.call_soon_threadsafe(
-                        self._protocol.connection_lost, exc)
+                        self._connection_lost, exc)
 
                 break
             else:
-                self._loop.call_soon_threadsafe(
-                    self._protocol.data_received, data)
+                self._loop.call_soon_threadsafe(self._data_received, data)
 
-    def write(self, data: bytes) -> None:
+    def write(self, data: AnyBytes) -> None:
         """Write a packet"""
 
         self._file.write(data)
@@ -226,22 +259,27 @@ class SSHTunTapOSXTransport(SSHTunTapTransport):
     def close(self) -> None:
         """Close this transport"""
 
+        self._closing = True
         self._file.close()
-        self.pause_reading()
+
+        # Wake up a paused read thread so it can exit
+        self._reading.set()
 
 
 class SSHDarwinUTunTransport(SSHTunTapTransport):
     """Darwin UTun transport"""
 
     def __init__(self, loop: asyncio.AbstractEventLoop, unit: Optional[int]):
-        sock = socket.socket(socket.PF_SYSTEM, socket.SOCK_DGRAM,
-                             socket.SYSPROTO_CONTROL)
+        sock = socket.socket(
+            socket.PF_SYSTEM, # type: ignore[attr-defined]
+            socket.SOCK_DGRAM, DARWIN_SYSPROTO_CONTROL)
 
         try:
             arg = struct.pack(DARWIN_CTLIOCGINFO_FMT, 0,
                               b'com.apple.net.utun_control')
 
-            ctl_info = fcntl.ioctl(sock, DARWIN_CTLIOCGINFO, arg)
+            ctl_info = fcntl.ioctl( # type: ignore[name-defined]
+                sock, DARWIN_CTLIOCGINFO, arg)
             ctl_id, _ = struct.unpack(DARWIN_CTLIOCGINFO_FMT, ctl_info)
 
             unit = 0 if unit is None else unit - 15
@@ -294,7 +332,7 @@ class SSHDarwinUTunTransport(SSHTunTapTransport):
             else:
                 self._protocol.data_received(data)
 
-    def write(self, data: bytes) -> None:
+    def write(self, data: AnyBytes) -> None:
         """Write a packet"""
 
         version = data[0] >> 4
@@ -329,7 +367,8 @@ class SSHLinuxTunTapTransport(SSHTunTapTransport):
         ifr = struct.pack(IFF_FMT, name, flags)
 
         try:
-            ifr = fcntl.ioctl(file, LINUX_TUNSETIFF, ifr)
+            ifr = fcntl.ioctl( # type: ignore[name-defined]
+                file, LINUX_TUNSETIFF, ifr)
         except OSError:
             file.close()
             raise
@@ -381,7 +420,7 @@ class SSHLinuxTunTapTransport(SSHTunTapTransport):
 
                 self._protocol.data_received(data)
 
-    def write(self, data: bytes) -> None:
+    def write(self, data: AnyBytes) -> None:
         """Write a packet"""
 
         self._file.write(data)

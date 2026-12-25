@@ -1,4 +1,4 @@
-# Copyright (c) 2014-2024 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2014-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -54,6 +54,11 @@ class BasicCipher:
 
     def __init__(self, cipher_name: str, key: bytes, iv: bytes):
         cipher, mode, initial_bytes = _cipher_algs[cipher_name]
+
+        if cipher_name == 'des-cbc':
+            key *= 3
+        elif cipher_name == 'des2-cbc':
+            key += key[:8]
 
         self._cipher = Cipher(cipher(key), mode(iv) if mode else None)
         self._initial_bytes = initial_bytes

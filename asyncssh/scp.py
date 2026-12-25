@@ -1,4 +1,4 @@
-# Copyright (c) 2017-2025 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2017-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -24,16 +24,18 @@
 
 import argparse
 import asyncio
+from fnmatch import fnmatchcase
 import inspect
 from pathlib import PurePath
 import posixpath
+import re
 import shlex
 import string
 import sys
 from types import TracebackType
-from typing import TYPE_CHECKING, AsyncIterator, List, NoReturn, Optional
-from typing import Sequence, Tuple, Type, Union, cast
-from typing_extensions import Protocol, Self
+from typing import TYPE_CHECKING, Any, AsyncIterator, List, NoReturn
+from typing import Optional, Protocol, Sequence, Tuple, Type, Union, cast
+from typing_extensions import Self
 
 from .constants import DEFAULT_LANG
 from .constants import FILEXFER_TYPE_REGULAR, FILEXFER_TYPE_DIRECTORY
@@ -59,56 +61,100 @@ _SCPConnPath = Union[Tuple[_SCPConn, _SCPPath], _SCPConn, _SCPPath]
 
 _SCP_BLOCK_SIZE = 256*1024    # 256 KiB
 
+# Limit on nested directories when receiving, to avoid running out
+# of stack space when a peer sends deeply nested directory requests
+_SCP_MAX_DIR_DEPTH = 128
+
+# Largest time accepted in an SCP time request, matching OpenSSH's
+# check that the time fits in a signed 64-bit time_t
+_SCP_MAX_TIME = (1 << 63) - 1
+
+# Characters with a special meaning to the shell when not quoted
+_SHELL_SPECIAL = '*?[]{},$`;|&<>()#~'
+
+# Placeholders for quoted special characters and simple variables, using
+# code points which can't result from decoding a path as UTF-8
+_SHELL_PROTECT = {ord(c): 0xd800 + ord(c) for c in _SHELL_SPECIAL}
+_SHELL_RESTORE = {0xd800 + ord(c): f'[{c}]' if c in '*?[' else c
+                  for c in _SHELL_SPECIAL}
+_SHELL_VAR = '\ud8ff'
+
+_SHELL_VAR_RE = r'\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})'
+_SHELL_TOKEN = re.compile(r"""\\.?|'[^']*'|"(?:\\.|[^"\\])*"|""" +
+                          _SHELL_VAR_RE, re.DOTALL)
+_SHELL_DQ_TOKEN = re.compile(r'\\.|' + _SHELL_VAR_RE + r'|[^$`]', re.DOTALL)
+_SHELL_UNKNOWN = re.compile(r'[$`;|&<>()\n]|(?:^|\s)#|\{[^{},]*\.\.[^{},]*\}')
+_SHELL_BRACES = re.compile(r'\{([^{}]*,[^{}]*)\}')
+_SHELL_PLACEHOLDER = re.compile('[\ud800-\ud8ff]')
+
 
 class _SCPFileProtocol(Protocol):
     """Protocol for accessing a file during an SCP copy"""
 
     async def __aenter__(self) -> Self:
         """Allow _SCPFileProtocol to be used as an async context manager"""
+        ...
 
     async def __aexit__(self, _exc_type: Optional[Type[BaseException]],
                         _exc_value: Optional[BaseException],
                         _traceback: Optional[TracebackType]) -> bool:
         """Wait for file close when used as an async context manager"""
+        ...
 
     async def read(self, size: int, offset: int) -> bytes:
         """Read data from the local file"""
+        ...
 
     async def write(self, data: bytes, offset: int) -> int:
         """Write data to the local file"""
+        ...
 
     async def close(self) -> None:
         """Close the local file"""
+        ...
 
 
 class _SCPFSProtocol(Protocol):
     """Protocol for accessing a filesystem during an SCP copy"""
 
+    @property
+    def path_encoding(self) -> Optional[str]:
+        """Encoding of file names, or `None` to treat them as bytes"""
+        ...
+
     @staticmethod
     def basename(path: bytes) -> bytes:
         """Return the final component of a POSIX-style path"""
+        ...
 
     async def stat(self, path: bytes) -> 'SFTPAttrs':
         """Get attributes of a file or directory, following symlinks"""
+        ...
 
     async def setstat(self, path: bytes, attrs: 'SFTPAttrs') -> None:
         """Set attributes of a file or directory"""
+        ...
 
     async def exists(self, path: bytes) -> bool:
         """Return if a path exists"""
+        ...
 
     async def isdir(self, path: bytes) -> bool:
         """Return if the path refers to a directory"""
+        ...
 
-    def scandir(self, path: bytes) -> AsyncIterator[SFTPName]:
+    def scandir(self, path: bytes) -> AsyncIterator[SFTPName[bytes]]:
         """Read the names and attributes of files in a directory"""
+        ...
 
     async def mkdir(self, path: bytes) -> None:
         """Create a directory"""
+        ...
 
     @async_context_manager
     async def open(self, path: bytes, mode: str) -> _SCPFileProtocol:
         """Open a file"""
+        ...
 
 
 def _scp_error(exc_class: Type[Exception], reason: BytesOrStr,
@@ -136,23 +182,204 @@ def _parse_cd_args(args: bytes) -> Tuple[int, int, bytes]:
 
     try:
         permissions, size, name = args.split(None, 2)
+
+        if b'/' in name or b'\\' in name or name in (b'.', b'..'):
+            raise _scp_error(SFTPBadMessage, 'Invalid filename')
+
         return int(permissions, 8), int(size), name
     except ValueError:
         raise _scp_error(SFTPBadMessage,
                          'Invalid copy or dir request') from None
 
 
-def _parse_t_args(args: bytes) -> Tuple[int, int]:
-    """Parse argument to an SCP time request"""
+def _parse_t_args(args: bytes) -> Optional[Tuple[int, int]]:
+    """Parse argument to an SCP time request
+
+       As in OpenSSH, seconds and microseconds must be non-negative
+       integers, with microseconds less than one million. Requests
+       with times too large to represent are accepted, but the times
+       are ignored, returning `None`.
+
+    """
 
     try:
-        mtime, _, atime, _ = args.split()
-        return int(atime), int(mtime)
+        mtime, mtime_usec, atime, atime_usec = args.split()
     except ValueError:
         raise _scp_error(SFTPBadMessage, 'Invalid time request') from None
 
+    if not all(value.isdigit() for value in args.split()) or \
+            int(mtime_usec) > 999999 or int(atime_usec) > 999999:
+        raise _scp_error(SFTPBadMessage, 'Invalid time request')
 
-async def _parse_path(path: _SCPConnPath, **kwargs) -> \
+    if int(mtime) > _SCP_MAX_TIME or int(atime) > _SCP_MAX_TIME:
+        return None
+
+    return int(atime), int(mtime)
+
+
+def _protect_double_quoted(match: 're.Match[str]') -> str:
+    """Protect part of a double-quoted string from shell interpretation"""
+
+    text = match[0]
+
+    if text[0] == '$':
+        return _SHELL_VAR
+    elif text[0] == '\\':
+        protected = text[1].translate(_SHELL_PROTECT)
+        return protected if text[1] in '$`' else text[0] + protected
+    else:
+        return text.translate(_SHELL_PROTECT)
+
+
+def _protect_shell_token(match: 're.Match[str]') -> str:
+    """Protect quoted text and replace simple variables in a shell token"""
+
+    text = match[0]
+
+    if text[0] == '$':
+        return _SHELL_VAR
+    elif text[0] == '"':
+        return '"' + _SHELL_DQ_TOKEN.sub(_protect_double_quoted,
+                                         text[1:-1]) + '"'
+    elif text[0] == '\\':
+        # A trailing backslash has nothing to escape
+        return text[0] + text[1].translate(_SHELL_PROTECT) \
+            if len(text) > 1 else ''
+    else:
+        return text.translate(_SHELL_PROTECT)
+
+
+def _expand_braces(word: str) -> List[str]:
+    """Expand brace lists in a shell word"""
+
+    match = _SHELL_BRACES.search(word)
+
+    if not match:
+        return [word]
+
+    return [result for part in match[1].split(',')
+            for result in _expand_braces(word[:match.start()] + part +
+                                         word[match.end():])]
+
+
+def _word_to_pattern(word: str) -> Optional[bytes]:
+    """Return a pattern for the final path component of a shell word
+
+       `None` is returned if the name sent by the server for this
+       component can't be determined from the request.
+
+    """
+
+    word = word.rstrip('/')
+    name = word.rpartition('/')[2]
+
+    if name in ('', '.', '..') or _SHELL_VAR in name or \
+            (name == word and name.startswith('~')):
+        return None
+
+    if '[' in name and ('[^' in name or '[[' in name or
+                        _SHELL_PLACEHOLDER.search(name)):
+        return None
+
+    return name.translate(_SHELL_RESTORE).encode('utf-8', 'surrogateescape')
+
+
+def _parse_name_patterns(path: bytes) -> Optional[List[bytes]]:
+    """Parse a remote path into patterns for the names it can match
+
+       Remote paths are interpreted by the remote shell. Quoted special
+       characters are protected before splitting the path into words,
+       so they remain literal. `None` is returned if the final name in
+       any of the words depends on an expansion done by the shell.
+       Backslashes could either be shell escapes or Windows path
+       separators, so patterns for both are returned.
+
+    """
+
+    text = path.decode('utf-8', 'surrogateescape')
+    protected = _SHELL_TOKEN.sub(_protect_shell_token, text)
+
+    if _SHELL_UNKNOWN.search(protected):
+        return None
+
+    try:
+        words = shlex.split(protected)
+    except ValueError:
+        return None
+
+    if not words:
+        return None
+
+    # Keep the unexpanded word for shells without brace expansion
+    candidates = [candidate for word in words
+                  for candidate in [word] + _expand_braces(word)]
+
+    if '\\' in text:
+        if text.count('%') >= 2:
+            return None
+
+        candidates.append(text.strip('"').replace('\\', '/'))
+
+    patterns = [_word_to_pattern(candidate) for candidate in candidates]
+
+    return None if None in patterns else cast(List[bytes], patterns)
+
+
+def _get_name_patterns(path: _SCPPath) -> List[bytes]:
+    """Return patterns for top-level names expected from a remote source
+
+       If the expected names can't be determined, an empty list is
+       returned, causing all names to be rejected.
+
+    """
+
+    if isinstance(path, PurePath):
+        path = str(path)
+
+    if isinstance(path, str):
+        path = path.encode('utf-8')
+
+    patterns = _parse_name_patterns(path)
+
+    return [] if patterns is None else patterns
+
+
+def _check_name(name: bytes, patterns: Optional[Sequence[bytes]]) -> None:
+    """Confirm a top-level name from a remote source was requested"""
+
+    # The remote shell may expand wildcards by byte or by character,
+    # depending on its locale, so accept names which match either way
+    if patterns is not None and \
+            not any(fnmatchcase(name, pattern) or
+                    fnmatchcase(name.decode('utf-8', 'surrogateescape'),
+                                pattern.decode('utf-8', 'surrogateescape'))
+                    for pattern in patterns):
+        raise _scp_error(SFTPBadMessage, 'Unexpected filename', name,
+                         fatal=True)
+
+
+def _is_remote_path(path: Union[bytes, str]) -> bool:
+    """Return if a path string has the form 'host:path'
+
+       As in OpenSSH, a path is local if it has no colon, if it starts
+       with a colon, or if a slash appears before the first colon. On
+       Windows, a path starting with a drive letter is also local.
+
+    """
+
+    if isinstance(path, bytes):
+        path = path.decode('utf-8', 'surrogateescape')
+
+    if sys.platform == 'win32' and path[:1] in string.ascii_letters and \
+            path[1:2] == ':': # pragma: cover only win32
+        return False
+
+    colon = path.find(':')
+
+    return colon > 0 and '/' not in path[:colon]
+
+
+async def _parse_path(path: _SCPConnPath, **kwargs: Any) -> \
         Tuple[Optional['SSHClientConnection'], _SCPPath, bool]:
     """Convert an SCP path into an SSHClientConnection and path"""
 
@@ -163,15 +390,12 @@ async def _parse_path(path: _SCPConnPath, **kwargs) -> \
 
     if isinstance(path, tuple):
         conn, path = cast(Tuple[_SCPConn, _SCPPath], path)
-    elif isinstance(path, str) and sys.platform == 'win32' and \
-            path[:1] in string.ascii_letters and \
-            path[1:2] == ':': # pragma: no cover (win32)
-        conn = None
-    elif isinstance(path, str) and ':' in path:
-        conn, path = path.split(':', 1)
-    elif isinstance(path, bytes) and b':' in path:
-        conn, path = path.split(b':', 1)
-        conn = conn.decode('utf-8')
+    elif isinstance(path, (bytes, str)) and _is_remote_path(path):
+        if isinstance(path, str):
+            conn, path = path.split(':', 1)
+        else:
+            conn, path = path.split(b':', 1)
+            conn = conn.decode('utf-8')
     elif isinstance(path, (bytes, str, PurePath)):
         conn = None
     else:
@@ -596,10 +820,12 @@ class _SCPSink(_SCPHandler):
                  writer: 'SSHWriter[bytes]', must_be_dir: bool, preserve: bool,
                  recurse: bool, block_size: int = _SCP_BLOCK_SIZE,
                  progress_handler: SFTPProgressHandler = None,
-                 error_handler: SFTPErrorHandler = None, server: bool = False):
+                 error_handler: SFTPErrorHandler = None, server: bool = False,
+                 name_patterns: Optional[Sequence[bytes]] = None):
         super().__init__(reader, writer, error_handler, server)
 
         self._fs = fs
+        self._name_patterns = name_patterns
         self._must_be_dir = must_be_dir
         self._preserve = preserve
         self._recurse = recurse
@@ -656,12 +882,17 @@ class _SCPSink(_SCPHandler):
         if final_exc:
             raise final_exc
 
-    async def _recv_dir(self, srcpath: bytes, dstpath: bytes) -> None:
+    async def _recv_dir(self, srcpath: bytes, dstpath: bytes,
+                        depth: int) -> None:
         """Receive a directory over SCP"""
 
         if not self._recurse:
             raise _scp_error(SFTPBadMessage,
                              'Directory received without recurse')
+
+        if depth >= _SCP_MAX_DIR_DEPTH:
+            raise _scp_error(SFTPFailure, 'Directory nesting too deep',
+                             dstpath)
 
         self.logger.info('  Starting receive of directory %s', dstpath)
 
@@ -671,11 +902,12 @@ class _SCPSink(_SCPHandler):
         else:
             await self._fs.mkdir(dstpath)
 
-        await self._recv_files(srcpath, dstpath)
+        await self._recv_files(srcpath, dstpath, depth + 1)
 
         self.logger.info('  Finished receive of directory %s', dstpath)
 
-    async def _recv_files(self, srcpath: bytes, dstpath: bytes) -> None:
+    async def _recv_files(self, srcpath: bytes, dstpath: bytes,
+                          depth: int = 0) -> None:
         """Receive files over SCP"""
 
         self.send_ok()
@@ -696,8 +928,10 @@ class _SCPSink(_SCPHandler):
                                      fatal=action != b'\x01',
                                      suppress_send=True)
                 elif action == b'T':
-                    if self._preserve:
-                        attrs.atime, attrs.mtime = _parse_t_args(args)
+                    times = _parse_t_args(args)
+
+                    if self._preserve and times:
+                        attrs.atime, attrs.mtime = times
 
                     self.send_ok()
                 elif action == b'E':
@@ -707,6 +941,9 @@ class _SCPSink(_SCPHandler):
                     try:
                         attrs.permissions, size, name = _parse_cd_args(args)
 
+                        if not srcpath:
+                            _check_name(name, self._name_patterns)
+
                         new_srcpath = posixpath.join(srcpath, name)
 
                         if await self._fs.isdir(dstpath):
@@ -715,7 +952,8 @@ class _SCPSink(_SCPHandler):
                             new_dstpath = dstpath
 
                         if action == b'D':
-                            await self._recv_dir(new_srcpath, new_dstpath)
+                            await self._recv_dir(new_srcpath, new_dstpath,
+                                                 depth)
                         else:
                             await self._recv_file(new_srcpath,
                                                   new_dstpath, size)
@@ -765,9 +1003,11 @@ class _SCPCopier:
                  dst_writer: 'SSHWriter[bytes]',
                  block_size: int = _SCP_BLOCK_SIZE,
                  progress_handler: SFTPProgressHandler = None,
-                 error_handler: SFTPErrorHandler = None):
+                 error_handler: SFTPErrorHandler = None,
+                 name_patterns: Optional[Sequence[bytes]] = None):
         self._source = _SCPHandler(src_reader, src_writer)
         self._sink = _SCPHandler(dst_reader, dst_writer)
+        self._name_patterns = name_patterns
         self._logger = self._source.logger
         self._block_size = block_size
         self._progress_handler = progress_handler
@@ -796,8 +1036,6 @@ class _SCPCopier:
     async def _forward_response(self, src: _SCPHandler,
                                 dst: _SCPHandler) -> Optional[Exception]:
         """Forward an SCP response between two remote SCP servers"""
-
-        # pylint: disable=no-self-use
 
         try:
             exc = await src.await_response()
@@ -863,6 +1101,9 @@ class _SCPCopier:
 
             assert args is not None
 
+            if action in b'CD' and not pathlist:
+                _check_name(_parse_cd_args(args)[2], self._name_patterns)
+
             self._sink.send_request(action, args)
 
             if action in b'\x01\x02':
@@ -903,7 +1144,10 @@ class _SCPCopier:
                 else:
                     break
             elif action == b'T':
-                attrs.atime, attrs.mtime = _parse_t_args(args)
+                times = _parse_t_args(args)
+
+                if times:
+                    attrs.atime, attrs.mtime = times
             else:
                 raise _scp_error(SFTPBadMessage, 'Unknown SCP action')
 
@@ -926,25 +1170,30 @@ class _SCPCopier:
 
 async def scp(srcpaths: Union[_SCPConnPath, Sequence[_SCPConnPath]],
               dstpath: _SCPConnPath = None, *, preserve: bool = False,
-              recurse: bool = False, block_size: int = _SCP_BLOCK_SIZE,
+              recurse: bool = False, check_names: bool = True,
+              block_size: int = _SCP_BLOCK_SIZE,
               progress_handler: SFTPProgressHandler = None,
-              error_handler: SFTPErrorHandler = None, **kwargs) -> None:
+              error_handler: SFTPErrorHandler = None,
+              **kwargs: Any) -> None:
     """Copy files using SCP
 
        This function is a coroutine which copies one or more files or
        directories using the SCP protocol. Source and destination paths
        can be `str` or `bytes` values to reference local files or can be
-       a tuple of the form `(conn, path)` where `conn` is an open
+       a tuple of the form ``(conn, path)`` where ``conn`` is an open
        :class:`SSHClientConnection` to reference files and directories
        on a remote system.
 
-       For convenience, a host name or tuple of the form `(host, port)`
+       For convenience, a host name or tuple of the form ``(host, port)``
        can be provided in place of the :class:`SSHClientConnection` to
        request that a new SSH connection be opened to a host using
        default connect arguments. A `str` or `bytes` value of the form
-       `'host:path'` may also be used in place of the `(conn, path)`
+       ``'host:path'`` may also be used in place of the ``(conn, path)``
        tuple to make a new connection to the requested host on the
-       default SSH port.
+       default SSH port. As in OpenSSH, a value is treated as a local
+       path if it starts with a colon or contains a slash before its
+       first colon, so a local path containing a colon can be given
+       by prefixing it with ``./``.
 
        Either a single source path or a sequence of source paths can be
        provided, and each path can contain '*' and '?' wildcard characters
@@ -966,7 +1215,7 @@ async def scp(srcpaths: Union[_SCPConnPath, Sequence[_SCPConnPath]],
 
        If preserve is `True`, the access and modification times and
        permissions of the original files and directories are set on the
-       copied files. However, do to the timing of when this information
+       copied files. However, due to the timing of when this information
        is sent, the preserved access time will be what was set on the
        source file before the copy begins. So, the access time on the
        source file will no longer match the destination after the
@@ -974,6 +1223,17 @@ async def scp(srcpaths: Union[_SCPConnPath, Sequence[_SCPConnPath]],
 
        If recurse is `True` and the source path points at a directory,
        the entire subtree under that directory is copied.
+
+       If check_names is `True` (the default), the top-level names sent
+       by a remote source must match the requested path, including any
+       wildcards, and the copy is aborted if they don't. This prevents
+       a malicious server from writing files which weren't requested
+       into the destination directory. Names below a requested directory
+       can't be checked. If the final name in a path depends on an
+       expansion by the remote shell, such as '~' or a variable, the
+       copy is aborted.
+       This option can be set to `False` to allow such a copy or if a
+       remote system returns names which differ from the request.
 
        Symbolic links found on the source will have the contents of their
        target copied rather than creating a destination symbolic link.
@@ -1014,6 +1274,8 @@ async def scp(srcpaths: Union[_SCPConnPath, Sequence[_SCPConnPath]],
            Whether or not to preserve the original file attributes
        :param recurse: (optional)
            Whether or not to recursively copy directories
+       :param check_names: (optional)
+           Whether or not to check names sent by a remote source
        :param block_size: (optional)
            The block size to use for file reads and writes
        :param progress_handler: (optional)
@@ -1022,6 +1284,7 @@ async def scp(srcpaths: Union[_SCPConnPath, Sequence[_SCPConnPath]],
            The function to call when an error occurs
        :type preserve: `bool`
        :type recurse: `bool`
+       :type check_names: `bool`
        :type block_size: `int`
        :type progress_handler: `callable`
        :type error_handler: `callable`
@@ -1046,17 +1309,27 @@ async def scp(srcpaths: Union[_SCPConnPath, Sequence[_SCPConnPath]],
         for srcpath in srcpaths:
             srcconn, srcpath, close_src = await _parse_path(srcpath, **kwargs)
 
+            name_patterns = _get_name_patterns(srcpath) \
+                if srcconn and check_names else None
+
             try:
                 if srcconn and dstconn:
                     src_reader, src_writer = await _start_remote(
                         srcconn, True, must_be_dir, preserve, recurse, srcpath)
 
-                    dst_reader, dst_writer = await _start_remote(
-                        dstconn, False, must_be_dir, preserve, recurse, dstpath)
+                    try:
+                        dst_reader, dst_writer = await _start_remote(
+                            dstconn, False, must_be_dir, preserve,
+                            recurse, dstpath)
+                    except BaseException:
+                        src_writer.close()
+                        await src_writer.wait_closed()
+                        raise
 
                     copier = _SCPCopier(src_reader, src_writer, dst_reader,
                                         dst_writer, block_size,
-                                        progress_handler, error_handler)
+                                        progress_handler, error_handler,
+                                        name_patterns)
 
                     await copier.run()
                 elif srcconn:
@@ -1065,7 +1338,8 @@ async def scp(srcpaths: Union[_SCPConnPath, Sequence[_SCPConnPath]],
 
                     sink = _SCPSink(local_fs, reader, writer, must_be_dir,
                                     preserve, recurse, block_size,
-                                    progress_handler, error_handler)
+                                    progress_handler, error_handler,
+                                    name_patterns=name_patterns)
 
                     await sink.run(dstpath)
                 elif dstconn:

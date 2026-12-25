@@ -1,4 +1,4 @@
-# Copyright (c) 2015-2025 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2015-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -22,16 +22,25 @@
 
 import asyncio
 import errno
+from fnmatch import fnmatchcase
 import functools
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import posixpath
 import shutil
 import stat
 import sys
 import time
+from typing import Any, Dict, List, Optional, Tuple, cast
 import unittest
 from unittest.mock import patch
+
+try:
+    import grp
+    import pwd
+    _pwd_available = True
+except ImportError: # pragma: no cover
+    _pwd_available = False
 
 import asyncssh
 
@@ -51,7 +60,7 @@ from asyncssh import SFTPAttrs, SFTPVFSAttrs, SFTPName, SFTPServer
 from asyncssh import SEEK_CUR, SEEK_END
 from asyncssh import FXP_INIT, FXP_VERSION, FXP_OPEN, FXP_READ
 from asyncssh import FXP_WRITE, FXP_STATUS, FXP_HANDLE, FXP_DATA
-from asyncssh import FXF_WRITE, FXF_APPEND, FXF_CREAT, FXF_TRUNC
+from asyncssh import FXF_READ, FXF_WRITE, FXF_APPEND, FXF_CREAT, FXF_TRUNC
 from asyncssh import FXF_CREATE_NEW, FXF_CREATE_TRUNCATE, FXF_OPEN_EXISTING
 from asyncssh import FXF_OPEN_OR_CREATE, FXF_TRUNCATE_EXISTING
 from asyncssh import FXF_APPEND_DATA, FXF_BLOCK_READ
@@ -69,27 +78,27 @@ from asyncssh import FX_OK, scp
 
 from asyncssh.misc import make_sparse_file
 
-from asyncssh.packet import SSHPacket, String, UInt32
+from asyncssh.packet import Byte, SSHPacket, String, UInt32, UInt64
+
+from asyncssh.scp import _get_name_patterns, _is_remote_path, _start_remote
 
 from asyncssh.sftp import SAFE_SFTP_READ_LEN, SAFE_SFTP_WRITE_LEN
 from asyncssh.sftp import LocalFile, SFTPHandler, SFTPLimits, SFTPServerHandler
+from asyncssh.sftp import _lookup_gid, _lookup_group, _lookup_uid, _lookup_user
 
 from .server import ServerTestCase
-from .util import asynctest
+from .util import add_async_tests, also_async, asynctest
+from .util import sync_with_server, track_calls, wait_for_condition
 
 
 def _getpwuid_error(uid):
     """Simulate not being able to resolve user name"""
-
-    # pylint: disable=unused-argument
 
     raise KeyError
 
 
 def _getgrgid_error(gid):
     """Simulate not being able to resolve group name"""
-
-    # pylint: disable=unused-argument
 
     raise KeyError
 
@@ -103,25 +112,13 @@ def tuple_to_nsec(sec, nsec):
 def lookup_user(uid):
     """Return the user name associated with a uid"""
 
-    try:
-        # pylint: disable=import-outside-toplevel
-        import pwd
-
-        return pwd.getpwuid(uid).pw_name
-    except ImportError: # pragma: no cover
-        return ''
+    return cast(Any, pwd).getpwuid(uid).pw_name if _pwd_available else ''
 
 
 def lookup_group(gid):
     """Return the group name associated with a gid"""
 
-    try:
-        # pylint: disable=import-outside-toplevel
-        import grp
-
-        return grp.getgrgid(gid).gr_name
-    except ImportError: # pragma: no cover
-        return ''
+    return cast(Any, grp).getgrgid(gid).gr_name if _pwd_available else ''
 
 
 def remove(files):
@@ -135,6 +132,27 @@ def remove(files):
                 os.remove(f)
         except OSError:
             pass
+
+
+def canonical_path(path):
+    """Return a fully resolved path, even if it is missing components
+
+       On Windows, realpath() doesn't normalize the part of a path ahead
+       of a missing component, such as the target of a dangling symlink,
+       which can leave 8.3 short names in it. To allow such paths to be
+       compared, the deepest existing directory is resolved again and the
+       remaining components are appended to it.
+
+    """
+
+    head = os.path.realpath(path)
+    tail = []
+
+    while not os.path.isdir(head):
+        head, name = os.path.split(head)
+        tail.append(name)
+
+    return os.path.join(os.path.realpath(head), *reversed(tail))
 
 
 def sftp_test(func):
@@ -214,15 +232,15 @@ class _IncompleteMessageServerHandler(SFTPServerHandler):
         """Close the session after sending an incomplete message"""
 
         await self.recv_packet()
-        self._writer.write(UInt32(1))
-        self._writer.close()
+        self._writer.write(UInt32(1)) # type: ignore[union-attr]
+        self._writer.close() # type: ignore[union-attr]
 
 
 class _WriteCloseServerHandler(SFTPServerHandler):
     """Close the SFTP session in the middle of a write request"""
 
     async def _process_packet(self, pkttype, pktid, packet):
-        """Close the session when a file close request is received"""
+        """Close the session when a file write request is received"""
 
         if pkttype == FXP_WRITE:
             await self._cleanup(None)
@@ -233,10 +251,10 @@ class _WriteCloseServerHandler(SFTPServerHandler):
 class _ReorderReadServerHandler(SFTPServerHandler):
     """Reorder first two read requests"""
 
-    _request = 'delay'
+    _request: Any = 'delay'
 
     async def _process_packet(self, pkttype, pktid, packet):
-        """Close the session when a file close request is received"""
+        """Reorder the first two read requests"""
 
         if pkttype == FXP_READ:
             if self._request == 'delay':
@@ -255,7 +273,7 @@ class _ReorderReadServerHandler(SFTPServerHandler):
 
 
 class _CheckPropSFTPServer(SFTPServer):
-    """Return an FTP server which checks channel properties"""
+    """Return an SFTP server which checks channel properties"""
 
     def listdir(self, _path):
         """List the contents of a directory"""
@@ -265,11 +283,11 @@ class _CheckPropSFTPServer(SFTPServer):
 
 
 class _ChrootSFTPServer(SFTPServer):
-    """Return an FTP server with a changed root"""
+    """Return an SFTP server with a changed root"""
 
     def __init__(self, chan):
         os.mkdir('chroot')
-        super().__init__(chan, 'chroot')
+        super().__init__(chan, 'chroot') # type: ignore[arg-type]
 
     def exit(self):
         """Clean up the changed root directory"""
@@ -279,7 +297,8 @@ class _ChrootSFTPServer(SFTPServer):
     def stat(self, path):
         """Get attributes of a file or directory, following symlinks"""
 
-        return SFTPAttrs.from_local(super().stat(path))
+        return SFTPAttrs.from_local(
+            super().stat(path)) # type: ignore[arg-type]
 
 
 class _OpenErrorSFTPServer(SFTPServer):
@@ -332,6 +351,73 @@ class _TruncateSFTPServer(SFTPServer):
         return super().read(file_obj, offset, size)
 
 
+class _FixedSizeSFTPServer(SFTPServer):
+    """Reject requests to set the size of an open file"""
+
+    async def fsetstat(self, file_obj, attrs):
+        """Return an error when setting attributes of an open file"""
+
+        raise SFTPOpUnsupported('Setting size not supported')
+
+
+class _CopyDataCheckSFTPServer(SFTPServer):
+    """Limit file size and track yielding between reads"""
+
+    yields: list[bool] = []
+
+    def __init__(self, chan):
+        super().__init__(chan)
+
+        self._ran = None
+
+    def read(self, file_obj, offset, size):
+        """Record whether a callback scheduled on the last read ran"""
+
+        if self._ran is not None:
+            self.yields.append(bool(self._ran))
+
+        ran: List[bool] = []
+        asyncio.get_running_loop().call_soon(ran.append, True)
+        self._ran = ran
+
+        return super().read(file_obj, offset, size)
+
+    def write(self, file_obj, offset, data):
+        """Fail writes which would grow a file beyond 1 MiB"""
+
+        if offset + len(data) > 1024*1024:
+            raise SFTPFailure('File too large')
+
+        return super().write(file_obj, offset, data)
+
+
+class _EndlessSFTPServer(SFTPServer):
+    """Return endless data on reads and discard writes"""
+
+    reads = 0
+
+    def read(self, file_obj, offset, size):
+        """Return a full block of zeroes"""
+
+        _EndlessSFTPServer.reads += 1
+        return bytes(size)
+
+    def write(self, file_obj, offset, data):
+        """Discard written data"""
+
+
+class _CountReadSFTPServer(SFTPServer):
+    """Count the number of reads performed"""
+
+    reads = 0
+
+    def read(self, file_obj, offset, size):
+        """Count a read and return data from the file"""
+
+        _CountReadSFTPServer.reads += 1
+        return super().read(file_obj, offset, size)
+
+
 class _NotImplSFTPServer(SFTPServer):
     """Return an error that a request is not implemented"""
 
@@ -339,6 +425,25 @@ class _NotImplSFTPServer(SFTPServer):
         """Return that symlinks aren't implemented"""
 
         raise NotImplementedError
+
+
+class _UncaughtErrorSFTPServer(SFTPServer):
+    """Raise an unexpected exception when processing a request"""
+
+    def stat(self, path):
+        """Raise an exception which isn't an SFTP or OS error"""
+
+        raise RuntimeError('Unexpected error')
+
+
+class _LockSFTPServer(SFTPServer):
+    """Accept byte range lock requests using non-async callbacks"""
+
+    def lock(self, file_obj, offset, length, flags):
+        """Acquire a byte range lock on an open file"""
+
+    def unlock(self, file_obj, offset, length):
+        """Release a byte range lock on an open file"""
 
 
 class _FileTypeSFTPServer(SFTPServer):
@@ -368,8 +473,6 @@ class _LongnameSFTPServer(SFTPServer):
     def listdir(self, _path):
         """List the contents of a directory"""
 
-        # pylint: disable=no-self-use
-
         return list((b'.',
                      b'..',
                      SFTPName(b'.file'),
@@ -378,12 +481,14 @@ class _LongnameSFTPServer(SFTPServer):
                                                        uid=0, gid=0,
                                                        size=0, mtime=0)),
                      SFTPName(b'file3', b'', SFTPAttrs(mtime=time.time())),
-                     SFTPName(b'file4', 56*b' ' + b'file4')))
+                     SFTPName(b'file4', 56*b' ' + b'file4'),
+                     SFTPName(b'file5', b'', SFTPAttrs(mtime=2**62))))
 
     def lstat(self, path):
         """Get attributes of a file, directory, or symlink"""
 
-        return SFTPAttrs.from_local(super().lstat(path))
+        return SFTPAttrs.from_local(
+            super().lstat(path)) # type: ignore[arg-type]
 
 
 class _LargeDirSFTPServer(SFTPServer):
@@ -394,7 +499,8 @@ class _LargeDirSFTPServer(SFTPServer):
 
         # pylint: disable=unused-argument
 
-        return 100000 * [SFTPName(b'a', '', SFTPAttrs())]
+        return 100000 * [
+            SFTPName(b'a', '', SFTPAttrs())] # type: ignore[type-var]
 
 
 class _StatVFSSFTPServer(SFTPServer):
@@ -405,14 +511,10 @@ class _StatVFSSFTPServer(SFTPServer):
     def statvfs(self, path):
         """Get attributes of the file system containing a file"""
 
-        # pylint: disable=unused-argument
-
         return self.expected_statvfs
 
     def fstatvfs(self, file_obj):
         """Return attributes of the file system containing an open file"""
-
-        # pylint: disable=unused-argument
 
         return self.expected_statvfs
 
@@ -420,7 +522,8 @@ class _StatVFSSFTPServer(SFTPServer):
 class _ChownSFTPServer(SFTPServer):
     """Simulate file ownership changes"""
 
-    _ownership = {}
+    _ownership: Dict[bytes, Tuple[Optional[int], Optional[int],
+                                  Optional[str], Optional[str]]] = {}
 
     def setstat(self, path, attrs):
         """Get attributes of a file or directory, following symlinks"""
@@ -458,22 +561,27 @@ class _SFTPAttrsSFTPServer(SFTPServer):
         """Get attributes of a file or directory, following symlinks"""
 
         try:
-            return SFTPAttrs.from_local(super().stat(path))
+            return SFTPAttrs.from_local(
+                super().stat(path)) # type: ignore[arg-type]
         except OSError as exc:
             if exc.errno == errno.EACCES:
-                raise SFTPPermissionDenied(exc.strerror) from None
+                raise SFTPPermissionDenied(
+                    exc.strerror) from None # type: ignore[arg-type]
             else:
-                raise SFTPError(99, exc.strerror) from None
+                raise SFTPError(
+                    99, exc.strerror) from None # type: ignore[arg-type]
 
     async def lstat(self, path):
         """Get attributes of a local file, directory, or symlink"""
 
-        return SFTPAttrs.from_local(super().lstat(path))
+        return SFTPAttrs.from_local(
+            super().lstat(path)) # type: ignore[arg-type]
 
     async def fstat(self, file_obj):
         """Get attributes of an open file"""
 
-        return SFTPAttrs.from_local(super().fstat(file_obj))
+        return SFTPAttrs.from_local(
+            super().fstat(file_obj)) # type: ignore[arg-type]
 
     async def scandir(self, path):
         """Return names and attributes of the files in a local directory"""
@@ -482,10 +590,112 @@ class _SFTPAttrsSFTPServer(SFTPServer):
             yield name
 
 
+class _InvalidFilenameSFTPServer(SFTPServer):
+    """Have scandir send invalid filenames with path separators"""
+
+    async def scandir(self, path):
+        """Add a leading slash to names being returned"""
+
+        async for name in super().scandir(path):
+            name.filename = b'/' + name.filename
+            yield name
+
+
+class _AbsoluteSymlinkSFTPServer(SFTPServer):
+    """Return an absolute symlink target for testing path validation"""
+
+    async def readlink(self, path):
+        """Return an absolute path as the symlink target"""
+
+        return b'/etc/passwd'
+
+    async def scandir(self, path):
+        """Inject a symlink entry with an absolute target"""
+
+        async for name in super().scandir(path):
+            yield name
+
+        yield SFTPName(b'abslink',
+                       attrs=SFTPAttrs(type=FILEXFER_TYPE_SYMLINK,
+                                       permissions=stat.S_IFLNK | 0o777))
+
+
+class _DuplicateSymlinkSFTPServer(SFTPServer):
+    """Return a symlink entry followed by a regular file with the same name
+
+       Readdir results are not deduplicated, so the client must handle
+       a symlink entry reappearing as a regular file gracefully.
+    """
+
+    async def scandir(self, path):
+        """Emit each symlink entry a second time as a regular file"""
+
+        async for name in super().scandir(path):
+            yield name
+
+            if name.attrs.type == FILEXFER_TYPE_SYMLINK:
+                yield SFTPName(name.filename,
+                               attrs=SFTPAttrs(type=FILEXFER_TYPE_REGULAR,
+                                               size=0))
+
+
+class _ScriptedSymlinkSFTPServer(SFTPServer):
+    """Return a scripted tree of directories, files, and symlinks
+
+       The tree maps the basename of each directory to the list of
+       entries it contains, given as (name, type) tuples. Entries may
+       be duplicated or ordered arbitrarily. The links dict maps the
+       basename of each symlink to its target. All regular files
+       return the contents of the local file 'srcdata'.
+    """
+
+    tree: Dict[bytes, List[Tuple[bytes, int]]] = {}
+    links: Dict[bytes, bytes] = {}
+
+    _perms = {FILEXFER_TYPE_DIRECTORY: stat.S_IFDIR | 0o755,
+              FILEXFER_TYPE_REGULAR: stat.S_IFREG | 0o644,
+              FILEXFER_TYPE_SYMLINK: stat.S_IFLNK | 0o777}
+
+    def _attrs(self, filetype):
+        """Return attributes for an entry of the specified type"""
+
+        return SFTPAttrs(type=filetype, permissions=self._perms[filetype],
+                         size=os.path.getsize('srcdata'))
+
+    async def stat(self, path):
+        """Keep reporting symlinks as symlinks, even when following them"""
+
+        if posixpath.basename(path) in self.links:
+            return self._attrs(FILEXFER_TYPE_SYMLINK)
+        else:
+            return self._attrs(FILEXFER_TYPE_DIRECTORY)
+
+    async def lstat(self, path):
+        """Report every path as a directory"""
+
+        return self._attrs(FILEXFER_TYPE_DIRECTORY)
+
+    async def readlink(self, path):
+        """Return the scripted target of a symlink"""
+
+        return self.links[posixpath.basename(path)]
+
+    async def scandir(self, path):
+        """Return the scripted entries of a directory"""
+
+        for filename, filetype in self.tree.get(posixpath.basename(path), []):
+            yield SFTPName(filename, attrs=self._attrs(filetype))
+
+    def open(self, path, pflags, attrs):
+        """Return the contents of srcdata for all files"""
+
+        return super().open(b'srcdata', pflags, attrs)
+
+
 class _AsyncSFTPServer(SFTPServer):
     """Implement all SFTP callbacks as async methods"""
 
-    # pylint: disable=useless-super-delegation
+    # pylint: disable=useless-parent-delegation
 
     async def format_longname(self, name):
         """Format the long name associated with an SFTP name"""
@@ -626,6 +836,8 @@ class _AsyncSFTPServer(SFTPServer):
 class _CheckSFTP(ServerTestCase):
     """Utility functions for AsyncSSH SFTP unit tests"""
 
+    _symlink_supported: bool
+
     @classmethod
     def setUpClass(cls):
         """Check if symlink is available on this platform"""
@@ -659,6 +871,20 @@ class _CheckSFTP(ServerTestCase):
 
         if utime is not None:
             os.utime(name, utime)
+
+    def _create_trailing_hole(self, name, data=(), offsets=(0,)):
+        """Create a 32 MB test file which ends in a hole"""
+
+        # APFS doesn't leave holes for gaps of 16 MB or less
+
+        self._create_file(name, data, offsets)
+
+        # Extending with truncate() writes zeros on Windows, so write past
+        # the end of the hole and then shorten the file
+        with open(name, 'r+b') as f:
+            f.seek(64*1024*1024)
+            f.write(b'\0')
+            f.truncate(32*1024*1024)
 
     def _check_attr(self, name1, name2, follow_symlinks, check_atime):
         """Check if attributes on two files are equal"""
@@ -767,6 +993,7 @@ class _TestSFTP(_CheckSFTP):
 
         self.assertEqual(sftp.version, 6)
 
+    @also_async
     @sftp_test
     async def test_copy(self, sftp):
         """Test copying a file over SFTP"""
@@ -797,6 +1024,70 @@ class _TestSFTP(_CheckSFTP):
                     remove('src dst')
 
     @sftp_test
+    async def test_sparse_copy_trailing_hole(self, sftp):
+        """Test copying a sparse file which ends in a hole over SFTP"""
+
+        for method in ('get', 'put', 'copy'):
+            for offsets in ((0,), ()):
+                with self.subTest(method=method, offsets=offsets):
+                    try:
+                        # Use enough data to fill file system blocks, so
+                        # the source and destination ranges match
+                        self._create_trailing_hole('src', 65536*'x', offsets)
+                        await getattr(sftp, method)('src', 'dst')
+                        self._check_file('src', 'dst')
+                        await self._check_sparse_file('src', 'dst')
+                    finally:
+                        remove('src dst')
+
+    @unittest.skipIf(sys.platform == 'win32',
+                     'skip removing open files on Windows')
+    @sftp_test
+    async def test_sparse_copy_removed_source(self, sftp):
+        """Test copying a sparse file which is removed during the copy"""
+
+        def _remove_source(*_args):
+            remove('src')
+
+        for method in ('get', 'put', 'copy'):
+            with self.subTest(method=method):
+                try:
+                    self._create_trailing_hole('src')
+                    self._create_trailing_hole('expected')
+
+                    await getattr(sftp, method)(
+                        'src', 'dst', progress_handler=_remove_source)
+
+                    self._check_file('expected', 'dst')
+                finally:
+                    remove('src dst expected')
+
+    @sftp_test
+    async def test_sparse_copy_shrinking_source(self, sftp):
+        """Test copying a file which shrinks after its size was read"""
+
+        def _truncate_source(srcpath, *_args):
+            if srcpath.endswith(b'a'):
+                os.truncate('src/b', 4)
+
+        for method in ('get', 'put', 'copy'):
+            with self.subTest(method=method):
+                try:
+                    os.mkdir('src')
+                    os.mkdir('dst')
+                    self._create_file('src/a')
+                    self._create_file('src/b', 4096*'b')
+
+                    # Sizes of both files are read before the first copy
+                    await getattr(sftp, method)(
+                        ['src/a', 'src/b'], 'dst',
+                        progress_handler=_truncate_source)
+
+                    self._check_file('src/b', 'dst/b')
+                finally:
+                    remove('src dst')
+
+    @sftp_test
     async def test_empty_request_range(self, sftp):
         """Test getting ranges from an empty file"""
 
@@ -807,6 +1098,29 @@ class _TestSFTP(_CheckSFTP):
                 result = [data_range async for data_range in
                           f.request_ranges(0, 0)]
                 self.assertEqual(result, [])
+        finally:
+            remove('file')
+
+    @sftp_test
+    async def test_request_range_before_data(self, sftp):
+        """Test getting ranges which end before the next data in a file"""
+
+        try:
+            with open('file', 'wb') as f:
+                f.write(4096*b'x')
+                f.seek(32*1024*1024)
+                f.write(4096*b'y')
+
+            async with sftp.open('file', 'rb') as f:
+                offset, length = 64*1024, 64*1024
+
+                # File systems without sparse file support report the
+                # whole range as data
+                for start, size in [data_range async for data_range in
+                                    f.request_ranges(offset, length)]:
+                    self.assertGreater(size, 0)
+                    self.assertGreaterEqual(start, offset)
+                    self.assertLessEqual(start + size, offset + length)
         finally:
             remove('file')
 
@@ -830,8 +1144,9 @@ class _TestSFTP(_CheckSFTP):
             for src in ('src', b'src', Path('src')):
                 with self.subTest(method=method, src=type(src)):
                     try:
-                        self._create_file('src', 16*1024*1024*'\0')
+                        self._create_file('src', 1024*1024*'\0')
                         await getattr(sftp, method)(src, 'dst',
+                                                    block_size=16384,
                                                     max_requests=4)
                         self._check_file('src', 'dst')
                     finally:
@@ -857,6 +1172,7 @@ class _TestSFTP(_CheckSFTP):
             # pylint: disable=no-value-for-parameter
             _test_copy_non_remote(self)
 
+    @also_async
     def test_copy_remote_only(self):
         """Test copying while allowing only remote copy"""
 
@@ -891,7 +1207,7 @@ class _TestSFTP(_CheckSFTP):
         for method in ('get', 'put', 'copy'):
             for size in (0, 100000):
                 with self.subTest(method=method, size=size):
-                    reports = []
+                    reports: List[Any] = []
 
                     try:
                         self._create_file('src', size * 'a')
@@ -907,6 +1223,7 @@ class _TestSFTP(_CheckSFTP):
                     finally:
                         remove('src dst')
 
+    @also_async
     @sftp_test
     async def test_copy_preserve(self, sftp):
         """Test copying a file with preserved attributes over SFTP"""
@@ -928,13 +1245,16 @@ class _TestSFTP(_CheckSFTP):
         for method in ('get', 'put', 'copy'):
             with self.subTest(method=method):
                 try:
-                    os.symlink('file', 'link1')
-                    os.utime('link1', times=(1, 2), follow_symlinks=False)
-                    await getattr(sftp, method)(
-                        'link1', 'link2', preserve=True, follow_symlinks=False)
-                    self.assertEqual(os.lstat('link2').st_mtime, 2)
+                    os.mkdir('src')
+                    os.mkdir('dst')
+                    os.symlink('file', 'src/link')
+                    os.utime('src/link', times=(1, 2), follow_symlinks=False)
+                    await getattr(sftp, method)('src/link', 'dst',
+                                                preserve=True,
+                                                follow_symlinks=False)
+                    self.assertEqual(os.lstat('dst/link').st_mtime, 2)
                 finally:
-                    remove('link1 link2')
+                    remove('src dst')
 
     @unittest.skipIf(sys.platform == 'win32', 'skip lsetstat tests on Windows')
     def test_copy_preserve_link_unsupported(self):
@@ -957,6 +1277,7 @@ class _TestSFTP(_CheckSFTP):
             # pylint: disable=no-value-for-parameter
             _lsetstat_unsupported(self)
 
+    @also_async
     @sftp_test
     async def test_copy_recurse(self, sftp):
         """Test recursively copying a directory over SFTP"""
@@ -1049,6 +1370,68 @@ class _TestSFTP(_CheckSFTP):
                 with self.assertRaises((OSError, SFTPNoSuchFile,
                                         SFTPFailure, UnicodeDecodeError)):
                     await getattr(sftp, method)(b'\xff')
+
+    @sftp_test
+    async def test_copy_recurse_depth_limit(self, sftp):
+        """Test a reduced limit on nested directories in a recursive copy"""
+
+        sftp_module = sys.modules['asyncssh.sftp']
+
+        for method in ('get', 'put', 'copy', 'mget', 'mput', 'mcopy'):
+            with self.subTest(method=method):
+                errors: List[Any] = []
+
+                try:
+                    os.makedirs('src/d/d/d')
+                    self._create_file('src/d/d/file')
+                    self._create_file('src/file')
+
+                    with patch.object(sftp_module, '_MAX_COPY_DIR_DEPTH', 4):
+                        await getattr(sftp, method)('src', 'dst1',
+                                                    recurse=True)
+
+                    self.assertTrue(os.path.isdir('dst1/d/d/d'))
+
+                    with patch.object(sftp_module, '_MAX_COPY_DIR_DEPTH', 3):
+                        with self.assertRaises(SFTPFailure):
+                            await getattr(sftp, method)('src', 'dst2',
+                                                        recurse=True)
+
+                        await getattr(sftp, method)(
+                            'src', 'dst3', recurse=True,
+                            error_handler=errors.append)
+
+                    self.assertEqual([exc.srcpath for exc in errors],
+                                     [b'src/d/d/d'])
+                    self.assertFalse(os.path.exists('dst3/d/d/d'))
+                    self._check_file('src/d/d/file', 'dst3/d/d/file')
+                    self._check_file('src/file', 'dst3/file')
+                finally:
+                    remove('src dst1 dst2 dst3')
+
+    @unittest.skipIf(sys.platform == 'win32',
+                     'skip deep directory test on Windows')
+    @sftp_test
+    async def test_copy_recurse_default_depth_limit(self, sftp):
+        """Test the default limit on nested directories in a recursive copy"""
+
+        for method in ('get', 'put', 'copy'):
+            with self.subTest(method=method):
+                try:
+                    os.makedirs('src' + 127*'/d')
+
+                    await getattr(sftp, method)('src', 'dst1', recurse=True)
+                    self.assertTrue(os.path.isdir('dst1' + 127*'/d'))
+
+                    os.mkdir('src' + 128*'/d')
+
+                    with self.assertRaises(SFTPFailure):
+                        await getattr(sftp, method)('src', 'dst2',
+                                                    recurse=True)
+
+                    self.assertFalse(os.path.exists('dst2' + 128*'/d'))
+                finally:
+                    remove('src dst1 dst2')
 
     @sftp_test
     async def test_copy_directory_no_recurse(self, sftp):
@@ -1298,6 +1681,51 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('src dst')
 
+    @also_async
+    @sftp_test
+    async def test_remote_copy_closes_files(self, sftp):
+        """Test remote copy closing files it opens"""
+
+        async def _record_open(self, *args, **kwargs):
+            """Record files opened"""
+
+            file = await orig_open(self, *args, **kwargs)
+            files.append(file)
+            return file
+
+        async def _failing_copy_data(*args):
+            """Fail a copy"""
+
+            # pylint: disable=unused-argument
+
+            raise SFTPFailure('Copy failed')
+
+        files: List[Any] = []
+        orig_open = asyncssh.SFTPClient.open
+
+        try:
+            self._create_file('src')
+
+            with patch.object(asyncssh.SFTPClient, 'open', _record_open):
+                await sftp.remote_copy('src', 'dst')
+
+                with self.assertRaises(SFTPNoSuchFile):
+                    await sftp.remote_copy('src', 'nodir/dst')
+
+                # pylint: disable=protected-access
+                with patch.object(sftp._handler, 'copy_data',
+                                  _failing_copy_data):
+                    with self.assertRaises(SFTPFailure):
+                        await sftp.remote_copy('src', 'dst')
+
+            self.assertEqual(len(files), 5)
+
+            for file in files:
+                with self.assertRaises(ValueError):
+                    await file.read()
+        finally:
+            remove('src dst')
+
     @sftp_test
     async def test_remote_copy_closed_file(self, sftp):
         """Test remote copy of a closed file"""
@@ -1310,6 +1738,17 @@ class _TestSFTP(_CheckSFTP):
 
                 with self.assertRaises(ValueError):
                     await sftp.remote_copy(f, f)
+        finally:
+            remove('file')
+
+    @sftp_test
+    async def test_oversized_sftp_write(self, sftp):
+        """Test an oversized write to a remote file"""
+
+        try:
+            async with sftp.open('file', 'wb', block_size=0) as f:
+                with self.assertRaises(SFTPConnectionLost):
+                    await f.write(8*1024*1024*b'\0')
         finally:
             remove('file')
 
@@ -1370,8 +1809,98 @@ class _TestSFTP(_CheckSFTP):
 
             self.assertEqual((await sftp.glob([b'fil*1', 'fil*dir'])),
                              [b'file1', 'filedir'])
+
+            with self.assertRaises(SFTPNoSuchFile):
+                await sftp.glob('FILE*')
         finally:
             remove('file1 filedir')
+
+    @sftp_test
+    async def test_glob_non_ascii(self, sftp):
+        """Test glob patterns on names with multi-byte characters"""
+
+        glob_tests = (
+            ('?',          ['a', 'é']),
+            ('caf?',       ['cafe', 'café']),
+            (b'caf?',      [b'cafe', 'café'.encode()]),
+            ('caf?.txt',   ['cafe.txt']),
+            ('[é]',        ['é']),
+            ('[é]*',       ['é']),
+            ('[!é]',       ['a']),
+            ('[à-ü]*',     ['ã.txt', 'é', 'ü.txt']),
+            ('[à-ü]',      ['é']),
+            ('*[é]',       ['café', 'é']),
+            ('*é*',        ['café', 'é']))
+
+        names = ('a', 'é', 'ü.txt', 'ã.txt', 'cafe', 'café', 'cafe.txt')
+
+        try:
+            for name in names:
+                self._create_file(name)
+
+            for pattern, matches in glob_tests:
+                with self.subTest(pattern=pattern):
+                    self.assertEqual(sorted(await sftp.glob(pattern)),
+                                     matches)
+        finally:
+            remove(' '.join(names))
+
+    @asynctest
+    async def test_glob_path_encoding(self):
+        """Test glob patterns use the configured path encoding"""
+
+        # The UTF-8 encoding of these names is also valid in Latin-1 and
+        # GBK, but with a different number of characters
+        name = 'é'.encode()
+        name2 = '日本'.encode()
+
+        glob_tests = (
+            ('utf-8',   '?',              ['é']),
+            ('latin-1', '?',              None),
+            ('latin-1', '??',             [name.decode('latin-1')]),
+            ('gbk',     '???',            [name2.decode('gbk')]),
+            ('gbk',     '??',             None),
+            ('gbk',     '*[\u6e70]',      [name2.decode('gbk')]),
+            (None,      b'?',             None),
+            (None,      b'??',            [name]),
+            (None,      b'[\xc3]*',       [name]))
+
+        try:
+            self._create_file('é')
+            self._create_file('日本')
+
+            async with self.connect() as conn:
+                for encoding, pattern, matches in glob_tests:
+                    with self.subTest(encoding=encoding, pattern=pattern):
+                        async with conn.start_sftp_client(
+                                path_encoding=encoding) as sftp:
+                            if matches:
+                                self.assertEqual(await sftp.glob(pattern),
+                                                 matches)
+                            else:
+                                with self.assertRaises(SFTPNoSuchFile):
+                                    await sftp.glob(pattern)
+        finally:
+            remove('é 日本')
+
+    @asynctest
+    async def test_mput_path_encoding(self):
+        """Test local glob patterns don't use the remote path encoding"""
+
+        for encoding in ('latin-1', None):
+            with self.subTest(encoding=encoding):
+                try:
+                    self._create_file('café')
+                    os.mkdir('dst')
+
+                    async with self.connect() as conn:
+                        async with conn.start_sftp_client(
+                                path_encoding=encoding) as sftp:
+                            await sftp.mput('caf?', b'dst')
+
+                    self._check_file('café', 'dst/café')
+                finally:
+                    remove('café dst')
 
     @sftp_test
     async def test_glob_errors(self, sftp):
@@ -1423,6 +1952,38 @@ class _TestSFTP(_CheckSFTP):
             remove('file2')
 
     @sftp_test
+    async def test_glob_depth_limit(self, sftp):
+        """Test a reduced limit on the depth of a glob pattern match"""
+
+        sftp_module = sys.modules['asyncssh.sftp']
+        errors: List[Any] = []
+
+        try:
+            os.makedirs('src/d/d')
+            self._create_file('src/file')
+            self._create_file('file2')
+
+            with patch.object(sftp_module, '_MAX_GLOB_DEPTH', 2):
+                self.assertEqual(sorted(await sftp.glob('src/**')),
+                                 ['src', 'src/d', 'src/d/d', 'src/file'])
+
+            with patch.object(sftp_module, '_MAX_GLOB_DEPTH', 1):
+                for pattern in ('src/**', 'src/*/*/*', 'src/**/**/**'):
+                    with self.subTest(pattern=pattern):
+                        with self.assertRaises(SFTPFailure):
+                            await sftp.glob(pattern)
+
+                self.assertEqual(await sftp.glob(['src/**/d/**', 'file2'],
+                                                 error_handler=errors.append),
+                                 ['file2'])
+
+            self.assertEqual([exc.srcpath for exc in errors],
+                             [b'src/**/d/**'])
+        finally:
+            remove('src file2')
+
+    @also_async
+    @sftp_test
     async def test_stat(self, sftp):
         """Test getting attributes on a file"""
 
@@ -1473,6 +2034,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('dir file badlink dirlink filelink')
 
+    @also_async
     @sftp_test
     async def test_lstat(self, sftp):
         """Test getting attributes on a link"""
@@ -1526,6 +2088,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('link')
 
+    @also_async
     @sftp_test
     async def test_setstat(self, sftp):
         """Test setting attributes on a file"""
@@ -1580,6 +2143,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('file')
 
+    @also_async
     @unittest.skipIf(sys.platform == 'win32', 'skip lsetstat tests on Windows')
     @sftp_test
     async def test_lsetstat(self, sftp):
@@ -1637,13 +2201,14 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('link')
 
+    @also_async
     @unittest.skipIf(sys.platform == 'win32', 'skip statvfs tests on Windows')
     @sftp_test
     async def test_statvfs(self, sftp):
         """Test getting attributes on a filesystem
 
            We can't compare the values returned by a live statvfs call since
-           they can change at any time. See the separate _TestSFTStatPVFS
+           they can change at any time. See the separate _TestSFTPStatVFS
            class for a more complete test, but this is left in for code
            coverage purposes.
 
@@ -1665,6 +2230,20 @@ class _TestSFTP(_CheckSFTP):
                 self.assertEqual(localf.read(), '0123456789')
         finally:
             remove('file')
+
+    @sftp_test
+    async def test_truncate_extend(self, sftp):
+        """Test extending a file with a hole"""
+
+        try:
+            self._create_file('file', 'data')
+            self._create_trailing_hole('expected', 'data')
+
+            await sftp.truncate('file', 32*1024*1024)
+            self._check_file('file', 'expected')
+            await self._check_sparse_file('file', 'expected')
+        finally:
+            remove('file expected')
 
     @unittest.skipIf(sys.platform == 'win32', 'skip chown tests on Windows')
     @sftp_test
@@ -1741,6 +2320,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('file')
 
+    @also_async
     @unittest.skipIf(sys.platform == 'win32', 'skip chmod tests on Windows')
     @sftp_test
     async def test_chmod(self, sftp):
@@ -1768,6 +2348,73 @@ class _TestSFTP(_CheckSFTP):
             self.assertEqual(stat_result.st_mtime, 2)
             self.assertEqual((await sftp.getatime('file')), 1)
             self.assertEqual((await sftp.getmtime('file')), 2)
+        finally:
+            remove('file')
+
+    @sftp_test
+    async def test_stat_before_1970(self, sftp):
+        """Test getting attributes on a file modified before 1970"""
+
+        try:
+            os.mkdir('dir')
+            self._create_file('dir/file')
+            os.utime('dir/file', (-86400, -86400))
+
+            attrs = await sftp.stat('dir/file')
+            self.assertEqual(attrs.mtime, 0)
+
+            names = [name.filename for name in await sftp.readdir('dir')]
+            self.assertIn('file', names)
+        finally:
+            remove('dir')
+
+    @sftp_test_v4
+    async def test_stat_before_1970_v4(self, sftp):
+        """Test getting attributes on a file modified before 1970, SFTPv4"""
+
+        try:
+            self._create_file('file')
+            os.utime('file', ns=(-1500000000, -86400000000000))
+
+            self.assertEqual((await sftp.getatime('file')), -1.5)
+            self.assertEqual((await sftp.getatime_ns('file')), -1500000000)
+            self.assertEqual((await sftp.getmtime('file')), -86400)
+        finally:
+            remove('file')
+
+    @sftp_test
+    async def test_utime_before_1970(self, sftp):
+        """Test setting times outside the SFTPv3 range"""
+
+        try:
+            self._create_file('file')
+
+            await sftp.utime('file', (-1, 2**33))
+
+            stat_result = os.stat('file')
+            self.assertEqual(stat_result.st_atime, 0)
+            self.assertEqual(stat_result.st_mtime, 2**32 - 1)
+        finally:
+            remove('file')
+
+    @sftp_test_v4
+    async def test_utime_before_1970_v4(self, sftp):
+        """Test setting times before 1970 with SFTPv4"""
+
+        try:
+            self._create_file('file')
+
+            await sftp.utime('file', (-1.5, -2.25))
+
+            stat_result = os.stat('file')
+            self.assertEqual(stat_result.st_atime_ns, -1500000000)
+            self.assertEqual(stat_result.st_mtime_ns, -2250000000)
+
+            await sftp.utime('file', ns=(-3500000000, -86400000000000))
+
+            stat_result = os.stat('file')
+            self.assertEqual(stat_result.st_atime_ns, -3500000000)
+            self.assertEqual(stat_result.st_mtime_ns, -86400000000000)
         finally:
             remove('file')
 
@@ -1809,6 +2456,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('file')
 
+    @also_async
     @sftp_test
     async def test_exists(self, sftp):
         """Test checking whether a file exists"""
@@ -1836,6 +2484,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('link1')
 
+    @also_async
     @sftp_test
     async def test_remove(self, sftp):
         """Test removing a file"""
@@ -1868,6 +2517,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('file')
 
+    @also_async
     @sftp_test
     async def test_rename(self, sftp):
         """Test renaming a file"""
@@ -1914,6 +2564,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('file1 file2 file3')
 
+    @also_async
     @sftp_test
     async def test_posix_rename(self, sftp):
         """Test renaming a file that replaces a target file"""
@@ -1944,6 +2595,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('file1 file2')
 
+    @also_async
     @sftp_test
     async def test_listdir(self, sftp):
         """Test listing files in a directory"""
@@ -1957,6 +2609,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('dir')
 
+    @also_async
     @sftp_test_v4
     async def test_listdir_v4(self, sftp):
         """Test listing files in a directory with SFTPv4"""
@@ -1967,6 +2620,44 @@ class _TestSFTP(_CheckSFTP):
             self._create_file('dir/file2')
             self.assertEqual(sorted(await sftp.listdir('dir')),
                              ['.', '..', 'file1', 'file2'])
+        finally:
+            remove('dir')
+
+    @sftp_test
+    async def test_readdir_name_types(self, sftp):
+        """Test file and long name types when reading a directory"""
+
+        try:
+            os.mkdir('dir')
+            self._create_file('dir/file1')
+
+            for name in await sftp.readdir('dir'):
+                self.assertIsInstance(name.filename, str)
+                self.assertIsInstance(name.longname, str)
+                self.assertTrue(name.longname.endswith(name.filename))
+
+            for name in await sftp.readdir(b'dir'):
+                self.assertIsInstance(name.filename, bytes)
+                self.assertIsInstance(name.longname, bytes)
+                self.assertTrue(name.longname.endswith(name.filename))
+        finally:
+            remove('dir')
+
+    @sftp_test_v4
+    async def test_readdir_name_types_v4(self, sftp):
+        """Test file and long name types when reading a directory"""
+
+        try:
+            os.mkdir('dir')
+            self._create_file('dir/file1')
+
+            for name in await sftp.readdir('dir'):
+                self.assertIsInstance(name.filename, str)
+                self.assertEqual(name.longname, '')
+
+            for name in await sftp.readdir(b'dir'):
+                self.assertIsInstance(name.filename, bytes)
+                self.assertEqual(name.longname, b'')
         finally:
             remove('dir')
 
@@ -1993,6 +2684,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('dir')
 
+    @also_async
     @sftp_test
     async def test_mkdir(self, sftp):
         """Test creating a directory"""
@@ -2003,6 +2695,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('dir')
 
+    @also_async
     @sftp_test
     async def test_rmdir(self, sftp):
         """Test removing a directory"""
@@ -2081,13 +2774,51 @@ class _TestSFTP(_CheckSFTP):
         def _error_handler(*args):
             errors.append(args)
 
-        errors = []
+        errors: List[Any] = []
 
         await sftp.rmtree('xxx', onerror=_error_handler)
 
         self.assertEqual(errors[0][0], sftp.scandir)
         self.assertEqual(errors[0][1], b'xxx')
         self.assertEqual(errors[0][2][0], SFTPNoSuchFile)
+
+    @sftp_test
+    async def test_rmtree_depth_limit(self, sftp):
+        """Test a reduced limit on nested directories in rmtree"""
+
+        def _error_handler(*args):
+            errors.append(args)
+
+        sftp_module = sys.modules['asyncssh.sftp']
+        errors: List[Any] = []
+
+        try:
+            os.makedirs('dir/d/d')
+            self._create_file('dir/file')
+
+            with patch.object(sftp_module, '_MAX_RMTREE_DEPTH', 2):
+                with self.assertRaises(SFTPFailure):
+                    await sftp.rmtree('dir')
+
+                self.assertTrue(os.path.isdir('dir/d/d'))
+
+                # The directory which is too deep is empty here, so it is
+                # still removed when the error is handled
+                await sftp.rmtree('dir', onerror=_error_handler)
+
+            self.assertEqual([(args[0], args[1], args[2][0])
+                              for args in errors],
+                             [(sftp.scandir, b'dir/d/d', SFTPFailure)])
+            self.assertFalse(os.path.exists('dir'))
+
+            os.makedirs('dir/d/d')
+
+            with patch.object(sftp_module, '_MAX_RMTREE_DEPTH', 3):
+                await sftp.rmtree('dir')
+
+            self.assertFalse(os.path.exists('dir'))
+        finally:
+            remove('dir')
 
     @sftp_test
     async def test_rmtree_file(self, sftp):
@@ -2121,7 +2852,7 @@ class _TestSFTP(_CheckSFTP):
         def _error_handler(*args):
             errors.append(args)
 
-        errors = []
+        errors: List[Any] = []
 
         try:
             os.mkdir('dir')
@@ -2165,6 +2896,7 @@ class _TestSFTP(_CheckSFTP):
             os.chmod('dir', 0o755)
             remove('dir')
 
+    @also_async
     @sftp_test
     async def test_readlink(self, sftp):
         """Test reading a symlink"""
@@ -2209,6 +2941,7 @@ class _TestSFTP(_CheckSFTP):
             with self.assertRaises(SFTPBadMessage):
                 await sftp.readlink('link')
 
+    @also_async
     @sftp_test
     async def test_symlink(self, sftp):
         """Test creating a symlink"""
@@ -2224,6 +2957,77 @@ class _TestSFTP(_CheckSFTP):
                 await sftp.symlink('file', 'link')
         finally:
             remove('file link')
+
+    @sftp_test
+    async def test_symlink_target_unchanged(self, sftp):
+        """Test a symlink target is stored as given when there is no root"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.mkdir('dir1')
+            os.mkdir('dir2')
+            os.symlink(os.path.join('..', 'dir1'), os.path.join('dir2', 'sub'))
+
+            # This target goes through a symlinked directory, so it would
+            # be rewritten if it were being resolved and made relative
+            await sftp.symlink('sub/file', 'dir2/link')
+
+            self.assertEqual(os.path.normpath(os.readlink('dir2/link')),
+                             os.path.normpath('sub/file'))
+        finally:
+            remove('dir1 dir2')
+
+    @sftp_test
+    async def test_symlink_absolute_target_unchanged(self, sftp):
+        """Test an absolute symlink target is stored as given with no root"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        if sys.platform == 'win32': # pragma: no cover
+            raise unittest.SkipTest('absolute targets not checked on Windows')
+
+        try:
+            os.mkdir('dir1')
+            os.mkdir('dir2')
+            os.symlink(os.path.join('..', 'dir1'), os.path.join('dir2', 'sub'))
+
+            # This target goes through a symlinked directory, so it would
+            # be rewritten if it were being resolved
+            target = os.path.abspath('dir2/sub/file')
+            await sftp.symlink(target, 'dir2/link')
+
+            self.assertEqual(os.readlink('dir2/link'), target)
+        finally:
+            remove('dir1 dir2')
+
+    @sftp_test
+    async def test_rename_symlink_target_unchanged(self, sftp):
+        """Test renaming a symlink leaves its target alone with no root"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.mkdir('dir1')
+            os.mkdir('dir2')
+            os.symlink(os.path.join('..', 'dir1'), os.path.join('dir2', 'sub'))
+
+            for rename in (sftp.rename, sftp.posix_rename):
+                # Create the link directly, so only the rename is tested
+                os.symlink('sub/file', 'dir2/link')
+
+                await rename('dir2/link', 'link')
+
+                self.assertFalse(os.path.lexists('dir2/link'))
+                self.assertEqual(os.path.normpath(os.readlink('link')),
+                                 os.path.normpath('sub/file'))
+
+                remove('link')
+        finally:
+            remove('dir1 dir2 link')
 
     @sftp_test_v4
     async def test_symlink_v4(self, sftp):
@@ -2241,6 +3045,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('file link')
 
+    @also_async
     @sftp_test_v6
     async def test_symlink_v6(self, sftp):
         """Test creating a symlink with SFTPv6"""
@@ -2281,6 +3086,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('file link')
 
+    @also_async
     @sftp_test
     async def test_link(self, sftp):
         """Test creating a hard link"""
@@ -2292,6 +3098,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('file1 file2')
 
+    @also_async
     @sftp_test_v6
     async def test_link_v6(self, sftp):
         """Test creating a hard link with SFTPv6"""
@@ -2303,6 +3110,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('file1 file2')
 
+    @also_async
     @sftp_test
     async def test_open_read(self, sftp):
         """Test reading data from a file"""
@@ -2318,6 +3126,21 @@ class _TestSFTP(_CheckSFTP):
             if f: # pragma: no branch
                 await f.close()
 
+            remove('file')
+
+    @sftp_test
+    async def test_open_read_max_len(self, sftp):
+        """Test a read larger than the server's max read length"""
+
+        try:
+            data = os.urandom(8*1024*1024)
+            self._create_file('file', data)
+
+            async with sftp.open('file', 'rb', block_size=0) as f:
+                result = await f.read(len(data))
+
+            self.assertEqual(result, data[:sftp.limits.max_read_len])
+        finally:
             remove('file')
 
     @sftp_test
@@ -2371,12 +3194,16 @@ class _TestSFTP(_CheckSFTP):
 
             f = await sftp.open('file', block_size=None)
             self.assertEqual((await f.read(4, 2)), 'xxyy')
+            self.assertEqual([result async for result in
+                              await f.read_parallel(8, 0)],
+                             [(0, b'xxxxyyyy')])
         finally:
             if f: # pragma: no branch
                 await f.close()
 
             remove('file')
 
+    @also_async
     @sftp_test
     async def test_open_read_parallel(self, sftp):
         """Test reading data from a file using parallel I/O"""
@@ -2434,6 +3261,7 @@ class _TestSFTP(_CheckSFTP):
             # pylint: disable=no-value-for-parameter
             _test_read_out_of_order(self)
 
+    @also_async
     @sftp_test
     async def test_open_read_nonexistent(self, sftp):
         """Test reading data from a nonexistent file"""
@@ -2447,6 +3275,7 @@ class _TestSFTP(_CheckSFTP):
             if f: # pragma: no cover
                 await f.close()
 
+    @also_async
     @unittest.skipIf(sys.platform == 'win32',
                      'skip permission tests on Windows')
     @sftp_test
@@ -2466,6 +3295,7 @@ class _TestSFTP(_CheckSFTP):
 
             remove('file')
 
+    @also_async
     @sftp_test
     async def test_open_write(self, sftp):
         """Test writing data to a file"""
@@ -2504,6 +3334,7 @@ class _TestSFTP(_CheckSFTP):
 
             remove('file')
 
+    @also_async
     @sftp_test_v6
     async def test_open_write_v6(self, sftp):
         """Test writing bytes to a file with SFTPv6 open"""
@@ -2742,6 +3573,7 @@ class _TestSFTP(_CheckSFTP):
 
             remove('file')
 
+    @also_async
     @sftp_test
     async def test_open_exclusive_create_existing(self, sftp):
         """Test exclusive create of an existing file"""
@@ -2949,6 +3781,11 @@ class _TestSFTP(_CheckSFTP):
             self.assertEqual((await f.read()), '')
             self.assertEqual((await f.read(1)), '')
 
+            await f.seek(4, SEEK_END)
+            self.assertEqual((await f.read()), '')
+            self.assertEqual([block async for block in
+                              await f.read_parallel()], [])
+
             with self.assertRaises(ValueError):
                 await f.seek(0, -1)
 
@@ -2968,6 +3805,7 @@ class _TestSFTP(_CheckSFTP):
 
             remove('file')
 
+    @also_async
     @sftp_test
     async def test_file_stat(self, sftp):
         """Test getting attributes on an open file"""
@@ -3013,6 +3851,7 @@ class _TestSFTP(_CheckSFTP):
 
             remove('file')
 
+    @also_async
     @sftp_test
     async def test_file_setstat(self, sftp):
         """Test setting attributes on an open file"""
@@ -3141,6 +3980,37 @@ class _TestSFTP(_CheckSFTP):
             remove('file')
 
     @sftp_test
+    async def test_file_truncate_extend(self, sftp):
+        """Test extending an open file with a hole"""
+
+        try:
+            self._create_file('file', 'data')
+            self._create_trailing_hole('expected', 'data')
+
+            async with sftp.open('file', 'r+b') as f:
+                await f.truncate(32*1024*1024)
+
+            self._check_file('file', 'expected')
+            await self._check_sparse_file('file', 'expected')
+        finally:
+            remove('file expected')
+
+    @sftp_test
+    async def test_file_truncate_read_only(self, sftp):
+        """Test truncating a file opened as read-only"""
+
+        try:
+            self._create_file('file', 'data')
+
+            async with sftp.open('file', 'rb') as f:
+                with self.assertRaises(SFTPError):
+                    await f.truncate(2)
+
+            self.assertEqual(os.path.getsize('file'), 4)
+        finally:
+            remove('file')
+
+    @sftp_test
     async def test_file_utime(self, sftp):
         """Test changing access and modify times on an open file"""
 
@@ -3202,13 +4072,14 @@ class _TestSFTP(_CheckSFTP):
 
             remove('file')
 
+    @also_async
     @unittest.skipIf(sys.platform == 'win32', 'skip statvfs tests on Windows')
     @sftp_test
     async def test_file_statvfs(self, sftp):
         """Test getting attributes on the filesystem containing an open file
 
            We can't compare the values returned by a live statvfs call since
-           they can change at any time. See the separate _TestSFTStatPVFS
+           they can change at any time. See the separate _TestSFTPStatVFS
            class for a more complete test, but this is left in for code
            coverage purposes.
 
@@ -3225,6 +4096,7 @@ class _TestSFTP(_CheckSFTP):
 
             remove('file')
 
+    @also_async
     @sftp_test
     async def test_file_lock(self, sftp):
         """Test file lock against earlier version SFTP server"""
@@ -3245,6 +4117,7 @@ class _TestSFTP(_CheckSFTP):
 
             remove('file')
 
+    @also_async
     @sftp_test_v6
     async def test_file_lock_v6(self, sftp):
         """Test file lock"""
@@ -3265,6 +4138,7 @@ class _TestSFTP(_CheckSFTP):
 
             remove('file')
 
+    @also_async
     @sftp_test
     async def test_file_sync(self, sftp):
         """Test file sync"""
@@ -3296,6 +4170,7 @@ class _TestSFTP(_CheckSFTP):
             if f: # pragma: no cover
                 await f.close()
 
+    @also_async
     @sftp_test
     async def test_cleanup_open_files(self, sftp):
         """Test cleanup of open file handles on exit"""
@@ -3600,7 +4475,7 @@ class _TestSFTP(_CheckSFTP):
         """Test sending an extension in version 3 init request"""
 
         async def _init_extension_start(self):
-            """Send an init request with missing version"""
+            """Send an init request with an extension"""
 
             self.send_packet(FXP_INIT, None, UInt32(3), String(b'xxx'),
                              String(b'1'))
@@ -3609,6 +4484,33 @@ class _TestSFTP(_CheckSFTP):
                    _init_extension_start):
             # pylint: disable=no-value-for-parameter
             self._dummy_sftp_client()
+
+    def test_higher_version_response(self):
+        """Test sending a higher version than requested in response"""
+
+        async def _higher_version_response(self):
+            """Send a higher version than the client requested"""
+
+            packet = await SFTPHandler.recv_packet(self)
+            self.send_packet(FXP_VERSION, None, UInt32(4))
+            return packet
+
+        with patch('asyncssh.sftp.SFTPServerHandler.recv_packet',
+                   _higher_version_response):
+            with self.assertRaises(SFTPBadMessage):
+                # pylint: disable=no-value-for-parameter
+                self._dummy_sftp_client()
+
+    def test_malformed_extension_response(self):
+        """Test sending malformed informational extensions in response"""
+
+        for name in (b'acl-supported', b'supported',
+                     b'supported2', b'vendor-id'):
+            with self.subTest(name=name):
+                with patch('asyncssh.sftp.SFTPServerHandler._extensions',
+                           [(name, b'\x00')]):
+                    # pylint: disable=no-value-for-parameter
+                    self._dummy_sftp_client()
 
     def test_unknown_extension_response(self):
         """Test sending an unknown extension in version response"""
@@ -3837,12 +4739,14 @@ class _TestSFTP(_CheckSFTP):
 
             # pylint: disable=unused-argument
 
-            return [SFTPName(''), SFTPName('')], False
+            return names, False
 
-        with patch('asyncssh.sftp.SFTPClientHandler.realpath',
-                   _malformed_realpath):
-            with self.assertRaises(SFTPBadMessage):
-                await sftp.realpath('.')
+        for names in ([], [SFTPName(''), SFTPName('')]):
+            with self.subTest(count=len(names)):
+                with patch('asyncssh.sftp.SFTPClientHandler.realpath',
+                           _malformed_realpath):
+                    with self.assertRaises(SFTPBadMessage):
+                        await sftp.realpath('.')
 
     @sftp_test
     async def test_malformed_readlink_response(self, sftp):
@@ -3853,12 +4757,14 @@ class _TestSFTP(_CheckSFTP):
 
             # pylint: disable=unused-argument
 
-            return [SFTPName(''), SFTPName('')], False
+            return names, False
 
-        with patch('asyncssh.sftp.SFTPClientHandler.readlink',
-                   _malformed_readlink):
-            with self.assertRaises(SFTPBadMessage):
-                await sftp.readlink('.')
+        for names in ([], [SFTPName(''), SFTPName('')]):
+            with self.subTest(count=len(names)):
+                with patch('asyncssh.sftp.SFTPClientHandler.readlink',
+                           _malformed_readlink):
+                    with self.assertRaises(SFTPBadMessage):
+                        await sftp.readlink('.')
 
     def test_unsupported_extensions(self):
         """Test using extensions on a server that doesn't support them"""
@@ -4001,7 +4907,7 @@ class _TestSFTP(_CheckSFTP):
         """Test no media error in SFTPv4"""
 
         def _write_error(self, file_obj, offset, data):
-            """Return read-only FS error when writing to a file"""
+            """Return no media error when writing to a file"""
 
             raise SFTPNoMedia('No media in requested drive')
 
@@ -4055,7 +4961,8 @@ class _TestSFTP(_CheckSFTP):
             """Return unknown principal error when opening a file"""
 
             raise SFTPUnknownPrincipal('Unknown principal',
-                unknown_names=(attrs.owner, attrs.group or b'\xff'))
+                unknown_names=(attrs.owner, # type: ignore[arg-type]
+                               attrs.group or b'\xff'))
 
         try:
             with patch('asyncssh.sftp.SFTPServer.open56', _open56_error):
@@ -4069,6 +4976,7 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('file')
 
+    @also_async
     @sftp_test_v5
     async def test_lock_conflict_v5(self, sftp):
         """Test lock conflict error in SFTPv5"""
@@ -4161,7 +5069,7 @@ class _TestSFTP(_CheckSFTP):
         """Test file corrupt error in SFTPv6"""
 
         def _open56_error(self, path, desired_access, flags, attrs):
-            """Return file corrupt  error when opening a file"""
+            """Return file corrupt error when opening a file"""
 
             raise SFTPFileCorrupt('Filesystem is corrupt')
 
@@ -4201,7 +5109,7 @@ class _TestSFTP(_CheckSFTP):
             await sftp.realpath('.')
             await sftp.stat('.')
 
-            if sys.platform != 'win32': # pragma: no cover
+            if sys.platform != 'win32': # pragma: no branch
                 await sftp.statvfs('.')
 
         asyncssh.set_sftp_log_level('WARNING')
@@ -4235,6 +5143,77 @@ class _TestSFTP(_CheckSFTP):
             with self.assertRaises(SFTPPermissionDenied):
                 await sftp.makedirs(os.path.join(root, 'dir/dir1'))
 
+    @sftp_test
+    async def test_set_size_no_follow_symlinks_error(self, sftp):
+        """Test setting file size on a symlink with follow_symlinks off"""
+
+        try:
+            self._create_file('dst')
+            os.symlink('dst', 'link')
+
+            with self.assertRaises(SFTPOpUnsupported):
+                await sftp.setstat('link', SFTPAttrs(size=0),
+                                   follow_symlinks=False)
+        finally:
+            remove('dst link')
+
+    @sftp_test
+    async def test_set_uid_gid_no_follow_symlinks_error(self, sftp):
+        """Test setting uid/gid on a symlink with follow_symlinks off"""
+
+        def chown_error(path, uid, gid, *, follow_symlinks=True):
+            """Raise an error when attempting to call chown"""
+
+            raise NotImplementedError
+
+        try:
+            self._create_file('dst')
+            os.symlink('dst', 'link')
+
+            with patch('os.chown', chown_error, create=True):
+                with self.assertRaises(SFTPOpUnsupported):
+                    await sftp.chown('link', 0, 0, follow_symlinks=False)
+        finally:
+            remove('dst link')
+
+    @sftp_test
+    async def test_set_permissions_no_follow_symlinks_error(self, sftp):
+        """Test setting permissions on a symlink with follow_symlinks off"""
+
+        def chmod_error(path, mode, *, follow_symlinks=True):
+            """Raise an error when attempting to call chmod"""
+
+            raise NotImplementedError
+
+        try:
+            self._create_file('dst')
+            os.symlink('dst', 'link')
+
+            with patch('os.chmod', chmod_error):
+                with self.assertRaises(SFTPOpUnsupported):
+                    await sftp.chmod('link', 0o666, follow_symlinks=False)
+        finally:
+            remove('dst link')
+
+    @sftp_test
+    async def test_set_times_no_follow_symlinks_error(self, sftp):
+        """Test setting times on a symlink with follow_symlinks off"""
+
+        def utime_error(path, *, ns, follow_symlinks=True):
+            """Raise an error when attempting to call utime"""
+
+            raise NotImplementedError
+
+        try:
+            self._create_file('dst')
+            os.symlink('dst', 'link')
+
+            with patch('os.utime', utime_error):
+                with self.assertRaises(SFTPOpUnsupported):
+                    await sftp.utime('link', ns=(0, 1), follow_symlinks=False)
+        finally:
+            remove('dst link')
+
 
 class _TestSFTPCallable(_CheckSFTP):
     """Unit tests for AsyncSSH SFTP factory being a callable"""
@@ -4253,8 +5232,6 @@ class _TestSFTPCallable(_CheckSFTP):
     @sftp_test
     async def test_stat(self, sftp):
         """Test getting attributes on a file"""
-
-        # pylint: disable=no-self-use
 
         await sftp.stat('.')
 
@@ -4276,8 +5253,6 @@ class _TestSFTPCoroutine(_CheckSFTP):
     @sftp_test
     async def test_stat(self, sftp):
         """Test getting attributes on a file"""
-
-        # pylint: disable=no-self-use
 
         await sftp.stat('.')
 
@@ -4313,7 +5288,7 @@ class _TestSFTPChroot(_CheckSFTP):
 
     @sftp_test
     async def test_chroot_copy(self, sftp):
-        """Test copying a file to an FTP server with a changed root"""
+        """Test copying a file to an SFTP server with a changed root"""
 
         try:
             self._create_file('src')
@@ -4345,6 +5320,13 @@ class _TestSFTPChroot(_CheckSFTP):
         name = await sftp.realpath('/dir/..', 'file1',
                                    check=FXRP_STAT_IF_EXISTS)
 
+        self.assertEqual(name.filename, '/file1')
+        self.assertEqual(name.attrs.type, FILEXFER_TYPE_REGULAR)
+
+        name = await sftp.realpath(b'/dir/..', b'file1',
+                                   check=FXRP_STAT_IF_EXISTS)
+
+        self.assertEqual(name.filename, b'/file1')
         self.assertEqual(name.attrs.type, FILEXFER_TYPE_REGULAR)
 
         name = await sftp.realpath('/dir/..', 'file2', FXRP_STAT_IF_EXISTS)
@@ -4378,6 +5360,24 @@ class _TestSFTPChroot(_CheckSFTP):
             await sftp.realpath('.', check=99)
 
     @sftp_test
+    async def test_chroot_realpath_too_long(self, sftp):
+        """Test canonicalizing a path which is too long"""
+
+        with self.assertRaises(SFTPFailure):
+            await sftp.realpath('a/' * 20000)
+
+    @sftp_test_v6
+    async def test_chroot_realpath_too_long_v6(self, sftp):
+        """Test canonicalizing paths which are too long when composed"""
+
+        with self.assertRaises(SFTPInvalidFilename):
+            await sftp.realpath('a/' * 20000)
+
+        # Make sure composing stops before a later absolute path is reached
+        with self.assertRaises(SFTPInvalidFilename):
+            await sftp.realpath('.', *(20000 * ['a']), '/')
+
+    @sftp_test
     async def test_getcwd_and_chdir(self, sftp):
         """Test changing directory on an SFTP server with a changed root"""
 
@@ -4393,7 +5393,7 @@ class _TestSFTPChroot(_CheckSFTP):
 
     @sftp_test
     async def test_chroot_readlink(self, sftp):
-        """Test reading symlinks on an FTP server with a changed root"""
+        """Test reading symlinks on an SFTP server with a changed root"""
 
         if not self._symlink_supported: # pragma: no cover
             raise unittest.SkipTest('symlink not available')
@@ -4413,6 +5413,33 @@ class _TestSFTPChroot(_CheckSFTP):
             remove('chroot/link1 chroot/link2 chroot/link3')
 
     @sftp_test
+    async def test_chroot_readlink_relative(self, sftp):
+        """Test reading relative symlinks on a server with a changed root"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.mkdir('chroot/dir')
+
+            os.symlink(os.path.join('..', 'file'), 'chroot/dir/link1')
+            os.symlink('link1', 'chroot/dir/link2')
+            os.symlink(os.path.join('..', '..', 'xxx'), 'chroot/dir/link3')
+
+            # Links created with relative targets stay relative in a chroot
+            await sftp.symlink('file', 'dir/link4')
+            self.assertEqual(os.readlink('chroot/dir/link4'), 'file')
+
+            self.assertEqual((await sftp.readlink('dir/link1')), '/file')
+            self.assertEqual((await sftp.readlink('dir/link2')), '/file')
+            self.assertEqual((await sftp.readlink('dir/link4')), '/dir/file')
+
+            with self.assertRaises(SFTPNoSuchFile):
+                await sftp.readlink('dir/link3')
+        finally:
+            remove('chroot/dir')
+
+    @sftp_test
     async def test_chroot_symlink(self, sftp):
         """Test setting a symlink on an SFTP server with a changed root"""
 
@@ -4427,6 +5454,656 @@ class _TestSFTPChroot(_CheckSFTP):
             self._check_link('chroot/link2', 'file')
         finally:
             remove('chroot/link1 chroot/link2')
+
+    @sftp_test
+    async def test_chroot_symlink_too_long(self, sftp):
+        """Test a symlink target too long to resolve with a changed root"""
+
+        with patch('os.path.realpath') as realpath:
+            with self.assertRaises(SFTPFailure):
+                await sftp.symlink('a/' * 20000, 'link')
+
+        realpath.assert_not_called()
+
+    @unittest.skipIf(sys.platform == 'win32', 'skip path limit test on Windows')
+    @sftp_test
+    async def test_chroot_symlink_beyond_path_max(self, sftp):
+        """Test symlinks can't escape when resolved paths are too long"""
+
+        levels = 17
+        name = 250 * 'd'
+        path = ''
+
+        try:
+            with self.assertRaises(SFTPFailure):
+                # Each path sent is short, but resolves to a long one
+                for _ in range(levels):
+                    await sftp.mkdir(path + name)
+                    await sftp.symlink(name, path + 's')
+                    path += 's/'
+
+                # This is only reached if the long paths weren't rejected
+                await sftp.symlink('/', path + 'up') # pragma: no cover
+                await sftp.symlink(levels * '../' + '..',
+                                   path + 'up/link') # pragma: no cover
+
+            self.assertFalse(os.path.lexists('chroot/link'))
+        finally:
+            remove('chroot/link chroot/s chroot/' + name)
+
+    @unittest.skipIf(sys.platform == 'win32', 'skip link limit test on Windows')
+    @sftp_test
+    async def test_chroot_too_many_symlinks(self, sftp):
+        """Test resolving a path which follows too many symlinks"""
+
+        try:
+            await sftp.symlink('/', 'link')
+
+            self.assertEqual(await sftp.realpath(40 * 'link/'), '/')
+
+            with self.assertRaises(SFTPFailure):
+                await sftp.realpath(41 * 'link/')
+        finally:
+            remove('chroot/link')
+
+    @unittest.skipIf(sys.platform == 'win32', 'skip link limit test on Windows')
+    @sftp_test
+    async def test_chroot_resolve_cost(self, sftp):
+        """Test resolving a path which takes too much work"""
+
+        path = 30 * 'dir/'
+
+        try:
+            os.makedirs('chroot/' + path)
+            await sftp.symlink(path, 'link')
+
+            self.assertEqual(await sftp.realpath('link'), '/' + path[:-1])
+
+            with patch('asyncssh.sftp._MAX_RESOLVE_COST', 1000):
+                with self.assertRaises(SFTPFailure):
+                    await sftp.realpath('link')
+        finally:
+            remove('chroot/link chroot/dir')
+
+    @unittest.skipUnless(sys.platform == 'win32', 'only test this on Windows')
+    @sftp_test
+    async def test_chroot_component_limit(
+            self, sftp): # pragma: cover only win32
+        """Test resolving a path with too many components on Windows"""
+
+        self.assertEqual(await sftp.realpath(100 * 'a/' + 100 * '../'), '/')
+
+        with self.assertRaises(SFTPFailure):
+            await sftp.realpath(300 * 'a/')
+
+    @unittest.skipIf(sys.platform == 'win32', 'skip link limit test on Windows')
+    @sftp_test
+    async def test_chroot_rename_dir_resolve_cost(self, sftp):
+        """Test moving a directory with links which take too much work"""
+
+        path = 30 * 'dir/'
+
+        try:
+            os.makedirs('chroot/' + path)
+            os.mkdir('chroot/a')
+            os.mkdir('chroot/b')
+
+            for i in range(20):
+                await sftp.symlink('../' + path, f'a/link{i}')
+
+            target = os.readlink('chroot/a/link0')
+
+            # Nothing should be changed if the limit is reached
+            with patch('asyncssh.sftp._MAX_MOVE_RESOLVE_COST', 1000):
+                with self.assertRaises(SFTPFailure):
+                    await sftp.rename('a', 'b/a')
+
+            self.assertFalse(os.path.lexists('chroot/b/a'))
+            self.assertEqual(os.readlink('chroot/a/link0'), target)
+
+            # Links to the same place should share the work done
+            with patch('os.readlink', side_effect=os.readlink) as readlink:
+                await sftp.rename('a', 'b/a')
+
+            self.assertLess(readlink.call_count, 100)
+
+            for i in range(20):
+                self.assertEqual(os.readlink(f'chroot/b/a/link{i}'),
+                                 '../' + target)
+        finally:
+            remove('chroot/a chroot/b chroot/dir')
+
+    @unittest.skipIf(sys.platform == 'win32', 'skip symlink loop on Windows')
+    @sftp_test
+    async def test_chroot_symlink_loop(self, sftp):
+        """Test a symlink loop doesn't block resolving a path"""
+
+        try:
+            await sftp.symlink('link2', 'link1')
+            await sftp.symlink('link1', 'link2')
+
+            self.assertEqual(await sftp.readlink('link1'), '/link2')
+
+            with self.assertRaises(SFTPFailure):
+                await sftp.stat('link1')
+        finally:
+            remove('chroot/link1 chroot/link2')
+
+    @sftp_test
+    async def test_chroot_rename_symlink_outside(self, sftp):
+        """Test renaming a symlink pointing outside the root is refused"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            self._create_file('outside')
+            os.mkdir('chroot/dir1')
+
+            os.symlink('../../outside', 'chroot/dir1/rel')
+            os.symlink(os.path.abspath('outside'), 'chroot/dir1/abs')
+
+            for name in ('rel', 'abs'):
+                with self.assertRaises(SFTPNoSuchFile):
+                    await sftp.rename(f'dir1/{name}', name)
+
+                with self.assertRaises(SFTPNoSuchFile):
+                    await sftp.posix_rename(f'dir1/{name}', f'{name}2')
+
+                self.assertTrue(os.path.islink(f'chroot/dir1/{name}'))
+                self.assertFalse(os.path.lexists(f'chroot/{name}'))
+                self.assertFalse(os.path.lexists(f'chroot/{name}2'))
+        finally:
+            remove('outside chroot/dir1 chroot/rel chroot/abs '
+                   'chroot/rel2 chroot/abs2')
+
+    @sftp_test
+    async def test_chroot_rename_symlink_via_symlinked_dir(self, sftp):
+        """Test renaming a symlink into a symlinked directory in the root"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.makedirs('chroot/d1/d2')
+
+            # A link to the chroot root itself is allowed, so the client
+            # can name a directory which is lexically three levels deep
+            # but resolves to the root
+            await sftp.symlink('/', 'd1/d2/esc')
+
+            for rename in (sftp.rename, sftp.posix_rename):
+                await sftp.symlink('file', 'link')
+                await rename('link', 'd1/d2/esc/moved')
+
+                # The link is really created in the root, so its target
+                # must not contain any ".." components
+                self.assertTrue(os.path.islink('chroot/moved'))
+                self.assertEqual(os.readlink('chroot/moved'), 'file')
+                self.assertFalse(os.path.lexists('chroot/link'))
+
+                remove('chroot/moved')
+        finally:
+            remove('chroot/d1 chroot/link chroot/moved')
+
+    @sftp_test
+    async def test_chroot_rename_symlink(self, sftp):
+        """Test renaming a symlink on an SFTP server with a changed root"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.mkdir('chroot/dir1')
+            os.mkdir('chroot/dir1/dir2')
+
+            await sftp.symlink('..', 'dir1/link1')
+            await sftp.symlink('../../file', 'dir1/dir2/link2')
+
+            await sftp.rename('dir1/link1', 'link1')
+            self._check_link('chroot/link1', '.')
+
+            await sftp.posix_rename('dir1/dir2/link2', 'dir1/link2')
+            self._check_link('chroot/dir1/link2', '../file')
+
+            await sftp.symlink('/file', 'dir1/link3')
+            await sftp.symlink('/file', 'dir1/link4')
+
+            await sftp.rename('dir1/link3', 'link3')
+            self._check_link('chroot/link3', os.path.abspath('chroot/file'))
+
+            await sftp.posix_rename('dir1/link4', 'link4')
+            self._check_link('chroot/link4', os.path.abspath('chroot/file'))
+
+            await sftp.symlink('../file2', 'dir1/dir2/link5')
+            await sftp.rename('dir1/dir2/link5', 'link5')
+            self._check_link('chroot/link5', 'dir1/file2')
+        finally:
+            remove('chroot/dir1 chroot/link1 chroot/link2 chroot/link3 '
+                   'chroot/link4 chroot/link5')
+
+    @sftp_test
+    async def test_chroot_link_symlink(self, sftp):
+        """Test hard linking a symlink on an SFTP server with a changed root"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.makedirs('chroot/dir1/dir2')
+
+            await sftp.symlink('../..', 'dir1/dir2/link1')
+            await sftp.link('dir1/dir2/link1', 'link2')
+
+            self.assertEqual(os.path.realpath('chroot/link2'),
+                             canonical_path('chroot'))
+
+            await sftp.symlink('/file', 'dir1/link3')
+            await sftp.link('dir1/link3', 'link4')
+            self._check_link('chroot/link4', os.path.abspath('chroot/file'))
+
+            with self.assertRaises(SFTPFailure):
+                await sftp.link('dir1/link3', 'link4')
+        finally:
+            remove('chroot/dir1 chroot/link2 chroot/link4')
+
+    @sftp_test
+    async def test_chroot_symlink_via_symlinked_dir(self, sftp):
+        """Test symlinks can't escape the chroot via a symlinked directory"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        chroot = canonical_path('chroot')
+
+        try:
+            self._create_file('escaped')
+            os.makedirs('chroot/d1/d2')
+
+            # The link created below is dangling, which also checks that
+            # the server handles missing targets on Windows, where they
+            # can be left with 8.3 short names by realpath()
+            for newdir in ('esc', 'd1/esc', 'd1/d2/esc'):
+                depth = newdir.count('/') + 1
+                await sftp.symlink('/', newdir)
+                await sftp.symlink('../' * depth + 'escaped', newdir + '/pwn')
+
+                # The link is really created in the chroot root, so its
+                # target must stay inside the chroot
+                resolved = canonical_path('chroot/pwn')
+
+                self.assertTrue(resolved == chroot or
+                                resolved.startswith(chroot + os.sep),
+                                f'{newdir}: link escapes chroot: '
+                                f'{os.readlink("chroot/pwn")}')
+
+                self.assertEqual(os.readlink('chroot/pwn'), 'escaped')
+
+                remove('chroot/pwn')
+                remove(f'chroot/{newdir}')
+        finally:
+            remove('escaped chroot/d1 chroot/esc chroot/pwn')
+
+    @sftp_test
+    async def test_chroot_rename_symlink_failure(self, sftp):
+        """Test a failed symlink rename leaves things alone with a root"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            self._create_file('chroot/exists')
+            await sftp.symlink('exists', 'link')
+
+            with self.assertRaises(SFTPNoSuchFile):
+                await sftp.rename('link', 'nodir/link')
+
+            with self.assertRaises(SFTPNoSuchFile):
+                await sftp.posix_rename('link', 'nodir/link')
+
+            with self.assertRaises(SFTPError):
+                await sftp.rename('link', 'exists')
+
+            # The original link is still in place and nothing else was
+            # created or changed
+            self._check_link('chroot/link', 'exists')
+            self.assertFalse(os.path.islink('chroot/exists'))
+            self.assertFalse(os.path.lexists('chroot/nodir'))
+        finally:
+            remove('chroot/link chroot/exists')
+
+    @sftp_test
+    async def test_chroot_rename_symlink_special(self, sftp):
+        """Test renaming dangling and directory symlinks with a root"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.makedirs('chroot/dir1')
+            os.makedirs('chroot/real/sub')
+
+            await sftp.symlink('nonexistent/file', 'dir1/dangling')
+            await sftp.symlink('real/sub', 'dirlink')
+
+            # A dangling link keeps pointing at the same (missing) path
+            await sftp.rename('dir1/dangling', 'dangling')
+            self.assertEqual(os.path.normpath(os.readlink('chroot/dangling')),
+                             os.path.normpath('dir1/nonexistent/file'))
+
+            # A link to a directory still resolves to that directory
+            await sftp.posix_rename('dirlink', 'dir1/dirlink')
+            self.assertEqual(os.path.normpath(os.readlink('chroot/dir1/dirlink')),
+                             os.path.normpath('../real/sub'))
+            self.assertTrue(os.path.samefile('chroot/dir1/dirlink',
+                                             'chroot/real/sub'))
+        finally:
+            remove('chroot/dir1 chroot/real chroot/dangling chroot/dirlink')
+
+    @sftp_test
+    async def test_chroot_rename_symlink_replace(self, sftp):
+        """Test renaming a symlink over an existing path with a root"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.mkdir('chroot/dir1')
+            self._create_file('chroot/file')
+            self._create_file('chroot/other')
+
+            # A plain rename won't replace an existing path
+            await sftp.symlink('file', 'link1')
+
+            with self.assertRaises(SFTPError):
+                await sftp.rename('link1', 'file')
+
+            self._check_link('chroot/link1', 'file')
+
+            # A POSIX rename replaces an existing file...
+            await sftp.posix_rename('link1', 'file')
+            self._check_link('chroot/file', 'file')
+            self.assertFalse(os.path.lexists('chroot/link1'))
+
+            # ...or an existing symlink to a file. (Windows can't replace
+            # a directory symlink with a file symlink, just like os.replace)
+            await sftp.symlink('file', 'link2')
+            await sftp.symlink('other', 'link3')
+            self._check_link('chroot/link3', 'other')
+
+            await sftp.posix_rename('link2', 'link3')
+
+            self._check_link('chroot/link3', 'file')
+            self.assertFalse(os.path.lexists('chroot/link2'))
+
+            # ...but not an existing directory, and then nothing changes
+            await sftp.symlink('file', 'link4')
+
+            with self.assertRaises(SFTPError):
+                await sftp.posix_rename('link4', 'dir1')
+
+            self._check_link('chroot/link4', 'file')
+            self.assertTrue(os.path.isdir('chroot/dir1'))
+            self.assertFalse(os.path.islink('chroot/dir1'))
+
+            # Renaming a symlink to itself through a link to the root
+            # does nothing, rather than removing it
+            await sftp.symlink('/', 'esc')
+            await sftp.posix_rename('link4', 'esc/link4')
+            self._check_link('chroot/link4', 'file')
+
+            # No temporary links are left behind
+            self.assertEqual([name for name in os.listdir('chroot')
+                              if name.endswith('.tmp')], [])
+        finally:
+            remove('chroot/dir1 chroot/file chroot/other chroot/link1 '
+                   'chroot/link2 chroot/link3 chroot/link4 chroot/esc')
+
+    def _check_contained(self, root):
+        """Check that all symlinks under root resolve within the chroot"""
+
+        chroot = canonical_path('chroot')
+
+        for dirpath, dirnames, filenames in os.walk(root):
+            for name in dirnames + filenames:
+                path = os.path.join(dirpath, name)
+
+                if os.path.islink(path):
+                    resolved = canonical_path(path)
+
+                    self.assertTrue(resolved == chroot or
+                                    resolved.startswith(chroot + os.sep),
+                                    f'{path} escapes chroot: '
+                                    f'{os.readlink(path)}')
+
+    def _check_link_text(self, link, target):
+        """Check the exact target stored in a symlink"""
+
+        link = os.readlink(link)
+
+        if link.startswith('\\\\?\\'): # pragma: no cover
+            link = link[4:]
+
+        self.assertEqual(os.path.normpath(link), os.path.normpath(target))
+
+    @sftp_test
+    async def test_chroot_rename_dir_symlinks(self, sftp):
+        """Test symlinks in a directory moved within a changed root"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.makedirs('chroot/a/b/c/sub')
+            self._create_file('chroot/file')
+            self._create_file('chroot/a/b/c/x')
+
+            await sftp.symlink('../../../file', 'a/b/c/rel')
+            await sftp.symlink('../../../../file', 'a/b/c/sub/rel')
+            await sftp.symlink('../x', 'a/b/c/sub/int')
+            await sftp.symlink('/file', 'a/b/c/abs')
+            await sftp.symlink('/a/b/c/x', 'a/b/c/absint')
+
+            self._check_link_text('chroot/a/b/c/rel', '../../../file')
+
+            # Moving the directory up must update links which point
+            # outside of it, so they don't escape the chroot
+            await sftp.rename('a/b/c', 'c')
+
+            self._check_contained('chroot')
+            self._check_link_text('chroot/c/rel', '../file')
+            self._check_link_text('chroot/c/sub/rel', '../../file')
+            self._check_link_text('chroot/c/sub/int', '../x')
+            self._check_link_text('chroot/c/abs',
+                                  os.path.realpath('chroot/file'))
+            self._check_link_text('chroot/c/absint',
+                                  os.path.realpath('chroot/c/x'))
+
+            for name in ('rel', 'sub/rel', 'abs'):
+                self.assertTrue(os.path.samefile(f'chroot/c/{name}',
+                                                 'chroot/file'))
+
+            for name in ('sub/int', 'absint'):
+                self.assertTrue(os.path.samefile(f'chroot/c/{name}',
+                                                 'chroot/c/x'))
+
+            # Moving it back down must update them again
+            await sftp.posix_rename('c', 'a/b/d')
+
+            self._check_contained('chroot')
+            self._check_link_text('chroot/a/b/d/rel', '../../../file')
+            self._check_link_text('chroot/a/b/d/sub/int', '../x')
+            self.assertTrue(os.path.samefile('chroot/a/b/d/sub/rel',
+                                             'chroot/file'))
+            self.assertTrue(os.path.samefile('chroot/a/b/d/absint',
+                                             'chroot/a/b/d/x'))
+
+            # Renaming within the same parent leaves links alone
+            await sftp.rename('a/b/d', 'a/b/e')
+            self._check_link_text('chroot/a/b/e/rel', '../../../file')
+        finally:
+            remove('chroot/a chroot/c chroot/file')
+
+    @sftp_test
+    async def test_chroot_rename_dir_root_symlink(self, sftp):
+        """Test a link to the root in a directory moved up in a changed root"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            self._create_file('chroot/file', 'inside')
+
+            for rename in (sftp.rename, sftp.posix_rename):
+                with self.subTest(rename=rename.__name__):
+                    try:
+                        os.makedirs('chroot/d0/d1/d2/d3')
+
+                        # A link climbing exactly to the root is allowed,
+                        # but moving its directory up must not let it
+                        # climb past the root
+                        await sftp.symlink('../../../..', 'd0/d1/d2/d3/l')
+                        await rename('d0/d1/d2/d3', 'd3')
+
+                        self._check_contained('chroot')
+                        self._check_link_text('chroot/d3/l', '..')
+
+                        async with sftp.open('d3/l/file') as f:
+                            self.assertEqual(await f.read(), 'inside')
+                    finally:
+                        remove('chroot/d0 chroot/d3')
+        finally:
+            remove('chroot/d0 chroot/d3 chroot/file')
+
+    @sftp_test
+    async def test_chroot_rename_dir_symlink_chain(self, sftp):
+        """Test symlink chains in a directory moved within a changed root"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            # A pre-existing link whose target only stays within the
+            # chroot when resolved through another link must also be
+            # updated, even though it is lexically inside the directory.
+            # On POSIX, this resolves to a/file, but Windows resolves
+            # '..' lexically, making it resolve to a/b/file instead.
+            os.makedirs('chroot/a/b/c')
+            self._create_file('chroot/a/file')
+            self._create_file('chroot/a/b/file')
+            os.symlink('.', 'chroot/a/b/c/s')
+            os.symlink(os.path.join('s', '..', '..', 'file'),
+                       'chroot/a/b/c/chain')
+
+            target = os.path.realpath('chroot/a/b/c/chain')
+
+            await sftp.rename('a/b/c', 'c')
+
+            self._check_contained('chroot')
+            self.assertTrue(os.path.samefile('chroot/c/chain', target))
+        finally:
+            remove('chroot/a chroot/c')
+
+    @sftp_test
+    async def test_chroot_rename_dir_symlink_outside(self, sftp):
+        """Test moving a directory with a link outside the root is refused"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            self._create_file('outside')
+            os.makedirs('chroot/a/b')
+            os.symlink(os.path.join('..', '..', '..', 'outside'),
+                       'chroot/a/b/rel')
+
+            with self.assertRaises(SFTPNoSuchFile):
+                await sftp.rename('a/b', 'b')
+
+            with self.assertRaises(SFTPNoSuchFile):
+                await sftp.posix_rename('a/b', 'b')
+
+            self.assertTrue(os.path.islink('chroot/a/b/rel'))
+            self.assertFalse(os.path.lexists('chroot/b'))
+        finally:
+            remove('outside chroot/a chroot/b')
+
+    @unittest.skipIf(sys.platform == 'win32', 'skip chmod tests on Windows')
+    @sftp_test
+    async def test_chroot_rename_dir_permission_denied(self, sftp):
+        """Test moving a directory with links which can't be updated"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.makedirs('chroot/a/b/locked')
+            os.makedirs('chroot/a/b/hidden')
+            self._create_file('chroot/file')
+
+            await sftp.symlink('/file', 'a/b/locked/abs')
+            await sftp.symlink('../../../file', 'a/b/locked/rel')
+
+            for mode in (0o555, 0o000):
+                with self.subTest(mode=oct(mode)):
+                    # An unreadable directory can't be checked for links,
+                    # and a link in a read-only directory can't be updated
+                    os.chmod('chroot/a/b/locked', 0o755)
+                    os.chmod('chroot/a/b/hidden', 0o755)
+                    os.chmod('chroot/a/b/locked' if mode else
+                             'chroot/a/b/hidden', mode)
+
+                    with self.assertRaises(SFTPPermissionDenied):
+                        await sftp.rename('a/b', 'b')
+
+                    self.assertTrue(os.path.isdir('chroot/a/b'))
+                    self.assertFalse(os.path.lexists('chroot/b'))
+        finally:
+            os.chmod('chroot/a/b/locked', 0o755)
+            os.chmod('chroot/a/b/hidden', 0o755)
+            remove('chroot/a chroot/b chroot/file')
+
+    @sftp_test
+    async def test_chroot_rename_dir_update_failure(self, sftp):
+        """Test a failure updating links in a moved directory is undone"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        symlink = os.symlink
+        calls = []
+
+        def _fail_second(*args, **kwargs):
+            calls.append(args)
+
+            if len(calls) == 2:
+                raise OSError(errno.EIO, 'Simulated failure')
+
+            symlink(*args, **kwargs)
+
+        try:
+            os.makedirs('chroot/a/b/c')
+            self._create_file('chroot/file')
+
+            await sftp.symlink('../../../file', 'a/b/c/rel1')
+            await sftp.symlink('../../../file', 'a/b/c/rel2')
+
+            # Fail creating the second updated link, after the first
+            # has already been updated
+            with patch('os.symlink', side_effect=_fail_second):
+                with self.assertRaises(SFTPFailure):
+                    await sftp.rename('a/b/c', 'c')
+
+            # The directory and both links are back as they were, and
+            # no temporary links are left behind
+            self.assertFalse(os.path.lexists('chroot/c'))
+            self._check_link_text('chroot/a/b/c/rel1', '../../../file')
+            self._check_link_text('chroot/a/b/c/rel2', '../../../file')
+            self._check_contained('chroot')
+            self.assertEqual(sorted(os.listdir('chroot/a/b/c')),
+                             ['rel1', 'rel2'])
+        finally:
+            remove('chroot/a chroot/c chroot/file')
 
     @sftp_test
     async def test_chroot_makedirs(self, sftp):
@@ -4475,6 +6152,133 @@ class _TestSFTPChroot(_CheckSFTP):
                 await sftp.makedirs('file/dir')
         finally:
             remove('chroot/dir')
+
+    @unittest.skipUnless(sys.platform == 'win32',
+                         'backslash escape only applies on Windows')
+    @sftp_test
+    async def test_chroot_backslash(self, sftp): # pragma: cover only win32
+        """Backslash paths must not escape the chroot on Windows"""
+
+        try:
+            self._create_file('secret')  # outside the jail
+
+            with self.assertRaises(SFTPNoSuchFile):
+                await sftp.open(rb'/..\secret', 'r')
+        finally:
+            remove('secret')
+
+    @unittest.skipUnless(sys.platform == 'win32',
+                         'backslash escape only applies on Windows')
+    @sftp_test
+    async def test_chroot_symlink_mixed_separators(
+            self, sftp): # pragma: cover only win32
+        """Test links with mixed separators in their path stay in the root"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        # This looks like it is three levels deep when only '/' is treated
+        # as a separator, but the link is really created in the root
+        newpath = b'/a/b/c/..\\..\\..\\link'
+
+        try:
+            with self.subTest('symlink'):
+                await sftp.symlink('../../../file', newpath)
+                self._check_link('chroot/link', 'file')
+
+            for func in (sftp.rename, sftp.posix_rename, sftp.link):
+                remove('chroot/link chroot/old')
+
+                with self.subTest(func.__name__):
+                    await sftp.symlink('file', 'old')
+                    await func('old', newpath)
+                    self._check_link('chroot/link', 'file')
+
+            remove('chroot/link chroot/old')
+
+            with self.subTest('old path'):
+                os.mkdir('chroot/dir')
+                await sftp.symlink('file', 'dir/old')
+                await sftp.rename(b'/a/b/c/..\\..\\..\\dir\\old', 'link')
+                self._check_link('chroot/link', 'dir/file')
+        finally:
+            remove('chroot/link chroot/old chroot/dir')
+
+    @unittest.skipUnless(sys.platform == 'win32',
+                         'drive letter escape only applies on Windows')
+    @sftp_test_v6
+    async def test_chroot_symlink_drive(self, sftp): # pragma: cover only win32
+        """Symlink targets with a drive letter must be refused on Windows"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.mkdir('chroot/sub')
+
+            for target in ('C:/Windows/win.ini', r'C:\Windows\win.ini',
+                           'C:x', 'x/C:/y'):
+                with self.subTest(target=target):
+                    with self.assertRaises(SFTPInvalidFilename):
+                        await sftp.symlink(target, 'sub/link')
+
+                    self.assertFalse(os.path.lexists('chroot/sub/link'))
+        finally:
+            remove('chroot/sub')
+
+
+class _TestSFTPRawInit(_CheckSFTP):
+    """Unit tests for SFTP init requests sent over a raw session"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SFTP server"""
+
+        return await cls.create_server(sftp_factory=True)
+
+    async def _send_init(self, conn, version, *extensions):
+        """Send an SFTP init request and return the response, if any"""
+
+        writer, reader, _ = await conn.open_session(subsystem='sftp',
+                                                    encoding=None)
+
+        payload = Byte(FXP_INIT) + UInt32(version) + \
+            b''.join(String(name) + String(data)
+                     for name, data in extensions)
+        writer.write(UInt32(len(payload)) + payload)
+
+        try:
+            pktlen = int.from_bytes(await reader.readexactly(4), 'big')
+            return SSHPacket(await reader.readexactly(pktlen))
+        except asyncio.IncompleteReadError:
+            return None
+        finally:
+            writer.close()
+
+    @asynctest
+    async def test_malformed_extensions_in_init(self):
+        """Test malformed informational extensions in an init request"""
+
+        async with self.connect() as conn:
+            packet = await self._send_init(
+                conn, 3, (b'acl-supported', b''), (b'supported', b''),
+                (b'supported2', b''), (b'vendor-id', b''))
+
+            self.assertEqual(packet.get_byte(), FXP_VERSION)
+            self.assertEqual(packet.get_uint32(), 3)
+
+            async with conn.start_sftp_client() as sftp:
+                self.assertTrue(await sftp.isdir('.'))
+
+    @asynctest
+    async def test_unsupported_version_in_init(self):
+        """Test an unsupported version in an init request"""
+
+        async with self.connect() as conn:
+            self.assertIsNone(await self._send_init(conn, 2))
+
+            async with conn.start_sftp_client() as sftp:
+                self.assertTrue(await sftp.isdir('.'))
 
 
 class _TestSFTPReadEOFWithAttrs(_CheckSFTP):
@@ -4542,6 +6346,180 @@ class _TestSFTPOpenError(_CheckSFTP):
             await sftp.open('ENXIO')
 
 
+class _TestSFTPCancelParallelIO(_CheckSFTP):
+    """Unit tests for cancellation of parallel SFTP requests"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SFTP server for the tests to use"""
+
+        return await cls.create_server(sftp_factory=True)
+
+    async def _check_cancel(self, sftp, operation):
+        """Cancel blocked requests, then reuse the file and connection"""
+
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        pending = set()
+        data = b'0123456789abcdef'
+        method = 'write' if operation == 'write' else 'read'
+        original = getattr(SFTPServer, method)
+
+        async def delayed_io(server, *args):
+            """Hold the response until the client cancels its requests"""
+
+            entered.set()
+            await release.wait()
+            return original(server, *args)
+
+        self._create_file('file', data)
+
+        try:
+            async with sftp.open('file', 'r+b', block_size=4,
+                                 max_requests=4) as file:
+                with patch.object(SFTPServer, method, delayed_io):
+                    if operation == 'write':
+                        request = file.write(data)
+                    elif operation == 'read_parallel':
+                        reader = await file.read_parallel(len(data))
+                        request = anext(reader)
+                    else:
+                        request = file.read(len(data))
+
+                    try:
+                        task = asyncio.ensure_future(request)
+                        await asyncio.wait_for(entered.wait(), 5)
+                        pending = {task for task in asyncio.all_tasks()
+                                   if getattr(task.get_coro(), '__qualname__', '') ==
+                                   '_SFTPParallelIO._start_task'}
+                        self.assertEqual(len(pending), 4)
+                        task.cancel()
+
+                        with self.assertRaises(asyncio.CancelledError):
+                            await task
+
+                        completed = all(task.done() for task in pending)
+                        release.set()
+                        self.assertTrue(completed)
+                    finally:
+                        release.set()
+
+                await file.seek(0)
+                self.assertEqual(await file.read(), data)
+        finally:
+            release.set()
+
+            for task in pending:
+                task.cancel()
+
+            await asyncio.gather(*pending, return_exceptions=True)
+            remove('file')
+
+    @sftp_test
+    async def test_read_cancel(self, sftp):
+        """Test cancelling a parallel file read"""
+
+        await self._check_cancel(sftp, 'read')
+
+    @sftp_test
+    async def test_write_cancel(self, sftp):
+        """Test cancelling a parallel file write"""
+
+        await self._check_cancel(sftp, 'write')
+
+    @sftp_test
+    async def test_read_parallel_cancel(self, sftp):
+        """Test cancelling an asynchronous iterator of file reads"""
+
+        await self._check_cancel(sftp, 'read_parallel')
+
+    async def _check_progress_error(self, sftp, method):
+        """Raise from a progress handler while copy requests are blocked"""
+
+        class _ProgressError(Exception):
+            """Exception raised by the progress handler"""
+
+        release = asyncio.Event()
+        pending = set()
+        in_flight_at_close = []
+        src_class = LocalFile if method == 'put' else asyncssh.SFTPClientFile
+        original_read = src_class.read
+        original_close = asyncssh.SFTPClientFile.close
+
+        def _start_tasks():
+            """Return the parallel I/O tasks which are still running"""
+
+            return {task for task in asyncio.all_tasks()
+                    if not task.done() and
+                    getattr(task.get_coro(), '__qualname__', '') ==
+                    '_SFTPParallelIO._start_task'}
+
+        async def delayed_read(file, size, offset):
+            """Let only the first block complete until files are closed"""
+
+            if offset:
+                await release.wait()
+
+            return await original_read(file, size, offset)
+
+        async def checked_close(file):
+            """Record whether requests are still running at file close"""
+
+            in_flight_at_close.append(bool(_start_tasks()))
+            release.set()
+            await original_close(file)
+
+        def _fail_progress(*_):
+            """Fail on the first progress report"""
+
+            pending.update(_start_tasks())
+            raise _ProgressError
+
+        self._create_file('src', 64 * 'a')
+
+        try:
+            with patch.object(src_class, 'read', delayed_read), \
+                    patch.object(asyncssh.SFTPClientFile, 'close',
+                                 checked_close), \
+                    patch.object(asyncssh.SFTPClient, 'supports_remote_copy',
+                                 False):
+                with self.assertRaises(_ProgressError):
+                    await asyncio.wait_for(
+                        getattr(sftp, method)(
+                            'src', 'dst', block_size=4, max_requests=4,
+                            progress_handler=_fail_progress), 5)
+
+            self.assertTrue(pending)
+            self.assertTrue(in_flight_at_close)
+            self.assertFalse(any(in_flight_at_close))
+        finally:
+            release.set()
+
+            for task in pending:
+                task.cancel()
+
+            await asyncio.gather(*pending, return_exceptions=True)
+            remove('src dst')
+
+    @sftp_test
+    async def test_get_progress_error(self, sftp):
+        """Test a progress handler error during a parallel get"""
+
+        await self._check_progress_error(sftp, 'get')
+
+    @sftp_test
+    async def test_put_progress_error(self, sftp):
+        """Test a progress handler error during a parallel put"""
+
+        await self._check_progress_error(sftp, 'put')
+
+    @sftp_test
+    async def test_copy_progress_error(self, sftp):
+        """Test a progress handler error during a parallel remote copy"""
+
+        await self._check_progress_error(sftp, 'copy')
+
+
 class _TestSFTPIOError(_CheckSFTP):
     """Unit test for SFTP server returning file I/O error"""
 
@@ -4600,11 +6578,11 @@ class _TestSFTPIOError(_CheckSFTP):
 
 
 class _TestSFTPSmallBlockSize(_CheckSFTP):
-    """Unit test for SFTP server returning file I/O error"""
+    """Unit test for SFTP server with a small block size"""
 
     @classmethod
     async def start_server(cls):
-        """Start an SFTP server which returns file I/O errors"""
+        """Start an SFTP server which uses a small block size"""
 
         return (await cls.create_server(
             sftp_factory=_SmallBlockSizeSFTPServer))
@@ -4659,6 +6637,304 @@ class _TestSFTPEOFDuringCopy(_CheckSFTP):
             remove('src dst')
 
 
+class _TestSFTPFixedSize(_CheckSFTP):
+    """Unit test for SFTP server which can't set the size of open files"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SFTP server which rejects setting the size of files"""
+
+        return await cls.create_server(sftp_factory=_FixedSizeSFTPServer)
+
+    @sftp_test
+    async def test_sparse_copy_trailing_hole(self, sftp):
+        """Test copying a sparse file which ends in a hole"""
+
+        for method in ('put', 'copy'):
+            with self.subTest(method=method):
+                try:
+                    self._create_trailing_hole('src')
+                    await getattr(sftp, method)('src', 'dst')
+                    self._check_file('src', 'dst')
+                finally:
+                    remove('src dst')
+
+
+class _TestSFTPCopyData(_CheckSFTP):
+    """Unit tests for SFTP server copy-data handling"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SFTP server which limits file size"""
+
+        return await cls.create_server(sftp_factory=_CopyDataCheckSFTPServer,
+                                       sftp_version=6)
+
+    @sftp_test
+    async def test_remote_copy_same_file(self, sftp):
+        """Test remote copy between non-overlapping ranges of a file"""
+
+        try:
+            data = os.urandom(256*1024)
+            self._create_file('file', data + bytes(256*1024))
+
+            async with sftp.open('file', 'r+b') as f:
+                await sftp.remote_copy(f, f, 0, 256*1024, 256*1024)
+                await sftp.remote_copy(f, f, 1024, 0, 0)
+
+            with open('file', 'rb') as f:
+                result = f.read()
+
+            self.assertEqual(result, data[1024:] + data + data[-1024:])
+        finally:
+            remove('file')
+
+    @sftp_test
+    async def test_remote_copy_overlap(self, sftp):
+        """Test remote copy to an overlapping range of the same file"""
+
+        try:
+            data = os.urandom(1024)
+            self._create_file('file', data)
+
+            async with sftp.open('file', 'r+b') as f:
+                with self.assertRaises(SFTPFailure):
+                    await sftp.remote_copy(f, f, 0, 1024, 512)
+
+            with open('file', 'rb') as f:
+                self.assertEqual(f.read(), data)
+        finally:
+            remove('file')
+
+    @sftp_test
+    async def test_remote_copy_overlap_to_end(self, sftp):
+        """Test remote copy to end of file onto the same file"""
+
+        try:
+            data = os.urandom(256*1024)
+            self._create_file('file', data)
+
+            async with sftp.open('file', 'r+b') as f:
+                with self.assertRaises(SFTPFailure):
+                    await sftp.remote_copy(f, f, 0, 0, 256*1024)
+
+            self.assertEqual(os.path.getsize('file'), 256*1024)
+        finally:
+            remove('file')
+
+    @sftp_test
+    async def test_remote_copy_overlap_other_handle(self, sftp):
+        """Test remote copy to end of file onto another handle to it"""
+
+        try:
+            data = os.urandom(256*1024)
+            self._create_file('file', data)
+
+            async with sftp.open('file', 'rb') as src:
+                async with sftp.open('file', 'r+b') as dst:
+                    with self.assertRaises(SFTPFailure):
+                        await sftp.remote_copy(src, dst, 0, 0, 256*1024)
+
+            self.assertEqual(os.path.getsize('file'), 256*1024)
+        finally:
+            remove('file')
+
+    def test_remote_copy_overlap_async_fstat(self):
+        """Test remote copy overlap check with an async fstat"""
+
+        async def _fstat(self, file_obj):
+            """Return attributes of an open file asynchronously"""
+
+            return SFTPServer.fstat(self, file_obj)
+
+        @sftp_test
+        async def _test_remote_copy_overlap_async_fstat(self, sftp):
+            """Test remote copy to end of file onto another handle to it"""
+
+            try:
+                self._create_file('file', os.urandom(256*1024))
+
+                async with sftp.open('file', 'rb') as src:
+                    async with sftp.open('file', 'r+b') as dst:
+                        with self.assertRaises(SFTPFailure):
+                            await sftp.remote_copy(src, dst, 0, 0, 256*1024)
+
+                self.assertEqual(os.path.getsize('file'), 256*1024)
+            finally:
+                remove('file')
+
+        with patch.object(_CopyDataCheckSFTPServer, 'fstat', _fstat):
+            # pylint: disable=no-value-for-parameter
+            _test_remote_copy_overlap_async_fstat(self)
+
+    def test_remote_copy_overlap_fstat_error(self):
+        """Test remote copy overlap check when fstat fails"""
+
+        def _fstat(self, file_obj):
+            """Fail to return attributes of an open file"""
+
+            raise SFTPFailure('fstat failed')
+
+        @sftp_test
+        async def _test_remote_copy_overlap_fstat_error(self, sftp):
+            """Test remote copy to end of file onto another handle to it"""
+
+            try:
+                self._create_file('file', os.urandom(256*1024))
+
+                async with sftp.open('file', 'rb') as src:
+                    async with sftp.open('file', 'r+b') as dst:
+                        with self.assertRaises(SFTPFailure):
+                            await sftp.remote_copy(src, dst, 0, 0, 256*1024)
+
+                self.assertEqual(os.path.getsize('file'), 1024*1024)
+            finally:
+                remove('file')
+
+        with patch.object(_CopyDataCheckSFTPServer, 'fstat', _fstat):
+            # pylint: disable=no-value-for-parameter
+            _test_remote_copy_overlap_fstat_error(self)
+
+    @sftp_test_v6
+    async def test_remote_copy_overlap_v6(self, sftp):
+        """Test remote copy overlap error code in SFTPv6"""
+
+        try:
+            self._create_file('file')
+
+            async with sftp.open('file', 'r+b') as f:
+                with self.assertRaises(SFTPInvalidParameter):
+                    await sftp.remote_copy(f, f, 0, 0, 1)
+        finally:
+            remove('file')
+
+    @sftp_test
+    async def test_remote_copy_yields(self, sftp):
+        """Test remote copy yielding to the event loop between blocks"""
+
+        try:
+            self._create_file('src', os.urandom(1024*1024))
+            _CopyDataCheckSFTPServer.yields.clear()
+
+            await sftp.remote_copy('src', 'dst')
+
+            self._check_file('src', 'dst')
+            self.assertGreater(len(_CopyDataCheckSFTPServer.yields), 1)
+            self.assertTrue(all(_CopyDataCheckSFTPServer.yields))
+        finally:
+            remove('src dst')
+
+
+class _TestSFTPEndlessCopy(_CheckSFTP):
+    """Unit test for SFTP server stopping a copy when the client exits"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SFTP server which returns endless data"""
+
+        return await cls.create_server(sftp_factory=_EndlessSFTPServer)
+
+    @asynctest
+    async def test_remote_copy_disconnect(self):
+        """Test endless remote copy stopping when the client disconnects"""
+
+        try:
+            self._create_file('src')
+            _EndlessSFTPServer.reads = 0
+
+            with track_calls('asyncssh.sftp.SFTPServerHandler.'
+                             '_cleanup') as cleanups:
+                async with self.connect() as conn:
+                    sftp = await conn.start_sftp_client()
+                    task = asyncio.ensure_future(
+                        sftp.remote_copy('src', 'dst'))
+
+                    await wait_for_condition(
+                        lambda: _EndlessSFTPServer.reads >= 10)
+
+                await asyncio.gather(task, return_exceptions=True)
+
+                # The server can only clean up after the copy has stopped
+                await wait_for_condition(lambda: cleanups)
+        finally:
+            remove('src dst')
+
+
+class _TestSFTPReadBackpressure(_CheckSFTP):
+    """Unit test for SFTP server flow control on read responses"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SFTP server which counts reads"""
+
+        return await cls.create_server(sftp_factory=_CountReadSFTPServer)
+
+    @asynctest
+    async def test_read_backpressure(self):
+        """Test server stops reading when the client stops consuming data"""
+
+        def send(pkttype, *args):
+            """Send an SFTP packet"""
+
+            payload = Byte(pkttype) + b''.join(args)
+            writer.write(UInt32(len(payload)) + payload)
+
+        async def recv():
+            """Receive an SFTP packet"""
+
+            pktlen = int.from_bytes(await reader.readexactly(4), 'big')
+            return SSHPacket(await reader.readexactly(pktlen))
+
+        try:
+            self._create_file('file', os.urandom(1024*1024))
+            _CountReadSFTPServer.reads = 0
+
+            async with self.connect() as conn:
+                writer, reader, _ = await conn.open_session(
+                    subsystem='sftp', encoding=None)
+
+                send(FXP_INIT, UInt32(3))
+                self.assertEqual((await recv()).get_byte(), FXP_VERSION)
+
+                send(FXP_OPEN, UInt32(0), String('file'),
+                     UInt32(FXF_READ), UInt32(0))
+                packet = await recv()
+                self.assertEqual(packet.get_byte(), FXP_HANDLE)
+                packet.get_uint32()
+                handle = packet.get_string()
+
+                reader.channel.pause_reading()
+
+                with track_calls('asyncssh.stream.SSHStreamSession.'
+                                 'pause_writing') as paused:
+                    for i in range(32):
+                        send(FXP_READ, UInt32(i + 1), String(handle),
+                             UInt64(0), UInt32(1024*1024))
+
+                    await sync_with_server(conn)
+                    await wait_for_condition(lambda: paused)
+
+                # Give the server a chance to do more reads than it should
+                for _ in range(100):
+                    await asyncio.sleep(0)
+
+                self.assertLess(_CountReadSFTPServer.reads, 32)
+
+                reader.channel.resume_reading()
+
+                for _ in range(32):
+                    packet = await recv()
+                    self.assertEqual(packet.get_byte(), FXP_DATA)
+                    packet.get_uint32()
+                    self.assertEqual(len(packet.get_string()), 1024*1024)
+
+                self.assertEqual(_CountReadSFTPServer.reads, 32)
+
+                writer.close()
+        finally:
+            remove('file')
+
+
 class _TestSFTPNotImplemented(_CheckSFTP):
     """Unit test for SFTP server returning not-implemented error"""
 
@@ -4674,6 +6950,48 @@ class _TestSFTPNotImplemented(_CheckSFTP):
 
         with self.assertRaises(SFTPOpUnsupported):
             await sftp.symlink('file', 'link')
+
+
+class _TestSFTPUncaughtError(_CheckSFTP):
+    """Unit test for SFTP server raising an unexpected exception"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SFTP server which raises an unexpected exception"""
+
+        return await cls.create_server(sftp_factory=_UncaughtErrorSFTPServer)
+
+    @sftp_test
+    async def test_uncaught_error(self, sftp):
+        """Test an unexpected exception is reported as a failure"""
+
+        with self.assertRaisesRegex(SFTPFailure, 'Unexpected error'):
+            await sftp.stat('file')
+
+        # Make sure the session is still usable
+        self.assertTrue(await sftp.realpath('/'))
+
+
+class _TestSFTPLock(_CheckSFTP):
+    """Unit test for SFTP server supporting byte range locks"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SFTP server which accepts byte range locks"""
+
+        return await cls.create_server(sftp_factory=_LockSFTPServer,
+                                       sftp_version=6)
+
+    @sftp_test_v6
+    async def test_lock(self, sftp):
+        """Test locking and unlocking with non-async server callbacks"""
+
+        try:
+            async with sftp.open('file', 'w') as f:
+                await f.lock(0, 0, FXF_BLOCK_READ)
+                await f.unlock(0, 0)
+        finally:
+            remove('file')
 
 
 class _TestSFTPFileType(_CheckSFTP):
@@ -4744,7 +7062,7 @@ class _TestSFTPLongname(_CheckSFTP):
         orig_strftime = time.strftime
 
         def strftime_error(fmt, t):
-            """Simulate Windows srtftime that doesn't support %e"""
+            """Simulate Windows strftime that doesn't support %e"""
 
             if '%e' in fmt:
                 raise ValueError
@@ -4763,7 +7081,7 @@ class _TestSFTPLargeListDir(_CheckSFTP):
 
     @classmethod
     async def start_server(cls):
-        """Start an SFTP server which returns file I/O errors"""
+        """Start an SFTP server which returns a large listdir result"""
 
         return await cls.create_server(sftp_factory=_LargeDirSFTPServer)
 
@@ -4868,6 +7186,27 @@ class _TestSFTPChown(_CheckSFTP):
 class _TestSFTPAttrs(unittest.TestCase):
     """Unit test for SFTPAttrs object"""
 
+    def test_owner_group_lookup_unavailable(self):
+        """Test owner and group lookup without the pwd and grp modules"""
+
+        with patch('asyncssh.sftp._pwd_available', False):
+            self.assertEqual(_lookup_uid('1'), 1)
+            self.assertEqual(_lookup_gid('2'), 2)
+            self.assertEqual(_lookup_user(1), '1')
+            self.assertEqual(_lookup_group(2), '2')
+
+    def test_socket_type(self):
+        """Test encoding of socket file type, which was added in SFTPv5"""
+
+        attrs = SFTPAttrs(type=FILEXFER_TYPE_SOCKET)
+
+        for version, filetype in ((4, FILEXFER_TYPE_SPECIAL),
+                                  (5, FILEXFER_TYPE_SOCKET)):
+            with self.subTest(version=version):
+                packet = SSHPacket(attrs.encode(version))
+                self.assertEqual(SFTPAttrs.decode(packet, version).type,
+                                 filetype)
+
     def test_attrs(self):
         """Test encoding and decoding of SFTP attributes"""
 
@@ -4932,6 +7271,41 @@ class _TestSFTPAttrs(unittest.TestCase):
             packet = SSHPacket(attrs.encode(6))
             self.assertEqual(repr(SFTPAttrs.decode(packet, 6)), repr(attrs))
 
+    def test_attrs_out_of_range_times(self):
+        """Test encoding and decoding times before 1970 or after 2106"""
+
+        attrs = SFTPAttrs(atime=-1, mtime=2**32 + 5)
+        packet = SSHPacket(attrs.encode(3))
+        self.assertEqual(repr(SFTPAttrs.decode(packet, 3)),
+                         repr(SFTPAttrs(atime=0, mtime=2**32 - 1)))
+
+        for version in (4, 5, 6):
+            with self.subTest(version=version):
+                kwargs = {'atime': -1, 'atime_ns': 5,
+                          'crtime': -2**40, 'crtime_ns': 0,
+                          'mtime': 2**40, 'mtime_ns': 6}
+
+                if version == 6:
+                    kwargs.update(ctime=-2**63, ctime_ns=7)
+
+                attrs = SFTPAttrs(**kwargs)
+                packet = SSHPacket(attrs.encode(version))
+                self.assertEqual(repr(SFTPAttrs.decode(packet, version)),
+                                 repr(attrs))
+
+                attrs = SFTPAttrs(atime=-2**64, mtime=2**64)
+                packet = SSHPacket(attrs.encode(version))
+                self.assertEqual(repr(SFTPAttrs.decode(packet, version)),
+                                 repr(SFTPAttrs(atime=-2**63,
+                                                mtime=2**63 - 1)))
+
+    def test_attrs_str_out_of_range_times(self):
+        """Test formatting times the platform can't convert"""
+
+        attrs = SFTPAttrs(atime=2**62, mtime=-2**63, mtime_ns=1)
+        self.assertIn(f'atime: {2**62}', str(attrs))
+        self.assertIn(f'mtime: {-2**63}', str(attrs))
+
     def test_illegal_attrs(self):
         """Test decoding illegal SFTP attributes value"""
 
@@ -4982,7 +7356,8 @@ class _TestSFTPNonstandardSymlink(_CheckSFTP):
             remove('file link')
 
 
-class _TestSFTPAsync(_TestSFTP):
+@add_async_tests(_TestSFTP)
+class _TestSFTPAsync(_CheckSFTP):
     """Unit test for an async SFTPServer"""
 
     @classmethod
@@ -5012,8 +7387,118 @@ class _TestSFTPAsync(_TestSFTP):
         self.assertEqual(name.attrs.type, FILEXFER_TYPE_REGULAR)
 
 
+class _TestSFTPInvalidFilename(_CheckSFTP):
+    """Test a server sending back an invalid filename in scandir"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SFTP server for the tests to use"""
+
+        return await cls.create_server(sftp_factory=_InvalidFilenameSFTPServer)
+
+    @sftp_test
+    async def test_invalid_filename(self, sftp):
+        """Test a server returning an invalid filename in scandir"""
+
+        try:
+            os.mkdir('src')
+
+            with self.assertRaises(SFTPBadMessage):
+                await sftp.get('src', 'dst', recurse=True)
+        finally:
+            remove('src dst')
+
+    @sftp_test
+    async def test_invalid_filename_glob(self, sftp):
+        """Test a server returning an invalid filename from glob in scandir"""
+
+        try:
+            os.mkdir('src')
+
+            with self.assertRaises(SFTPBadMessage):
+                await sftp.mget('src/*', 'dst', recurse=True)
+        finally:
+            remove('src dst')
+
+    @sftp_test
+    async def test_invalid_filename_rmtree(self, sftp):
+        """Test a server returning an invalid filename in scandir in rmtree"""
+
+        try:
+            os.mkdir('src')
+
+            with self.assertRaises(SFTPBadMessage):
+                await sftp.rmtree('src')
+        finally:
+            remove('src')
+
+
+class _EndlessDirSFTPServer(SFTPServer):
+    """Return an endless tree of nested directories"""
+
+    _attrs = SFTPAttrs(type=FILEXFER_TYPE_DIRECTORY,
+                       permissions=stat.S_IFDIR | 0o755)
+
+    listings = 0
+
+    def stat(self, path):
+        """Report all paths as being directories"""
+
+        return self._attrs
+
+    lstat = stat
+
+    async def scandir(self, path):
+        """Return a single subdirectory in every directory"""
+
+        type(self).listings += 1
+        yield SFTPName(b'd', attrs=self._attrs)
+
+
+class _TestSFTPEndlessDir(_CheckSFTP):
+    """Unit test for a server returning endlessly nested directories"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SFTP server for the tests to use"""
+
+        return await cls.create_server(sftp_factory=_EndlessDirSFTPServer)
+
+    @sftp_test
+    async def test_endless_dir_glob(self, sftp):
+        """Test limiting glob matches on endlessly nested directories"""
+
+        for method, args in (('glob', ()), ('glob_sftpname', ()),
+                             ('mget', ('dst',)), ('mcopy', ('dst',))):
+            with self.subTest(method=method):
+                _EndlessDirSFTPServer.listings = 0
+
+                with self.assertRaises(SFTPFailure):
+                    await getattr(sftp, method)('**', *args)
+
+                self.assertEqual(_EndlessDirSFTPServer.listings, 129)
+
+    @sftp_test
+    async def test_endless_dir_rmtree(self, sftp):
+        """Test limiting rmtree on endlessly nested directories"""
+
+        for ignore_errors in (False, True):
+            with self.subTest(ignore_errors=ignore_errors):
+                _EndlessDirSFTPServer.listings = 0
+
+                if ignore_errors:
+                    await sftp.rmtree('dir', ignore_errors=True)
+                else:
+                    with self.assertRaises(SFTPFailure):
+                        await sftp.rmtree('dir')
+
+                self.assertEqual(_EndlessDirSFTPServer.listings, 128)
+
+
 class _CheckSCP(_CheckSFTP):
     """Utility functions for AsyncSSH SCP unit tests"""
+
+    _scp_server: Tuple[str, int]
 
     @classmethod
     async def asyncSetUpClass(cls):
@@ -5049,7 +7534,7 @@ class _CheckSCP(_CheckSFTP):
 
         for size in (0, 100000):
             with self.subTest(size=size):
-                reports = []
+                reports: List[Any] = []
 
                 await self._check_scp(src, dst, size * 'a', block_size=8192,
                                       progress_handler=_report_progress)
@@ -5080,6 +7565,7 @@ class _CheckSCP(_CheckSFTP):
 class _TestSCP(_CheckSCP):
     """Unit tests for AsyncSSH SCP client and server"""
 
+    @also_async
     @asynctest
     async def test_get(self):
         """Test getting a file over SCP"""
@@ -5101,6 +7587,7 @@ class _TestSCP(_CheckSCP):
 
         await self._check_cancel((self._scp_server, 'src'), 'dst')
 
+    @also_async
     @asynctest
     async def test_get_preserve(self):
         """Test getting a file with preserved attributes over SCP"""
@@ -5112,6 +7599,7 @@ class _TestSCP(_CheckSCP):
         finally:
             remove('src dst')
 
+    @also_async
     @asynctest
     async def test_get_recurse(self):
         """Test recursively getting a directory over SCP"""
@@ -5148,6 +7636,22 @@ class _TestSCP(_CheckSCP):
             remove('src1 src2 dst')
 
     @asynctest
+    async def test_get_glob_non_ascii(self):
+        """Test getting files over SCP with a wildcard matching non-ASCII"""
+
+        try:
+            self._create_file('cafe')
+            self._create_file('café')
+            os.mkdir('dst')
+
+            await scp((self._scp_server, 'caf?'), 'dst')
+
+            self._check_file('cafe', 'dst/cafe')
+            self._check_file('café', 'dst/café')
+        finally:
+            remove('cafe café dst')
+
+    @asynctest
     async def test_get_recurse_existing(self):
         """Test getting a directory over SCP where target dir exists"""
 
@@ -5163,6 +7667,7 @@ class _TestSCP(_CheckSCP):
         finally:
             remove('src dst')
 
+    @also_async
     @unittest.skipIf(sys.platform == 'win32',
                      'skip permission tests on Windows')
     @asynctest
@@ -5215,6 +7720,7 @@ class _TestSCP(_CheckSCP):
         finally:
             remove('src dst')
 
+    @also_async
     @asynctest
     async def test_put(self):
         """Test putting a file over SCP"""
@@ -5236,6 +7742,7 @@ class _TestSCP(_CheckSCP):
 
         await self._check_cancel('src', (self._scp_server, 'dst'))
 
+    @also_async
     @asynctest
     async def test_put_preserve(self):
         """Test putting a file with preserved attributes over SCP"""
@@ -5247,6 +7754,7 @@ class _TestSCP(_CheckSCP):
         finally:
             remove('src dst')
 
+    @also_async
     @asynctest
     async def test_put_recurse(self):
         """Test recursively putting a directory over SCP"""
@@ -5276,6 +7784,7 @@ class _TestSCP(_CheckSCP):
         finally:
             remove('src dst')
 
+    @also_async
     @asynctest
     async def test_put_must_be_dir(self):
         """Test putting multiple files to a non-directory over SCP"""
@@ -5374,6 +7883,7 @@ class _TestSCP(_CheckSCP):
         finally:
             remove('src dst')
 
+    @also_async
     @asynctest
     async def test_copy(self):
         """Test copying a file between remote hosts over SCP"""
@@ -5453,7 +7963,7 @@ class _TestSCP(_CheckSCP):
         def err_handler(exc):
             """Catch error for non-recursive copy of directory"""
 
-            if sys.platform == 'win32': # pragma: no cover
+            if sys.platform == 'win32': # pragma: cover only win32
                 self.assertEqual(exc.reason,
                                  'scp: Permission denied: dst\\src2')
             else:
@@ -5551,6 +8061,56 @@ class _TestSCP(_CheckSCP):
         finally:
             remove('src dst')
 
+    @unittest.skipIf(sys.platform == 'win32',
+                     'skip colon in file name test on Windows')
+    @asynctest
+    async def test_put_local_path_with_colon(self):
+        """Test putting a local file with a colon in its name over SCP"""
+
+        try:
+            os.mkdir('dir')
+            self._create_file('dir/a:b')
+
+            for src in ('dir/a:b', b'dir/a:b'):
+                with self.subTest(src=type(src)):
+                    await scp(src, (self._scp_server, 'dst'))
+                    self._check_file('dir/a:b', 'dst')
+                    remove('dst')
+        finally:
+            remove('dir dst')
+
+    @asynctest
+    async def test_copy_destination_start_failure(self):
+        """Test the SCP source channel closing if the destination fails"""
+
+        async def _patched_start_remote(conn, source, *args):
+            """Record the source writer and fail to start the destination"""
+
+            if not source:
+                raise asyncssh.ChannelOpenError(
+                    asyncssh.OPEN_CONNECT_FAILED, 'Start failed')
+
+            reader, writer = await _start_remote(conn, source, *args)
+            writers.append(writer)
+            return reader, writer
+
+        scp_module = sys.modules['asyncssh.scp']
+        writers: List[Any] = []
+
+        try:
+            self._create_file('src')
+
+            async with self.connect() as conn:
+                with patch.object(scp_module, '_start_remote',
+                                  _patched_start_remote):
+                    with self.assertRaises(asyncssh.ChannelOpenError):
+                        await scp((conn, 'src'), (conn, 'dst'))
+
+                self.assertEqual(len(writers), 1)
+                await asyncio.wait_for(writers[0].wait_closed(), 5)
+        finally:
+            remove('src')
+
     @asynctest
     async def test_destination_open_connection(self):
         """Test passing an open SSHClientConnection to SCP as destination"""
@@ -5564,6 +8124,7 @@ class _TestSCP(_CheckSCP):
         finally:
             remove('src file1')
 
+    @also_async
     @asynctest
     async def test_missing_path(self):
         """Test running SCP with missing path"""
@@ -5579,8 +8140,10 @@ class _TestSCP(_CheckSCP):
 
         async with self.connect() as conn:
             result = await conn.run('scp xxx')
-            self.assertEqual(result.stderr, 'scp: one of the arguments -f -t '
-                             'is required\n')
+            # argparse reworded this message in Python 3.16 (gh-157127)
+            self.assertIn(result.stderr, (
+                'scp: one of the arguments -f -t is required\n',
+                'scp: one of the following arguments is required: -f, -t\n'))
 
     @asynctest
     async def test_invalid_argument(self):
@@ -5601,14 +8164,15 @@ class _TestSCP(_CheckSCP):
 
     @asynctest
     async def test_invalid_t_argument(self):
-        """Test running SCP with invalid argument to C request"""
+        """Test running SCP with invalid argument to T request"""
 
         async with self.connect() as conn:
             result = await conn.run('scp -t -p dst', input='T\n')
             self.assertEqual(result.stdout, '\0\x01scp: Invalid time request\n')
 
 
-class _TestSCPAsync(_TestSCP):
+@add_async_tests(_TestSCP)
+class _TestSCPAsync(_CheckSCP):
     """Unit test for AsyncSSH SCP using an async SFTPServer"""
 
     @classmethod
@@ -5619,7 +8183,8 @@ class _TestSCPAsync(_TestSCP):
                                        allow_scp=True)
 
 
-class _TestSCPCoroutine(_TestSCP):
+@add_async_tests(_TestSCP)
+class _TestSCPCoroutine(_CheckSCP):
     """Unit test for AsyncSSH SCP with the SFTP factory being a coroutine"""
 
     @classmethod
@@ -5686,6 +8251,119 @@ class _TestSCPAttrs(_CheckSCP):
             remove('src dst')
 
 
+class _TestSCPServerRequests(_CheckSCP):
+    """Unit tests for SCP requests sent to the server over a raw session"""
+
+    @staticmethod
+    async def _send(process, request):
+        """Send an SCP request and return whether it was accepted"""
+
+        process.stdin.write(request)
+        response = await process.stdout.readexactly(1)
+
+        if response != b'\0':
+            await process.stdout.readline()
+
+        return response == b'\0'
+
+    async def _check_conn(self, conn):
+        """Check that the connection can still be used"""
+
+        async with conn.start_sftp_client() as sftp:
+            self.assertTrue(await sftp.isdir('.'))
+
+    @asynctest
+    async def test_huge_time(self):
+        """Test ignoring times too large to represent"""
+
+        try:
+            async with self.connect() as conn:
+                process = await conn.create_process('scp -t -p dst',
+                                                    encoding=None)
+                await process.stdout.readexactly(1)
+
+                self.assertTrue(await self._send(
+                    process, b'T99999999999999999999 0 1 0\n'))
+                self.assertTrue(await self._send(process, b'C0644 4 x\n'))
+                self.assertTrue(await self._send(process, b'data\0'))
+
+                process.stdin.write_eof()
+                await process.wait()
+
+                with open('dst', 'rb') as f:
+                    self.assertEqual(f.read(), b'data')
+
+                await self._check_conn(conn)
+        finally:
+            remove('dst')
+
+    async def _check_dir_depth(self, max_depth):
+        """Check the limit on nested directories when receiving"""
+
+        try:
+            os.mkdir('dst')
+
+            async with self.connect() as conn:
+                process = await conn.create_process('scp -t -r dst',
+                                                    encoding=None)
+                await process.stdout.readexactly(1)
+
+                depth = 0
+
+                while depth < 1000 and \
+                        await self._send(process, b'D0755 0 d\n'):
+                    depth += 1
+
+                process.stdin.write_eof()
+                await process.wait()
+
+                self.assertEqual(depth, max_depth)
+
+                await self._check_conn(conn)
+        finally:
+            remove('dst')
+
+    @asynctest
+    async def test_dir_depth_limit(self):
+        """Test a reduced limit on nested directories"""
+
+        scp_module = sys.modules['asyncssh.scp']
+
+        with patch.object(scp_module, '_SCP_MAX_DIR_DEPTH', 8):
+            await self._check_dir_depth(8)
+
+    @unittest.skipIf(sys.platform == 'win32',
+                     'skip deep directory test on Windows')
+    @asynctest
+    async def test_dir_depth_default_limit(self):
+        """Test the default limit on nested directories"""
+
+        await self._check_dir_depth(128)
+
+    @asynctest
+    async def test_glob_depth_limit(self):
+        """Test the limit on the depth of a glob pattern match"""
+
+        try:
+            os.mkdir('src')
+
+            async with self.connect() as conn:
+                process = await conn.create_process(
+                    'scp -f src' + 1000*'/**', encoding=None)
+
+                process.stdin.write(b'\0')
+
+                self.assertIn(b'exceeds maximum glob depth',
+                              await process.stdout.readline())
+
+                process.stdin.write_eof()
+                await process.wait()
+
+                await self._check_conn(conn)
+        finally:
+            remove('src')
+
+
 class _TestSCPIOError(_CheckSCP):
     """Unit test for SCP with SFTP server returning file I/O error"""
 
@@ -5722,6 +8400,117 @@ class _TestSCPIOError(_CheckSCP):
             remove('src dst')
 
 
+class _TestSCPParsePath(unittest.TestCase):
+    """Unit tests for recognizing remote SCP paths"""
+
+    def test_remote_paths(self):
+        """Test paths which refer to a remote host"""
+
+        for path in ('host:path', 'host:', 'user@host:dir/file',
+                     'host:/tmp/a:b', b'host:path', b'host:/a/b'):
+            with self.subTest(path=path):
+                self.assertTrue(_is_remote_path(path))
+
+    def test_local_paths(self):
+        """Test paths which refer to local files"""
+
+        for path in ('file', '/tmp/a:b', './a:b', 'dir/a:b', ':file',
+                     b'file', b'/tmp/a:b', b'./a:b', b':file', b'\xff/a:b'):
+            with self.subTest(path=path):
+                self.assertFalse(_is_remote_path(path))
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows only')
+    def test_windows_drive_paths(self): # pragma: cover only win32
+        """Test Windows drive letter paths being local"""
+
+        for path in ('C:file', 'c:\\dir\\file', b'C:file', b'c:/dir/file'):
+            with self.subTest(path=path):
+                self.assertFalse(_is_remote_path(path))
+
+
+class _TestSCPNamePatterns(unittest.TestCase):
+    """Unit tests for matching names against a requested SCP path"""
+
+    def _matches(self, path, name):
+        """Return whether a name is accepted for a requested path"""
+
+        patterns = _get_name_patterns(path)
+
+        return any(fnmatchcase(name, pattern) for pattern in patterns)
+
+    def test_accepted(self):
+        """Test names which should be accepted"""
+
+        for path, name in ((b'report.txt', b'report.txt'),
+                           ('dir/report.txt', b'report.txt'),
+                           (PurePosixPath('dir/report.txt'), b'report.txt'),
+                           (b'dir/', b'dir'),
+                           (b'~/report.txt', b'report.txt'),
+                           (b'report*.txt', b'report1.txt'),
+                           (b'report?.txt', b'report1.txt'),
+                           (b'report[0-9].txt', b'report1.txt'),
+                           (b'{a,b}.txt', b'b.txt'),
+                           (b'{a,b{c,d}}.txt', b'bd.txt'),
+                           (b'{a,b}.txt', b'{a,b}.txt'),
+                           (b'{x}.txt', b'{x}.txt'),
+                           (b'{a.txt', b'{a.txt'),
+                           (b'a.txt b.txt', b'b.txt'),
+                           (b'a.txt  b.txt ', b'b.txt'),
+                           (b'report\\', b'report'),
+                           (b'C:\\dir\\*.txt', b'report.txt'),
+                           (b'my\\ file.txt', b'my file.txt'),
+                           (b'"my file.txt"', b'my file.txt'),
+                           (b"'my file.txt'", b'my file.txt'),
+                           (b'"a\\"b"', b'a"b'),
+                           (b"'a*b'", b'a*b'),
+                           (b'a\\*b', b'a*b'),
+                           (b'"a*b"', b'a*b'),
+                           (b"[a'b']", b'b'),
+                           (b'$HOME/report.txt', b'report.txt'),
+                           (b'${HOME}/report.txt', b'report.txt'),
+                           (b'"$HOME/report.txt"', b'report.txt'),
+                           (b'"${HOME}/my file.txt"', b'my file.txt'),
+                           (b"'a$b'", b'a$b'),
+                           (b'a\\$b', b'a$b'),
+                           (b'"a\\$b"', b'a$b'),
+                           (b'"a (1).txt"', b'a (1).txt'),
+                           (b'C:\\Users\\me\\report.txt', b'report.txt'),
+                           (b'"C:\\My Files\\report.txt"', b'report.txt')):
+            with self.subTest(path=path, name=name):
+                self.assertTrue(self._matches(path, name))
+
+    def test_rejected(self):
+        """Test names which should be rejected"""
+
+        for path, name in ((b'report.txt', b'.bashrc'),
+                           (b'dir/report.txt', b'dir'),
+                           (b'reports', b'.ssh'),
+                           (b'report*.txt', b'.bashrc'),
+                           (b'{a,b}.txt', b'c.txt'),
+                           (b"'a*b'", b'axb'),
+                           (b'"a*b"', b'axb'),
+                           (b'$HOME/report.txt', b'.bashrc'),
+                           (b'"$HOME/report.txt"', b'.bashrc'),
+                           (b'a\\*b', b'axc'),
+                           (b'a.txt b.txt', b'c.txt'),
+                           (b'C:\\Users\\report.txt', b'.bashrc')):
+            with self.subTest(path=path, name=name):
+                self.assertFalse(self._matches(path, name))
+
+    def test_undetermined(self):
+        """Test paths whose final name can't be determined"""
+
+        for path in (b'', b'.', b'..', b'/', b'dir/.', b'dir/..', b'~',
+                     b'~user', b'$HOME', b'"$HOME"', b'report$N.txt',
+                     b'${HOME}', b'`pwd`', b'"`pwd`"', b'`pwd`/a',
+                     b'$(pwd)/a', b'"$(pwd)/a"', b'${X:-a}/b', b'$1/a',
+                     b'a;b', b'#a', b'"a', b'{1..3}.txt', b'{a,{1..3}}',
+                     b'[^a]', b'[[:alpha:]]', b"[a'*']", b'a\\\nb',
+                     b'dir\\%NAME%', b'{a,~}'):
+            with self.subTest(path=path):
+                self.assertEqual(_get_name_patterns(path), [])
+
+
 class _TestSCPErrors(_CheckSCP):
     """Unit test for SCP returning error on startup"""
 
@@ -5737,12 +8526,29 @@ class _TestSCPErrors(_CheckSCP):
 
                 if command.endswith('get_connection_lost'):
                     pass
+                elif command.endswith('get_invalid_filename_response'):
+                    await process.stdin.read(1)
+                    process.stdout.write('C0644 0 ../src\n')
+                elif command.endswith('get_dot_filename_response'):
+                    await process.stdin.read(1)
+                    process.stdout.write('C0644 0 .\n')
                 elif command.endswith('get_dir_no_recurse'):
                     await process.stdin.read(1)
-                    process.stdout.write('D0755 0 src\n')
+                    process.stdout.write('D0755 0 get_dir_no_recurse\n')
+                elif command.endswith('get_unrequested_file'):
+                    await process.stdin.read(1)
+                    process.stdout.write('C0644 5 .bashrc\n')
+
+                    if await process.stdin.read(1) == '\0':
+                        process.stdout.write('data\n\0')
+                        await process.stdin.read(1)
+                elif command.endswith('get_unrequested_dir'):
+                    await process.stdin.read(1)
+                    process.stdout.write('D0755 0 .ssh\n')
+                    await process.stdin.read(1)
                 elif command.endswith('get_early_eof'):
                     await process.stdin.read(1)
-                    process.stdout.write('C0644 10 src\n')
+                    process.stdout.write('C0644 10 get_early_eof\n')
                     await process.stdin.read(1)
                 elif command.endswith('get_extra_e'):
                     await process.stdin.read(1)
@@ -5752,6 +8558,19 @@ class _TestSCPErrors(_CheckSCP):
                     await process.stdin.read(1)
                     process.stdout.write('T0 0 0 0\n')
                     await process.stdin.read(1)
+                elif command.endswith('get_huge_time'):
+                    await process.stdin.read(1)
+                    process.stdout.write('T99999999999999999999 0 1 0\n')
+                    await process.stdin.read(1)
+                    process.stdout.write('C0644 0 get_huge_time\n')
+                    await process.stdin.read(1)
+                    process.stdout.write('\0')
+                    await process.stdin.read(1)
+                elif command.endswith('get_invalid_time'):
+                    await process.stdin.read(1)
+                    process.stdout.write(command.split()[-1].split('/')[0]
+                                         .replace('_', ' ') + '\n')
+                    await process.stdin.read(1)
                 elif command.endswith('get_unknown_action'):
                     await process.stdin.read(1)
                     process.stdout.write('X\n')
@@ -5760,6 +8579,20 @@ class _TestSCPErrors(_CheckSCP):
                     process.stdout.write('\0\0')
                 elif command.endswith('put_startup_error'):
                     process.stdout.write('Error starting SCP\n')
+                elif command.endswith('recv_ok'):
+                    process.stdout.write('\0')
+
+                    while True:
+                        line = await process.stdin.readline()
+
+                        if not line:
+                            break
+
+                        process.stdout.write('\0')
+
+                        if line.startswith('C'):
+                            await process.stdin.read(1)
+                            process.stdout.write('\0')
                 elif command.endswith('recv_early_eof'):
                     process.stdout.write('\0')
                     await process.stdin.readline()
@@ -5773,6 +8606,28 @@ class _TestSCPErrors(_CheckSCP):
         return await cls.create_server(process_factory=_handle_client)
 
     @asynctest
+    async def test_get_invalid_filename_response(self):
+        """Test receiving an invalid filename in an SCP response"""
+
+        try:
+            with self.assertRaises((SFTPBadMessage, SFTPConnectionLost)):
+                await scp((self._scp_server, 'get_invalid_filename_response'),
+                          'dst')
+        finally:
+            remove('dst')
+
+    @asynctest
+    async def test_get_dot_filename_response(self):
+        """Test receiving single dot filename is rejected"""
+
+        try:
+            with self.assertRaises((SFTPBadMessage, SFTPConnectionLost)):
+                await scp((self._scp_server, 'get_dot_filename_response'),
+                          'dst')
+        finally:
+            remove('dst')
+
+    @asynctest
     async def test_get_directory_without_recurse(self):
         """Test receiving directory when recurse wasn't requested"""
 
@@ -5781,6 +8636,71 @@ class _TestSCPErrors(_CheckSCP):
                 await scp((self._scp_server, 'get_dir_no_recurse'), 'dst')
         finally:
             remove('dst')
+
+    @asynctest
+    async def test_get_unrequested_name(self):
+        """Test receiving top-level names which weren't requested"""
+
+        for name, kwargs in (('get_unrequested_file', {}),
+                             ('get_unrequested_dir', {'recurse': True})):
+            with self.subTest(name=name):
+                try:
+                    os.mkdir('dst')
+
+                    with self.assertRaises(SFTPBadMessage):
+                        await scp((self._scp_server, name), 'dst',
+                                  error_handler=lambda exc: None,
+                                  **kwargs) # type: ignore[arg-type]
+
+                    self.assertEqual(os.listdir('dst'), [])
+                finally:
+                    remove('dst')
+
+    @asynctest
+    async def test_get_expanded_name(self):
+        """Test names which depend on an expansion by the remote shell"""
+
+        path = '$get_unrequested_file'
+
+        try:
+            os.mkdir('dst')
+
+            for kwargs in ({}, {'recurse': True}):
+                with self.subTest(**kwargs):
+                    with self.assertRaises(SFTPBadMessage):
+                        await scp((self._scp_server, path), 'dst',
+                                  **kwargs) # type: ignore[arg-type]
+
+                    self.assertEqual(os.listdir('dst'), [])
+
+            await scp((self._scp_server, path), 'dst', recurse=True,
+                      check_names=False)
+
+            self.assertTrue(os.path.exists('dst/.bashrc'))
+        finally:
+            remove('dst')
+
+    @asynctest
+    async def test_get_unrequested_name_unchecked(self):
+        """Test disabling the check of names sent by the server"""
+
+        try:
+            os.mkdir('dst')
+
+            await scp((self._scp_server, 'get_unrequested_file'), 'dst',
+                      check_names=False)
+
+            self.assertTrue(os.path.exists('dst/.bashrc'))
+        finally:
+            remove('dst')
+
+    @asynctest
+    async def test_copy_unrequested_name(self):
+        """Test remote copy of a top-level name which wasn't requested"""
+
+        with self.assertRaises(SFTPBadMessage):
+            await scp((self._scp_server, 'get_unrequested_file'),
+                      (self._scp_server, 'recv_early_eof'))
 
     @asynctest
     async def test_get_early_eof(self):
@@ -5794,12 +8714,46 @@ class _TestSCPErrors(_CheckSCP):
 
     @asynctest
     async def test_get_t_without_preserve(self):
-        """Test getting timestamps with requesting preserve"""
+        """Test getting timestamps without requesting preserve"""
 
         try:
             await scp((self._scp_server, 'get_t_without_preserve'), 'dst')
         finally:
             remove('dst')
+
+    @asynctest
+    async def test_get_huge_time(self):
+        """Test ignoring times too large to represent"""
+
+        try:
+            await scp((self._scp_server, 'get_huge_time'), 'dst',
+                      preserve=True)
+
+            self.assertTrue(os.path.exists('dst'))
+        finally:
+            remove('dst')
+
+    @asynctest
+    async def test_copy_huge_time(self):
+        """Test ignoring times too large to represent in a remote copy"""
+
+        await scp((self._scp_server, 'get_huge_time'),
+                  (self._scp_server, 'recv_ok'), preserve=True)
+
+    @asynctest
+    async def test_get_invalid_time(self):
+        """Test getting invalid time requests from SCP server"""
+
+        for request in ('T-1_0_1_0', 'T1_1000000_1_0', 'T1_0_1_x',
+                        'T1_0_1'):
+            with self.subTest(request=request):
+                try:
+                    with self.assertRaises(SFTPBadMessage):
+                        await scp((self._scp_server,
+                                   request + '/get_invalid_time'), 'dst',
+                                  preserve=True)
+                finally:
+                    remove('dst')
 
     @asynctest
     async def test_get_unknown_action(self):
@@ -5888,3 +8842,830 @@ class _TestSCPErrors(_CheckSCP):
 
         with self.assertRaises(SFTPConnectionLost):
             await scp('src', (self._scp_server, 'unknown'))
+
+
+class _TestSFTPSymlinkTraversal(_CheckSFTP):
+    """Tests for symlink target validation in recursive download
+
+       Verify that recursive downloads reject symlink targets that escape
+       the download directory while allowing those that stay within it.
+    """
+
+    @classmethod
+    async def start_server(cls):
+        """Start a standard SFTP server for the tests to use"""
+
+        return await cls.create_server(sftp_factory=True)
+
+    @sftp_test
+    async def test_symlink_escaping_download_root_rejected(self, sftp):
+        """A symlink target that escapes the download root must be rejected"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.mkdir('src')
+            os.mkdir('dst')
+            self._create_file('src/file1')
+            os.symlink(os.path.join('..', '..', 'escape'), 'src/evil')
+
+            with self.assertRaises(SFTPBadMessage):
+                await sftp.get('src/evil', 'dst/evil')
+
+            # The escaping symlink must not have been created locally.
+            self.assertFalse(os.path.lexists('dst/evil'))
+        finally:
+            remove('src dst')
+
+    @sftp_test
+    async def test_symlink_escaping_download_dir_rejected(self, sftp):
+        """A symlink target that escapes the download dir must be rejected"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.mkdir('src')
+            self._create_file('src/file1')
+            os.symlink(os.path.join('..', '..', 'escape'), 'src/evil')
+
+            with self.assertRaises(SFTPBadMessage):
+                await sftp.get('src', 'dst', recurse=True)
+
+            # The escaping symlink must not have been created locally.
+            self.assertFalse(os.path.lexists('dst/evil'))
+        finally:
+            remove('src dst')
+
+    @sftp_test
+    async def test_symlink_with_parent_ref_within_dir_allowed(self, sftp):
+        """A '..' symlink that stays within the download dir must be allowed"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.mkdir('src')
+            self._create_file('src/file1')
+            os.mkdir('src/sub')
+            # From src/sub, '../file1' resolves back inside the download tree.
+            os.symlink(os.path.join('..', 'file1'), 'src/sub/link')
+
+            await sftp.get('src', 'dst', recurse=True)
+
+            self.assertTrue(os.path.islink('dst/sub/link'))
+        finally:
+            remove('src dst')
+
+    @sftp_test
+    async def test_symlink_within_download_dir_allowed(self, sftp):
+        """A simple relative symlink target within the dir must be allowed"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.mkdir('src')
+            self._create_file('src/file1')
+            os.symlink('file1', 'src/good')
+
+            await sftp.get('src', 'dst', recurse=True)
+
+            self.assertTrue(os.path.islink('dst/good'))
+        finally:
+            remove('src dst')
+
+    @sftp_test
+    async def test_symlink_target_too_long_rejected(self, sftp):
+        """A symlink target too long to resolve must be rejected"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.mkdir('src')
+            os.symlink('file1', 'src/link')
+
+            with patch.object(SFTPServer, 'readlink',
+                              return_value=b'../' * 20000):
+                with self.assertRaises(OSError) as exc:
+                    await sftp.get('src', 'dst', recurse=True)
+
+            self.assertEqual(exc.exception.errno, errno.ENAMETOOLONG)
+            self.assertFalse(os.path.lexists('dst/link'))
+        finally:
+            remove('src dst')
+
+
+class _TestSFTPAbsoluteSymlink(_CheckSFTP):
+    """Tests that absolute symlink targets are rejected"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start a server that returns absolute symlink targets"""
+
+        return await cls.create_server(
+            sftp_factory=_AbsoluteSymlinkSFTPServer)
+
+    @sftp_test
+    async def test_absolute_symlink_target_rejected(self, sftp):
+        """A symlink with an absolute target path must be rejected"""
+
+        try:
+            os.mkdir('src')
+            self._create_file('src/file1')
+
+            with self.assertRaises(SFTPBadMessage):
+                await sftp.get('src', 'dst', recurse=True)
+
+            self.assertFalse(os.path.lexists('dst/abslink'))
+        finally:
+            remove('src dst')
+
+
+class _TestSFTPDuplicateSymlink(_CheckSFTP):
+    """Tests for a downloaded file landing on a local symlink
+
+       When the server returns a symlink entry and then a regular-file
+       entry with the same name, the client must not blindly write the
+       file through the symlink.
+    """
+
+    @classmethod
+    async def start_server(cls):
+        """Start a server whose readdir returns duplicate symlink entries"""
+
+        return await cls.create_server(
+            sftp_factory=_DuplicateSymlinkSFTPServer)
+
+    @sftp_test
+    async def test_plain_file_over_in_root_symlink_allowed(self, sftp):
+        """Writing through a symlink whose target is within root is allowed"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.mkdir('src')
+            self._create_file('src/file1', 'legitimate')
+            os.symlink('file1', 'src/data')
+
+            await sftp.get('src', 'dst', recurse=True)
+
+            self.assertTrue(os.path.islink('dst/data'))
+            self.assertTrue(os.path.exists('dst/file1'))
+        finally:
+            remove('src dst')
+
+
+class _TestSFTPChainedSymlink(_CheckSFTP):
+    """Tests for symlinks chained through other downloaded symlinks
+
+       A symlink target which looks contained when resolved lexically
+       may escape the download directory when resolved through another
+       symlink created earlier in the same download, or created later
+       in the download than the symlink which references it.
+    """
+
+    @classmethod
+    async def start_server(cls):
+        """Start a server which returns a scripted symlink tree"""
+
+        return await cls.create_server(
+            sftp_factory=_ScriptedSymlinkSFTPServer)
+
+    async def _get_scripted(self, sftp, tree, links, dst='dst', **kwargs):
+        """Download a scripted tree, checking that nothing escapes"""
+
+        _ScriptedSymlinkSFTPServer.tree = tree
+        _ScriptedSymlinkSFTPServer.links = links
+
+        self._create_file('srcdata', 'attack')
+
+        try:
+            await sftp.get('src', dst, recurse=True, **kwargs)
+        finally:
+            root = canonical_path(dst)
+
+            for dirpath, dirnames, filenames in os.walk(dst):
+                for name in dirnames + filenames:
+                    path = os.path.join(dirpath, name)
+
+                    if os.path.islink(path):
+                        target = canonical_path(path)
+
+                        self.assertTrue(target == root or
+                                        target.startswith(root + os.sep))
+
+    @sftp_test
+    async def test_chained_symlink_escape(self, sftp):
+        """A symlink escaping through an earlier symlink must be rejected"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        tree = {b'src': [(b's', FILEXFER_TYPE_SYMLINK),
+                         (b'X', FILEXFER_TYPE_SYMLINK),
+                         (b'X', FILEXFER_TYPE_DIRECTORY)],
+                b'X': [(b'f', FILEXFER_TYPE_REGULAR)]}
+
+        links = {b's': b'.', b'X': b's/../X'}
+
+        try:
+            with self.assertRaises(SFTPBadMessage):
+                await self._get_scripted(sftp, tree, links)
+
+            self.assertTrue(os.path.islink('dst/s'))
+            self.assertFalse(os.path.lexists('dst/X'))
+            self.assertFalse(os.path.lexists('X'))
+        finally:
+            remove('srcdata dst X')
+
+    @sftp_test
+    async def test_chained_parent_symlink_escape(self, sftp):
+        """A symlink to the parent of a requested dir must be rejected"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        tree = {b'src': [(b'up', FILEXFER_TYPE_SYMLINK),
+                         (b'x', FILEXFER_TYPE_SYMLINK),
+                         (b'x', FILEXFER_TYPE_DIRECTORY)],
+                b'x': [(b'f', FILEXFER_TYPE_REGULAR)]}
+
+        links = {b'up': b'..', b'x': b'up/..'}
+
+        try:
+            # With dst already present, the download lands in dst/src,
+            # so 'up' points outside of the requested directory.
+
+            os.mkdir('dst')
+
+            with self.assertRaises(SFTPBadMessage):
+                await self._get_scripted(sftp, tree, links)
+
+            self.assertFalse(os.path.lexists('dst/src/up'))
+            self.assertFalse(os.path.lexists('dst/src/x'))
+            self.assertFalse(os.path.lexists('f'))
+        finally:
+            remove('srcdata dst f')
+
+    @sftp_test
+    async def test_reordered_symlink_escape(self, sftp):
+        """A symlink escaping through a later symlink must be rejected"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        tree = {b'src': [(b'X', FILEXFER_TYPE_SYMLINK),
+                         (b's', FILEXFER_TYPE_SYMLINK),
+                         (b'X', FILEXFER_TYPE_DIRECTORY)],
+                b'X': [(b'f', FILEXFER_TYPE_REGULAR)]}
+
+        links = {b's': b'.', b'X': b's/../X'}
+
+        try:
+            with self.assertRaises(SFTPBadMessage):
+                await self._get_scripted(sftp, tree, links)
+
+            self.assertFalse(os.path.lexists('dst/X'))
+            self.assertFalse(os.path.lexists('X'))
+        finally:
+            remove('srcdata dst X')
+
+    @sftp_test
+    async def test_dangling_symlink_escape(self, sftp):
+        """A symlink escaping through a dangling symlink must be rejected"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        # 'a' is dangling when 'X' is created, so a later link at 'b'
+        # can change where 'a/..' resolves
+        tree = {b'src': [(b'a', FILEXFER_TYPE_SYMLINK),
+                         (b'X', FILEXFER_TYPE_SYMLINK),
+                         (b'b', FILEXFER_TYPE_SYMLINK),
+                         (b'X', FILEXFER_TYPE_DIRECTORY)],
+                b'X': [(b'f', FILEXFER_TYPE_REGULAR)]}
+
+        links = {b'a': b'b', b'X': b'a/../X', b'b': b'.'}
+
+        # With follow_symlinks set, a malicious server can still report
+        # symlinks from stat, so they must be checked here as well
+        for follow_symlinks in (False, True):
+            with self.subTest(follow_symlinks=follow_symlinks):
+                try:
+                    with self.assertRaises(SFTPBadMessage):
+                        await self._get_scripted(
+                            sftp, tree, links,
+                            follow_symlinks=follow_symlinks)
+
+                    self.assertTrue(os.path.islink('dst/a'))
+                    self.assertFalse(os.path.lexists('dst/X'))
+                    self.assertFalse(os.path.lexists('X'))
+                finally:
+                    remove('srcdata dst X')
+
+    @sftp_test
+    async def test_multilevel_symlink_escape(self, sftp):
+        """A chain of symlinks climbing multiple levels must be rejected"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        tree = {b'src': [(b'l0', FILEXFER_TYPE_SYMLINK),
+                         (b'l1', FILEXFER_TYPE_SYMLINK),
+                         (b'l2', FILEXFER_TYPE_SYMLINK),
+                         (b'l2', FILEXFER_TYPE_DIRECTORY)],
+                b'l2': [(b'f', FILEXFER_TYPE_REGULAR)]}
+
+        links = {b'l0': b'.', b'l1': b'l0/..', b'l2': b'l1/..'}
+
+        try:
+            os.makedirs('a/b')
+
+            with self.assertRaises(SFTPBadMessage):
+                await self._get_scripted(sftp, tree, links, 'a/b/dst')
+
+            self.assertTrue(os.path.islink('a/b/dst/l0'))
+            self.assertFalse(os.path.lexists('a/b/dst/l1'))
+            self.assertFalse(os.path.lexists('a/f'))
+        finally:
+            remove('srcdata a')
+
+    @unittest.skipUnless(sys.platform == 'win32',
+                         'drive letter names only apply on Windows')
+    @sftp_test
+    async def test_drive_letter_name(self, sftp): # pragma: cover only win32
+        """Names with a colon must be refused on Windows"""
+
+        tree = {b'src': [(b'C:x', FILEXFER_TYPE_REGULAR)]}
+
+        try:
+            # As a name inside a directory being downloaded
+            with self.assertRaises(SFTPBadMessage):
+                await self._get_scripted(sftp, tree, {})
+
+            self.assertEqual(os.listdir('dst'), [])
+
+            # As a top-level name used directly as the local path
+            with self.assertRaises(SFTPBadMessage):
+                await sftp.mget('src/*')
+        finally:
+            remove('srcdata dst')
+
+    @sftp_test
+    async def test_symlink_outside_requested_dir(self, sftp):
+        """Symlinks leading outside a requested directory must be rejected"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        regular = [(b'f', FILEXFER_TYPE_REGULAR)]
+        dup = [(b'x', FILEXFER_TYPE_SYMLINK), (b'x', FILEXFER_TYPE_DIRECTORY)]
+
+        tests = (
+            ('parent',  {b'src': dup, b'x': regular}, {b'x': b'..'}),
+            ('nested',  {b'src': [(b'sub', FILEXFER_TYPE_DIRECTORY)],
+                         b'sub': dup, b'x': regular}, {b'x': b'../..'}),
+            ('sibling', {b'src': dup, b'x': regular}, {b'x': b'../other'}))
+
+        for name, tree, links in tests:
+            with self.subTest(name):
+                try:
+                    os.makedirs('dst/other')
+
+                    with self.assertRaises(SFTPBadMessage):
+                        await self._get_scripted(sftp, tree, links)
+
+                    self.assertFalse(os.path.lexists('dst/f'))
+                    self.assertFalse(os.path.lexists('dst/other/f'))
+                finally:
+                    remove('srcdata dst')
+
+        with self.subTest('no local path'):
+            _, tree, links = tests[0]
+
+            _ScriptedSymlinkSFTPServer.tree = tree
+            _ScriptedSymlinkSFTPServer.links = links
+
+            try:
+                self._create_file('srcdata', 'attack')
+
+                with self.assertRaises(SFTPBadMessage):
+                    await sftp.get('src', recurse=True)
+
+                self.assertFalse(os.path.lexists('f'))
+            finally:
+                remove('srcdata src f')
+
+    @unittest.skipIf(sys.platform == 'win32', 'skip path limit test on Windows')
+    @sftp_test
+    async def test_symlink_escape_beyond_path_max(self, sftp):
+        """Symlinks must not escape when resolved paths are too long"""
+
+        levels = 17
+        tree = {}
+        links = {b'up': b'/'.join(levels * [b'..']), b'out': b'../../outside'}
+        parent = b'src'
+
+        # Each directory is sent again under a short name linked to it, so
+        # paths which are written remain short, but resolve to long ones
+        for i in range(levels):
+            name = b'%02d' % i + 240 * b'd'
+            alias = b's%02d' % i
+
+            tree[parent] = [(name, FILEXFER_TYPE_DIRECTORY),
+                            (alias, FILEXFER_TYPE_SYMLINK),
+                            (alias, FILEXFER_TYPE_DIRECTORY)]
+
+            links[alias] = name
+            parent = alias
+
+        tree[parent] = [(b'up', FILEXFER_TYPE_SYMLINK),
+                        (b'up', FILEXFER_TYPE_DIRECTORY)]
+        tree[b'up'] = [(b'out', FILEXFER_TYPE_SYMLINK),
+                       (b'out', FILEXFER_TYPE_DIRECTORY)]
+        tree[b'out'] = [(b'f', FILEXFER_TYPE_REGULAR)]
+
+        try:
+            os.mkdir('dst')
+            os.mkdir('outside')
+
+            with self.assertRaises(OSError) as exc:
+                await self._get_scripted(sftp, tree, links)
+
+            self.assertEqual(exc.exception.errno, errno.ENAMETOOLONG)
+            self.assertEqual(os.listdir('outside'), [])
+        finally:
+            remove('srcdata dst outside')
+
+    @sftp_test
+    async def test_glob_duplicate_symlink(self, sftp):
+        """Wildcard matches must not be written through earlier symlinks"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        _ScriptedSymlinkSFTPServer.tree = {
+            b'src': [(b'a', FILEXFER_TYPE_SYMLINK),
+                     (b'a', FILEXFER_TYPE_REGULAR)],
+            b'src2': [(b'd', FILEXFER_TYPE_SYMLINK),
+                      (b'd', FILEXFER_TYPE_DIRECTORY)],
+            b'd': [(b'other', FILEXFER_TYPE_REGULAR)]}
+
+        _ScriptedSymlinkSFTPServer.links = {b'a': b'other', b'd': b'.'}
+
+        for pattern in ('src/*', 'src2/*'):
+            for follow_symlinks in (False, True):
+                with self.subTest(pattern=pattern,
+                                  follow_symlinks=follow_symlinks):
+                    try:
+                        self._create_file('srcdata', 'attack')
+                        os.mkdir('dst')
+                        self._create_file('dst/other', 'orig')
+
+                        with self.assertRaises(SFTPBadMessage):
+                            await sftp.mget(pattern, 'dst', recurse=True,
+                                            follow_symlinks=follow_symlinks)
+
+                        with open('dst/other') as f:
+                            self.assertEqual(f.read(), 'orig')
+                    finally:
+                        remove('srcdata dst')
+
+    @sftp_test
+    async def test_symlink_within_requested_dir_allowed(self, sftp):
+        """Symlinks between parts of a requested directory are allowed"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        tree = {b'src': [(b'a', FILEXFER_TYPE_DIRECTORY),
+                         (b'b', FILEXFER_TYPE_DIRECTORY)],
+                b'a': [(b'f', FILEXFER_TYPE_REGULAR)],
+                b'b': [(b'l', FILEXFER_TYPE_SYMLINK)]}
+
+        try:
+            os.mkdir('dst')
+
+            await self._get_scripted(sftp, tree, {b'l': b'../a/f'})
+
+            self.assertTrue(os.path.islink('dst/src/b/l'))
+
+            with open('dst/src/b/l') as f:
+                self.assertEqual(f.read(), 'attack')
+        finally:
+            remove('srcdata dst')
+
+    @sftp_test
+    async def test_chained_symlink_within_dir_allowed(self, sftp):
+        """Chained symlinks which stay within the download dir are allowed"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        tree = {b'src': [(b'sub', FILEXFER_TYPE_DIRECTORY),
+                         (b's', FILEXFER_TYPE_SYMLINK),
+                         (b't', FILEXFER_TYPE_SYMLINK)],
+                b'sub': [(b'f', FILEXFER_TYPE_REGULAR)]}
+
+        links = {b's': b'./sub', b't': b's/..//sub/f'}
+
+        try:
+            await self._get_scripted(sftp, tree, links)
+
+            with open('dst/t') as f:
+                self.assertEqual(f.read(), 'attack')
+        finally:
+            remove('srcdata dst')
+
+
+class _TestSFTPPreexistingSymlink(_CheckSFTP):
+    """Tests for downloads into a tree containing existing symlinks
+
+       Symlinks already present under the download directory which
+       point outside of it should never be followed for names chosen
+       by the server. They should only be followed for a path the
+       caller explicitly requested when follow_symlinks is set.
+    """
+
+    @classmethod
+    async def start_server(cls):
+        """Start a standard SFTP server for the tests to use"""
+
+        return await cls.create_server(sftp_factory=True)
+
+    def _setup(self):
+        """Create a source tree and a destination with outside links"""
+
+        os.makedirs('src/dir')
+        self._create_file('src/file', 'attack')
+        self._create_file('src/dir/file', 'attack')
+
+        os.makedirs('dst/src')
+        os.mkdir('outdir')
+        self._create_file('outfile', 'orig')
+        os.symlink(os.path.join('..', '..', 'outdir'), 'dst/src/dir')
+        os.symlink(os.path.join('..', '..', 'outfile'), 'dst/src/file')
+
+    @sftp_test
+    async def test_preexisting_symlink_not_followed(self, sftp):
+        """Existing symlinks outside the download dir must not be followed"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            self._setup()
+
+            for name in ('file', 'dir'):
+                with self.subTest(name=name):
+                    with self.assertRaises(SFTPBadMessage):
+                        await sftp.get('src/' + name, 'dst/src',
+                                       recurse=True)
+
+            with open('outfile') as f:
+                self.assertEqual(f.read(), 'orig')
+
+            self.assertFalse(os.path.lexists('outdir/file'))
+        finally:
+            remove('src dst outdir outfile')
+
+    def _check_not_written(self):
+        """Confirm nothing was written through the outside links"""
+
+        with open('outfile') as f:
+            self.assertEqual(f.read(), 'orig')
+
+        self.assertFalse(os.path.lexists('outdir/file'))
+
+    def _check_written(self):
+        """Confirm files were written through the outside links"""
+
+        with open('outfile') as f:
+            self.assertEqual(f.read(), 'attack')
+
+        with open('outdir/file') as f:
+            self.assertEqual(f.read(), 'attack')
+
+    @sftp_test
+    async def test_server_name_not_followed(self, sftp):
+        """Names from a recursive get aren't followed outside download dir"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            self._setup()
+
+            with self.assertRaises(SFTPBadMessage):
+                await sftp.get('src', 'dst', recurse=True,
+                               follow_symlinks=True)
+
+            self._check_not_written()
+        finally:
+            remove('src dst outdir outfile')
+
+    @sftp_test
+    async def test_glob_match_not_followed(self, sftp):
+        """Names matched by a wildcard aren't followed outside download dir"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            self._setup()
+
+            for pattern in ('src/fil*', 'src/di*'):
+                with self.subTest(pattern=pattern):
+                    with self.assertRaises(SFTPBadMessage):
+                        await sftp.mget(pattern, 'dst/src', recurse=True,
+                                        follow_symlinks=True)
+
+            self._check_not_written()
+        finally:
+            remove('src dst outdir outfile')
+
+    @sftp_test
+    async def test_requested_path_followed(self, sftp):
+        """Explicitly requested paths are followed with follow_symlinks"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        for method in ('get', 'mget'):
+            with self.subTest(method=method):
+                try:
+                    self._setup()
+
+                    copy = getattr(sftp, method)
+
+                    await copy('src/file', 'dst/src', follow_symlinks=True)
+                    await copy('src/dir', 'dst/src', recurse=True,
+                               follow_symlinks=True)
+
+                    self._check_written()
+                finally:
+                    remove('src dst outdir outfile')
+
+    def _setup_inside(self, name, target):
+        """Create a source tree and a destination with an inside link"""
+
+        os.makedirs('src/dir')
+        self._create_file('src/file', 'new')
+        self._create_file('src/dir/file', 'new')
+
+        os.makedirs('dst/other')
+        self._create_file('dst/other/file', 'orig')
+
+        os.makedirs(os.path.dirname(name), exist_ok=True)
+        os.symlink(target, name)
+
+    def _check_inside(self, expected, name='dst/other/file'):
+        """Check the contents of a file an inside link leads to"""
+
+        with open(name) as f:
+            self.assertEqual(f.read(), expected)
+
+    @sftp_test
+    async def test_repeated_get(self, sftp):
+        """Symlinks from an earlier download must not be followed"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        for name, target in (('file', 'other'), ('dir', '.')):
+            with self.subTest(name=name):
+                try:
+                    os.mkdir('src')
+                    os.mkdir('dst')
+                    self._create_file('dst/other', 'orig')
+
+                    os.symlink(target, f'src/{name}')
+                    await sftp.get(f'src/{name}', 'dst', recurse=True)
+                    self.assertTrue(os.path.islink(f'dst/{name}'))
+                    remove(f'src/{name}')
+
+                    if name == 'dir':
+                        os.mkdir('src/dir')
+                        self._create_file('src/dir/other', 'attack')
+                    else:
+                        self._create_file('src/file', 'attack')
+
+                    with self.assertRaises(SFTPBadMessage):
+                        await sftp.get(f'src/{name}', 'dst', recurse=True)
+
+                    self._check_inside('orig', 'dst/other')
+                finally:
+                    remove('src dst')
+
+    @sftp_test
+    async def test_same_name_get(self, sftp):
+        """Symlinks from another path with the same name aren't followed"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.makedirs('src/a')
+            os.mkdir('src/b')
+            os.symlink('other', 'src/a/file')
+            self._create_file('src/b/file', 'attack')
+
+            os.mkdir('dst')
+            self._create_file('dst/other', 'orig')
+
+            with self.assertRaises(SFTPBadMessage):
+                await sftp.get(['src/a/file', 'src/b/file'], 'dst')
+
+            self._check_inside('orig', 'dst/other')
+        finally:
+            remove('src dst')
+
+    @sftp_test
+    async def test_inside_symlink_not_followed(self, sftp):
+        """Existing symlinks to unrequested files must not be followed"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        file_link = ('dst/file', 'other/file')
+        dir_link = ('dst/dir', 'other')
+        deep_link = ('dst/src/dir', '../other')
+
+        tests = (
+            (file_link, sftp.get,  'src/file', False),
+            (file_link, sftp.mget, 'src/fil*', False),
+            (file_link, sftp.mget, 'src/fil*', True),
+            (dir_link,  sftp.get,  'src/dir',  False),
+            (dir_link,  sftp.mget, 'src/di*',  False),
+            (dir_link,  sftp.mget, 'src/di*',  True),
+            (deep_link, sftp.get,  'src',      False),
+            (deep_link, sftp.get,  'src',      True))
+
+        for link, func, path, follow_symlinks in tests:
+            with self.subTest(link=link, path=path,
+                              follow_symlinks=follow_symlinks):
+                try:
+                    self._setup_inside(link[0], os.path.join(
+                        *link[1].split('/')))
+
+                    with self.assertRaises(SFTPBadMessage):
+                        await func(path, 'dst', recurse=True,
+                                   follow_symlinks=follow_symlinks)
+
+                    self._check_inside('orig')
+                finally:
+                    remove('src dst')
+
+    @sftp_test
+    async def test_inside_symlink_followed(self, sftp):
+        """Existing symlinks are followed when explicitly requested"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        file_link = ('dst/file', 'other/file')
+        dir_link = ('dst/dir', 'other')
+        root_link = ('dst/root', 'other')
+
+        tests = (
+            (file_link, 'src/file',  'dst/file', False),
+            (file_link, 'src/file',  'dst',      True),
+            (dir_link,  'src/dir',   'dst',      True),
+            (root_link, 'src/file',  'dst/root', False),
+            (root_link, 'src/dir/.', 'dst/root', False))
+
+        for link, path, dst, follow_symlinks in tests:
+            with self.subTest(path=path, dst=dst,
+                              follow_symlinks=follow_symlinks):
+                try:
+                    self._setup_inside(link[0], os.path.join(
+                        *link[1].split('/')))
+
+                    await sftp.get(path, dst, recurse=True,
+                                   follow_symlinks=follow_symlinks)
+
+                    self._check_inside('new')
+                finally:
+                    remove('src dst')
+
+    @sftp_test
+    async def test_symlink_inside_requested_dir_followed(self, sftp):
+        """Existing symlinks within a requested directory are followed"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.makedirs('dst/src/real')
+            self._setup_inside('dst/src/dir', 'real')
+
+            await sftp.get('src', 'dst', recurse=True)
+
+            self.assertTrue(os.path.islink('dst/src/dir'))
+            self._check_inside('new', 'dst/src/real/file')
+        finally:
+            remove('src dst')

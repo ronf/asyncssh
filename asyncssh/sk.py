@@ -1,4 +1,4 @@
-# Copyright (c) 2019-2025 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2019-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -25,7 +25,7 @@ import ctypes
 from hashlib import sha256
 import hmac
 import time
-from typing import Callable, List, Mapping, NoReturn, Optional
+from typing import Any, Callable, List, Mapping, Optional
 from typing import Sequence, Tuple, TypeVar, cast
 
 
@@ -39,6 +39,9 @@ _dummy_hash = 32 * b'\0'
 
 # Flags
 SSH_SK_USER_PRESENCE_REQD = 0x01
+SSH_SK_USER_VERIFICATION_REQD = 0x04
+SSH_SK_ATTESTED_CRED_DATA = 0x40
+SSH_SK_EXTENSION_DATA = 0x80
 
 # Algorithms
 SSH_SK_ECDSA = -7
@@ -56,7 +59,7 @@ def _decode_public_key(alg: int, public_key: Mapping[int, object]) -> bytes:
         return  b'\x04' + result + cast(bytes, public_key[-3])
 
 
-def _verify_rp_id(_rp_id: str, _origin: str):
+def _verify_rp_id(_rp_id: str, _origin: str) -> bool:
     """Allow any relying party name -- SSH encodes the application here"""
 
     return True
@@ -101,7 +104,8 @@ def _ctap2_enroll(dev: 'CtapHidDevice', alg: int, application: str,
 
     rp = {'id': application, 'name': application}
     user_cred = {'id': user.encode('utf-8'), 'name': user}
-    key_params = [{'type': 'public-key', 'alg': alg}]
+    key_params: List[Mapping[str, object]] = \
+        [{'type': 'public-key', 'alg': alg}]
     options = {'rk': resident}
 
     pin_protocol: Optional[PinProtocolV1]
@@ -120,8 +124,8 @@ def _ctap2_enroll(dev: 'CtapHidDevice', alg: int, application: str,
                                  options=options, pin_uv_param=pin_auth,
                                  pin_uv_protocol=pin_version)
     cdata = cred.auth_data.credential_data
+    assert cdata is not None
 
-    # pylint: disable=no-member
     return _decode_public_key(alg, cdata.public_key), cdata.credential_id
 
 
@@ -142,7 +146,6 @@ def _win_enroll(alg: int, application: str, user: str) -> Tuple[bytes, bytes]:
     response = result.response
     cdata = response.attestation_object.auth_data.credential_data
 
-    # pylint: disable=no-member
     return _decode_public_key(alg, cdata.public_key), cdata.credential_id
 
 
@@ -207,12 +210,12 @@ def _win_sign(data: bytes, application: str,
            response.signature, bytes(response.client_data)
 
 
-def sk_webauthn_prefix(data: bytes, application: str) -> bytes:
+def sk_webauthn_prefix(data: bytes, origin: bytes) -> bytes:
     """Calculate a WebAuthn request prefix"""
 
     return b'{"type":"webauthn.get","challenge":"' + \
            urlsafe_b64encode(data).rstrip(b'=') + b'","origin":"' + \
-           application.encode('utf-8') + b'"'
+           origin + b'"'
 
 
 def sk_enroll(alg: int, application: str, user: str, pin: Optional[str],
@@ -255,7 +258,7 @@ def sk_sign(data: bytes, application: str, key_handle: bytes, flags: int,
         return _win_sign(data, application, key_handle)
 
     if is_webauthn:
-        data = sk_webauthn_prefix(data, application) + b'}'
+        data = sk_webauthn_prefix(data, application.encode('utf-8')) + b'}'
 
     message_hash = sha256(data).digest()
 
@@ -295,7 +298,8 @@ def sk_get_resident(application: str, user: Optional[str],
             ctap2 = Ctap2(dev)
 
             pin_protocol = PinProtocolV1()
-            pin_token = ClientPin(ctap2, pin_protocol).get_pin_token(pin)
+            pin_token = ClientPin(ctap2, pin_protocol).get_pin_token(
+                pin, ClientPin.PERMISSION.CREDENTIAL_MGMT)
             cred_mgmt = CredentialManagement(ctap2, pin_protocol, pin_token)
 
             for cred in cred_mgmt.enumerate_creds(app_hash):
@@ -344,7 +348,7 @@ try:
 except (ImportError, OSError, AttributeError): # pragma: no cover
     sk_available = False
 
-    def _sk_not_available(*args: object, **kwargs: object) -> NoReturn:
+    def _sk_not_available(*args: object, **kwargs: object) -> Any:
         """Report that security key support is unavailable"""
 
         raise ValueError('Security key support not available')

@@ -48,7 +48,7 @@ This can be done with the following code from inside an async function:
      conn.close()
      await conn.wait_closed()
 
-Only stdout is referenced this example, but output on stderr is also
+Only stdout is referenced in this example, but output on stderr is also
 collected as another attribute in the returned :class:`SSHCompletedProcess`
 object.
 
@@ -157,7 +157,7 @@ and the output written to '/tmp/stdout' should contain the reversed lines
       :start-line: 22
 
 The ``stdin``, ``stdout``, and ``stderr`` arguments support redirecting
-to a variety of locations include local files, pipes, and sockets as
+to a variety of locations including local files, pipes, and sockets as
 well as :class:`SSHReader` or :class:`SSHWriter` objects associated with
 other remote SSH processes. Here's an example of piping stdout from a
 local process to a remote process:
@@ -391,7 +391,7 @@ of the original file name when performing the copy. For instance:
 
       await asyncssh.scp('example.txt', 'localhost:example2.txt')
 
-If the destination path refers to a directory, the origin file name
+If the destination path refers to a directory, the original file name
 will be preserved, but it will be copied into the requested directory.
 
 Wild card patterns are also supported on local source paths. For instance,
@@ -516,7 +516,7 @@ Serving multiple clients
 
 The following is a slightly more complicated example showing how a
 server can manage multiple simultaneous clients. It implements a
-basic chat service, where clients can send messages to one other.
+basic chat service, where clients can send messages to one another.
 
    .. include:: ../examples/chat_server.py
       :literal:

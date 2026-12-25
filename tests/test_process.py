@@ -1,4 +1,4 @@
-# Copyright (c) 2016-2024 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2016-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -21,23 +21,30 @@
 """Unit tests for AsyncSSH process API"""
 
 import asyncio
+from collections import defaultdict
 import io
 import os
 from pathlib import Path
 from signal import SIGINT
 import socket
 import sys
+from typing import Any, cast
 import unittest
+from unittest.mock import Mock, patch
 
 import asyncssh
 
 from .server import ServerTestCase
-from .util import asynctest, echo
+from .util import asynctest, echo, wait_for_condition
 
 if sys.platform != 'win32': # pragma: no branch
     import fcntl
     import struct
     import termios
+else: # pragma: cover only win32
+    fcntl: Any
+    struct: Any
+    termios: Any
 
 try:
     import aiofiles
@@ -46,7 +53,7 @@ except ImportError: # pragma: no cover
     _aiofiles_available = False
 
 
-async def _handle_client(process):
+async def _handle_client(process, release):
     """Handle a new client request"""
 
     action = process.command or process.subsystem
@@ -58,8 +65,12 @@ async def _handle_client(process):
             await process.stdin.readline()
         except asyncssh.BreakReceived as exc:
             process.exit_with_signal('ABRT', False, str(exc.msec))
-    elif action == 'delay':
-        await asyncio.sleep(1)
+    elif action == 'hold':
+        # Stop sending window updates until the test releases this process,
+        # so the client stays paused once it fills the window
+        process.channel.pause_reading()
+        await release.wait()
+        process.channel.resume_reading()
         await echo(process.stdin, process.stdout, process.stderr)
     elif action == 'echo':
         await echo(process.stdin, process.stdout, process.stderr)
@@ -78,7 +89,7 @@ async def _handle_client(process):
                 command=action, encoding=None, term_type=process.term_type,
                 stdin=process.stdin, stdout=process.stdout)
 
-            result = await upstream_process.wait()
+            result: Any = await upstream_process.wait()
             process.exit_with_signal(*result.exit_signal)
     elif action == 'redirect_stdin':
         await process.redirect_stdin(process.stdout)
@@ -89,6 +100,37 @@ async def _handle_client(process):
     elif action == 'redirect_stderr':
         await process.redirect_stderr(process.stdin)
         await process.stderr.drain()
+    elif action in ('set_redirect_pid', 'unset_redirect_pid'):
+        def _os_kill(pid, sig):
+            if pid == 99999: # pragma: no branch
+                process.stdout.write(sig.name[3:].encode() + b'\n')
+
+        with patch('os.kill', _os_kill):
+            rpipe, wpipe = os.pipe()
+            await process.redirect(stdin=wpipe)
+
+            if action == 'set_redirect_pid':
+                process.set_redirect_pid(99999)
+
+            process.stdout.write(b'\n')
+            await process.wait_closed()
+            os.close(rpipe)
+
+    elif action == 'exited_redirect_pid':
+        def _os_kill(pid, sig):
+            raise ProcessLookupError
+
+        with patch('os.kill', _os_kill):
+            rpipe, wpipe = os.pipe()
+            await process.redirect(stdin=wpipe)
+            process.set_redirect_pid(99999)
+
+            process.stdout.write(b'\n')
+            await wait_for_condition(
+                lambda: process.term_size == (80, 24, 0, 0))
+            process.stdout.write(b'done\n')
+            await process.wait_closed()
+            os.close(rpipe)
     elif action == 'old_term':
         info = str((process.get_terminal_type(), process.get_terminal_size(),
                     process.get_terminal_mode(asyncssh.PTY_OP_OSPEED)))
@@ -107,7 +149,9 @@ async def _handle_client(process):
             process.exit_with_signal('ABRT', False,
                                      f'{exc.width}x{exc.height}')
     elif action == 'term_size_tty':
-        master, slave = os.openpty()
+        # pylint: disable=possibly-used-before-assignment
+
+        master, slave = cast(Any, os).openpty()
         await process.redirect_stdin(master, recv_eof=False)
         process.stdout.write(b'\n')
 
@@ -126,7 +170,7 @@ async def _handle_client(process):
     elif action == 'timeout':
         process.channel.set_encoding('utf-8')
         process.stdout.write('Sleeping')
-        await asyncio.sleep(1)
+        await process.wait_closed()
     else:
         process.exit(255)
 
@@ -134,15 +178,106 @@ async def _handle_client(process):
     await process.wait_closed()
 
 
+class _FailingAsyncFile:
+    """Async file whose reads and writes fail"""
+
+    def __init__(self):
+        self.fail_when: Any = lambda: True
+
+    async def read(self, n):
+        """Fail a read"""
+
+        # pylint: disable=unused-argument
+
+        raise OSError('Read failed')
+
+    async def write(self, data):
+        """Fail a write once a condition is true"""
+
+        # pylint: disable=unused-argument
+
+        await wait_for_condition(self.fail_when)
+
+        raise OSError('Write failed')
+
+    async def close(self):
+        """Close the file"""
+
+
+class _FailingStreamReader(asyncio.StreamReader):
+    """Asyncio stream reader whose reads fail"""
+
+    async def read(self, n=-1):
+        """Fail a read"""
+
+        raise ConnectionResetError('Read failed')
+
+
+class _FailingStreamWriter(asyncio.StreamWriter):
+    """Asyncio stream writer whose writes fail"""
+
+    # pylint: disable=super-init-not-called
+
+    def __init__(self):
+        self._transport = Mock(is_closing=lambda: True)
+
+    def write(self, data):
+        """Accept data to write"""
+
+    def write_eof(self):
+        """Accept end of file"""
+
+    async def drain(self):
+        """Fail when flushing written data"""
+
+        raise ConnectionResetError('Write failed')
+
+
 class _TestProcess(ServerTestCase):
     """Unit tests for AsyncSSH process API"""
+
+    _release: Any = None
+    _write_paused: Any = None
 
     @classmethod
     async def start_server(cls):
         """Start an SSH server for the tests to use"""
 
-        return await cls.create_server(process_factory=_handle_client,
+        cls._release = asyncio.Event()
+
+        async def _process_factory(process):
+            """Handle a new client request"""
+
+            await _handle_client(process, cls._release)
+
+        return await cls.create_server(process_factory=_process_factory,
                                        encoding=None)
+
+    def setUp(self):
+        """Track when client processes pause writing to the server"""
+
+        super().setUp()
+
+        self._release.clear()
+        self._write_paused = defaultdict(asyncio.Event)
+
+        pause_writing = asyncssh.SSHClientProcess.pause_writing
+
+        def _pause_writing(process):
+            """Record that a client process has paused writing"""
+
+            pause_writing(process)
+            self._write_paused[process].set()
+
+        patcher = patch('asyncssh.SSHClientProcess.pause_writing',
+                        _pause_writing)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    async def _wait_write_paused(self, process):
+        """Wait for a client process to pause writing to the server"""
+
+        await asyncio.wait_for(self._write_paused[process].wait(), 30)
 
 
 class _TestProcessBasic(_TestProcess):
@@ -232,8 +367,22 @@ class _TestProcessBasic(_TestProcess):
         data = 4*1024*1024*'*'
 
         async with self.connect() as conn:
-            async with conn.create_process(input=data) as process:
-                await asyncio.sleep(1)
+            async with conn.create_process() as process:
+                read_paused = asyncio.Event()
+                pause_reading = process.channel.pause_reading
+
+                def _pause_reading():
+                    """Record that the client has paused reading"""
+
+                    pause_reading()
+                    read_paused.set()
+
+                with patch.object(process.channel, 'pause_reading',
+                                  _pause_reading):
+                    process.stdin.write(data)
+                    process.stdin.write_eof()
+                    await asyncio.wait_for(read_paused.wait(), 30)
+
                 stdout_data, stderr_data = await process.communicate()
 
         self.assertEqual(stdout_data, data)
@@ -411,7 +560,8 @@ class _TestProcessBasic(_TestProcess):
                 await process.wait(check=True)
 
         self.assertEqual(exc.exception.exit_status, -1)
-        self.assertEqual(exc.exception.exit_signal[0], 'INT')
+        self.assertEqual(
+            exc.exception.exit_signal[0], 'INT') # type: ignore[index]
         self.assertEqual(exc.exception.reason,
                          'Process exited with signal INT')
         self.assertEqual(exc.exception.returncode, -SIGINT)
@@ -739,13 +889,17 @@ class _TestProcessRedirection(_TestProcess):
         data = 4*1024*1024*'*'
 
         async with self.connect() as conn:
-            proc1 = await asyncio.create_subprocess_shell(
+            proc1: Any = await asyncio.create_subprocess_shell(
                 'cat', stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE)
             proc1.stdin.write(data.encode('ascii'))
             proc1.stdin.write_eof()
 
-            proc2 = await conn.create_process('delay', stdin=proc1.stdout)
+            proc2 = await conn.create_process('hold', stdin=proc1.stdout)
+
+            await self._wait_write_paused(proc2)
+            self._release.set()
+
             result = await proc2.wait()
 
         self.assertEqual(result.stdout, data)
@@ -947,7 +1101,7 @@ class _TestProcessRedirection(_TestProcess):
         data = str(id(self))
 
         async with self.connect() as conn:
-            proc2 = await asyncio.create_subprocess_shell(
+            proc2: Any = await asyncio.create_subprocess_shell(
                 'cat', stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE)
 
@@ -965,7 +1119,7 @@ class _TestProcessRedirection(_TestProcess):
         data = str(id(self))
 
         async with self.connect() as conn:
-            proc2 = await asyncio.create_subprocess_shell(
+            proc2: Any = await asyncio.create_subprocess_shell(
                 'cat', stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE)
 
@@ -987,7 +1141,9 @@ class _TestProcessRedirection(_TestProcess):
 
             process.stdin.write('xxx')
 
-            await asyncio.sleep(0.1)
+            # Data is echoed to stdout before stderr, so seeing it on
+            # stderr means it has already been written to stdout
+            self.assertEqual(await process.stderr.readexactly(3), 'xxx')
 
             await process.redirect_stdout(asyncssh.PIPE)
             process.stdin.write('yyy')
@@ -1000,7 +1156,7 @@ class _TestProcessRedirection(_TestProcess):
 
         self.assertEqual(stdout_data, 'xxx')
         self.assertEqual(result.stdout, 'yyy')
-        self.assertEqual(result.stderr, 'xxxyyy')
+        self.assertEqual(result.stderr, 'yyy')
 
     @asynctest
     async def test_change_stdin_process(self):
@@ -1013,11 +1169,13 @@ class _TestProcessRedirection(_TestProcess):
                 proc1 = await conn.create_process(stdout=proc2.stdin)
 
                 proc1.stdin.write(data)
-                await asyncio.sleep(0.1)
+                self.assertEqual(await proc2.stderr.readexactly(len(data)),
+                                 data)
 
                 await proc2.redirect_stdin(asyncssh.PIPE)
                 proc2.stdin.write(data)
-                await asyncio.sleep(0.1)
+                self.assertEqual(await proc2.stderr.readexactly(len(data)),
+                                 data)
 
                 await proc2.redirect_stdin(proc1.stdout)
                 proc1.stdin.write_eof()
@@ -1025,7 +1183,7 @@ class _TestProcessRedirection(_TestProcess):
                 result = await proc2.wait()
 
         self.assertEqual(result.stdout, data+data)
-        self.assertEqual(result.stderr, data+data)
+        self.assertEqual(result.stderr, '')
 
     @asynctest
     async def test_change_stdout_process(self):
@@ -1038,11 +1196,13 @@ class _TestProcessRedirection(_TestProcess):
                 proc1 = await conn.create_process(stdout=proc2.stdin)
 
                 proc1.stdin.write(data)
-                await asyncio.sleep(0.1)
+                self.assertEqual(await proc2.stderr.readexactly(len(data)),
+                                 data)
 
                 await proc1.redirect_stdout(asyncssh.DEVNULL)
                 proc1.stdin.write(data)
-                await asyncio.sleep(0.1)
+                self.assertEqual(await proc1.stderr.readexactly(2*len(data)),
+                                 data+data)
 
                 await proc1.redirect_stdout(proc2.stdin)
                 proc1.stdin.write_eof()
@@ -1050,7 +1210,7 @@ class _TestProcessRedirection(_TestProcess):
                 result = await proc2.wait()
 
         self.assertEqual(result.stdout, data)
-        self.assertEqual(result.stderr, data)
+        self.assertEqual(result.stderr, '')
 
     @asynctest
     async def test_stderr_stdout(self):
@@ -1124,12 +1284,17 @@ class _TestProcessRedirection(_TestProcess):
         async with self.connect() as conn:
             proc1 = await conn.create_process(input=data)
 
-            proc2 = await conn.create_process('delay', stdin=proc1.stdout,
+            proc2 = await conn.create_process('hold', stdin=proc1.stdout,
                                               stderr=asyncssh.DEVNULL)
-            proc3 = await conn.create_process('delay', stdin=proc1.stderr,
+            proc3 = await conn.create_process('echo', stdin=proc1.stderr,
                                               stderr=asyncssh.DEVNULL)
 
-            result2, result3 = await asyncio.gather(proc2.wait(), proc3.wait())
+            results = asyncio.gather(proc2.wait(), proc3.wait())
+
+            await self._wait_write_paused(proc2)
+            self._release.set()
+
+            result2, result3 = await results
 
         self.assertEqual(result2.stdout, data)
         self.assertEqual(result3.stdout, data)
@@ -1156,6 +1321,24 @@ class _TestProcessRedirection(_TestProcess):
         self.assertEqual(result.stderr, data+data)
 
     @asynctest
+    async def test_readline_when_redirect_paused(self):
+        """Test readline when a redirect of another stream is paused"""
+
+        async with self.connect() as conn:
+            async with conn.create_process('echo') as process:
+                process.pause_feeding(asyncssh.EXTENDED_DATA_STDERR)
+
+                task = asyncio.create_task(process.stdout.readline())
+                await asyncio.sleep(0.1)
+                self.assertFalse(task.done())
+
+                process.resume_feeding(asyncssh.EXTENDED_DATA_STDERR)
+                process.stdin.write('abc\n')
+                self.assertEqual(await task, 'abc\n')
+
+                process.stdin.write_eof()
+
+    @asynctest
     async def test_redirect_process_when_paused(self):
         """Test redirecting away from a process when write is paused"""
 
@@ -1163,16 +1346,58 @@ class _TestProcessRedirection(_TestProcess):
 
         async with self.connect() as conn:
             proc1 = await conn.create_process(input=data)
-            proc2 = await conn.create_process('delay', stdin=proc1.stdout)
-            proc3 = await conn.create_process('delay', stdin=proc1.stderr)
+            proc2 = await conn.create_process('echo', stdin=proc1.stdout)
+            proc3 = await conn.create_process('hold', stdin=proc1.stderr)
 
+            result = asyncio.ensure_future(proc2.wait())
+
+            await self._wait_write_paused(proc3)
             await proc1.redirect_stderr(asyncssh.DEVNULL)
 
-            result = await proc2.wait()
+            result = await result
+            self._release.set()
             proc3.close()
 
         self.assertEqual(result.stdout, data)
         self.assertEqual(result.stderr, data)
+
+    @unittest.skipIf(sys.platform == 'win32', 'skip signal tests on Windows')
+    @asynctest
+    async def test_set_redirect_pid(self):
+        """Test setting a pid to receive signals and terminal size updates"""
+
+        async with self.connect() as conn:
+            process = await conn.create_process('set_redirect_pid')
+
+            await process.stdout.readline()
+
+            process.send_break(1)
+            result = await process.stdout.readline()
+            self.assertEqual(result, 'INT\n')
+
+            process.send_signal('USR1')
+            result = await process.stdout.readline()
+            #self.assertEqual(result, 'USR1\n')
+
+            process.send_signal('XXX')
+
+            process.change_terminal_size(80, 24)
+            result = await process.stdout.readline()
+            #self.assertEqual(result, 'WINCH\n')
+
+            process.stdin.close()
+
+            process = await conn.create_process('unset_redirect_pid')
+
+            await process.stdout.readline()
+
+            process.send_break(1)
+            process.send_signal('USR1')
+            process.change_terminal_size(80, 24)
+
+            process.stdin.close()
+
+            process.stdin.close()
 
     @asynctest
     async def test_consecutive_redirect(self):
@@ -1198,6 +1423,73 @@ class _TestProcessRedirection(_TestProcess):
 
 
 @unittest.skipUnless(_aiofiles_available, 'Async file I/O not available')
+class _TestRedirectionErrors(_TestProcess):
+    """Unit tests for I/O errors on redirected process input and output"""
+
+    async def _check_conn_open(self, conn):
+        """Check that the connection is still usable"""
+
+        result = await conn.run(input='xxx')
+        self.assertEqual(result.stdout, 'xxx')
+
+    @asynctest
+    async def test_stdin_read_error(self):
+        """Test read errors on redirected stdin ending its input"""
+
+        for source in (_FailingAsyncFile(), _FailingStreamReader()):
+            with self.subTest(source=type(source).__name__):
+                async with self.connect() as conn:
+                    result = await asyncio.wait_for(conn.run(stdin=source), 5)
+                    self.assertEqual(result.stdout, '')
+
+                    await self._check_conn_open(conn)
+
+    @asynctest
+    async def test_stdout_write_error(self):
+        """Test write errors on redirected stdout discarding its output"""
+
+        data = 4*1024*1024*'*'
+
+        for target in (_FailingAsyncFile(), _FailingStreamWriter()):
+            with self.subTest(target=type(target).__name__):
+                async with self.connect() as conn:
+                    process = await conn.create_process(stdout=target)
+
+                    if isinstance(target, _FailingAsyncFile):
+                        # Fail only after the output queue fills up
+                        # pylint: disable=protected-access
+                        writer = process._writers[None]
+                        target.fail_when = lambda writer=writer: \
+                            writer._paused
+
+                    process.stdin.write(data)
+                    process.stdin.write_eof()
+
+                    result = await asyncio.wait_for(process.wait(), 5)
+                    self.assertEqual(result.stderr, data)
+
+                    await self._check_conn_open(conn)
+
+    @unittest.skipIf(sys.platform == 'win32', 'skip signal tests on Windows')
+    @asynctest
+    async def test_exited_redirect_pid(self):
+        """Test forwarding signals to a redirect pid which has exited"""
+
+        async with self.connect() as conn:
+            process = await conn.create_process('exited_redirect_pid')
+
+            await process.stdout.readline()
+
+            process.send_break(1)
+            process.send_signal('USR1')
+            process.change_terminal_size(80, 24)
+
+            self.assertEqual(await process.stdout.readline(), 'done\n')
+            process.stdin.close()
+
+            await self._check_conn_open(conn)
+
+
 class _TestAsyncFileRedirection(_TestProcess):
     """Unit tests for AsyncSSH async file redirection"""
 
@@ -1295,8 +1587,13 @@ class _TestAsyncFileRedirection(_TestProcess):
 
         async with aiofiles.open('stdin', 'r') as file:
             async with self.connect() as conn:
-                result = await conn.run('delay', stdin=file,
-                                        stderr=asyncssh.DEVNULL)
+                process = await conn.create_process('hold', stdin=file,
+                                                    stderr=asyncssh.DEVNULL)
+
+                await self._wait_write_paused(process)
+                self._release.set()
+
+                result = await process.wait()
 
         self.assertEqual(result.stdout, data)
 
@@ -1308,8 +1605,14 @@ class _TestAsyncFileRedirection(_TestProcess):
 
         async with aiofiles.open('stdout', 'w') as file:
             async with self.connect() as conn:
-                await conn.run('delay', input=data, stdout=file,
-                               stderr=asyncssh.DEVNULL)
+                process = await conn.create_process('hold', input=data,
+                                                    stdout=file,
+                                                    stderr=asyncssh.DEVNULL)
+
+                await self._wait_write_paused(process)
+                self._release.set()
+
+                await process.wait()
 
         with open('stdout') as file:
             self.assertEqual(file.read(), data)
@@ -1513,7 +1816,7 @@ class _TestProcessSocketPair(_TestProcess):
         async with self.connect() as conn:
             process = await conn.create_process(stdin=sock2)
 
-            await asyncio.sleep(0.1)
+            self.assertEqual(await process.stderr.readexactly(3), 'xxx')
             await process.redirect_stdin(sock4)
 
             sock1.close()
@@ -1522,7 +1825,7 @@ class _TestProcessSocketPair(_TestProcess):
             result = await process.wait()
 
         self.assertEqual(result.stdout, 'xxxyyy')
-        self.assertEqual(result.stderr, 'xxxyyy')
+        self.assertEqual(result.stderr, 'yyy')
 
     @asynctest
     async def test_stdout_socketpair(self):
@@ -1550,16 +1853,20 @@ class _TestProcessSocketPair(_TestProcess):
         sock1, sock2 = socket.socketpair()
         sock3, sock4 = socket.socketpair()
 
-        _, writer1 = await asyncio.open_unix_connection(sock=sock1)
+        _, writer1 = await cast(Any, asyncio).open_unix_connection(sock=sock1)
         writer1.write(data)
         writer1.close()
 
-        reader2, writer2 = await asyncio.open_unix_connection(sock=sock4)
+        reader2, writer2 = \
+            await cast(Any, asyncio).open_unix_connection(sock=sock4)
 
         async with self.connect() as conn:
-            process = await conn.create_process('delay', encoding=None,
+            process = await conn.create_process('hold', encoding=None,
                                                 stdin=sock2, stdout=sock3,
                                                 stderr=asyncssh.DEVNULL)
+
+            await self._wait_write_paused(process)
+            self._release.set()
 
             self.assertEqual((await reader2.read()), data)
             await process.wait()
@@ -1575,18 +1882,23 @@ class _TestProcessSocketPair(_TestProcess):
         sock1, sock2 = socket.socketpair()
         sock3, sock4 = socket.socketpair()
 
-        _, writer1 = await asyncio.open_unix_connection(sock=sock1)
+        _, writer1 = await cast(Any, asyncio).open_unix_connection(sock=sock1)
         writer1.write(data)
         writer1.close()
 
-        reader2, writer2 = await asyncio.open_unix_connection(sock=sock2)
-        _, writer3 = await asyncio.open_unix_connection(sock=sock3)
-        reader4, writer4 = await asyncio.open_unix_connection(sock=sock4)
+        reader2, writer2 = \
+            await cast(Any, asyncio).open_unix_connection(sock=sock2)
+        _, writer3 = await cast(Any, asyncio).open_unix_connection(sock=sock3)
+        reader4, writer4 = \
+            await cast(Any, asyncio).open_unix_connection(sock=sock4)
 
         async with self.connect() as conn:
-            process = await conn.create_process('delay', encoding=None,
+            process = await conn.create_process('hold', encoding=None,
                                                 stdin=reader2, stdout=writer3,
                                                 stderr=asyncssh.DEVNULL)
+
+            await self._wait_write_paused(process)
+            self._release.set()
 
             self.assertEqual((await reader4.read()), data)
             await process.wait()

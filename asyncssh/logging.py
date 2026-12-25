@@ -1,4 +1,4 @@
-# Copyright (c) 2013-2024 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2013-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -22,14 +22,21 @@
 """Logging functions"""
 
 import logging
-from typing import MutableMapping, Optional, Tuple, Union, cast
+from typing import TYPE_CHECKING, Any, MutableMapping, Optional, Tuple
+from typing import Union, cast
+
+
+if TYPE_CHECKING:
+    _LoggerAdapter = logging.LoggerAdapter[logging.Logger]
+else:
+    _LoggerAdapter = logging.LoggerAdapter
 
 
 _LogArg = object
 _ObjDict = MutableMapping[str, object]
 
 
-class SSHLogger(logging.LoggerAdapter):
+class SSHLogger(_LoggerAdapter):
     """Adapter to add context to AsyncSSH log messages"""
 
     _debug_level = 1
@@ -58,8 +65,12 @@ class SSHLogger(logging.LoggerAdapter):
 
         return type(self)(self._logger, child, self._extend_context(context))
 
-    def log(self, level: int, msg: object, *args, **kwargs) -> None:
+    def log(self, level: int, msg: object, *args: object,
+            **kwargs: Any) -> None:
         """Log a message to the underlying logger"""
+
+        if not self.isEnabledFor(level):
+            return
 
         def _item_text(item: _LogArg) -> str:
             """Convert a list item to text"""
@@ -178,7 +189,7 @@ def set_log_level(level: Union[int, str]) -> None:
     """Set the AsyncSSH log level
 
        This function sets the log level of the AsyncSSH logger. It
-       defaults to `'NOTSET`', meaning that it will track the debug
+       defaults to ``'NOTSET``', meaning that it will track the debug
        level set on the root Python logger.
 
        For additional control over the level of debug logging, see the
@@ -197,7 +208,7 @@ def set_sftp_log_level(level: Union[int, str]) -> None:
     """Set the AsyncSSH SFTP/SCP log level
 
        This function sets the log level of the AsyncSSH SFTP/SCP logger.
-       It defaults to `'NOTSET`', meaning that it will track the debug
+       It defaults to ``'NOTSET``', meaning that it will track the debug
        level set on the main AsyncSSH logger.
 
        For additional control over the level of debug logging, see the
