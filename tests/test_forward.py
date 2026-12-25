@@ -30,11 +30,14 @@ import socket
 import sys
 import unittest
 
-from typing import Any, cast
+from typing import Any, Set, cast
 from unittest.mock import Mock, patch
 
 import asyncssh
-from asyncssh.forward import SSHLocalForwarder
+from asyncssh.constants import OPEN_CONNECT_FAILED
+from asyncssh.forward import SSHForwarder, SSHLocalForwarder
+from asyncssh.forward import SSHLocalPathForwarder, SSHLocalPortForwarder
+from asyncssh.forward import forward_tracked_remote_port
 from asyncssh.listener import _bind_tcp_local_listeners
 from asyncssh.misc import maybe_wait_closed, write_file
 from asyncssh.packet import String, UInt32
@@ -94,6 +97,167 @@ async def _async_runtime_error(_reader, _writer):
     """Raise a runtime error"""
 
     raise RuntimeError('Async internal error')
+
+
+_REQUEST = b'request\n'
+_RESPONSE = b'a distinctly different response\n'
+
+
+async def _reply(reader, writer):
+    """Answer a request with a response which is not an echo of it"""
+
+    await reader.readline()
+
+    writer.write(_RESPONSE)
+    await writer.drain()
+
+    writer.close()
+    await maybe_wait_closed(writer)
+
+
+class _Recorder:
+    """Mixin which records a tracker's lifecycle and forwarded bytes"""
+
+    def __init__(self):
+        self.events = []
+        self.local = b''
+        self.remote = b''
+        self.lost = asyncio.Event()
+
+    def connection_lost(self, exc):
+        """Record the connection closing"""
+
+        self.events.append(('lost', exc))
+        self.lost.set()
+
+    def forward_local_bytes(self, data):
+        """Record bytes generated on the local host"""
+
+        self.local += data
+
+    def forward_remote_bytes(self, data):
+        """Record bytes received over SSH"""
+
+        self.remote += data
+
+    def kinds(self):
+        """Return the kinds of events recorded, in order"""
+
+        return [event[0] for event in self.events]
+
+
+class _PortRecorder(_Recorder, asyncssh.SSHPortForwardTracker):
+    """Port tracker which records its lifecycle and forwarded bytes"""
+
+    def connection_made(self, forwarder, orig_host, orig_port):
+        """Record the new connection"""
+
+        self.events.append(('made', forwarder, orig_host, orig_port))
+
+
+class _PathRecorder(_Recorder, asyncssh.SSHPathForwardTracker):
+    """Path tracker which records its lifecycle and forwarded bytes"""
+
+    def connection_made(self, forwarder):
+        """Record the new connection"""
+
+        self.events.append(('made', forwarder))
+
+
+class _PortCloser(_PortRecorder):
+    """Port tracker which closes the forwarder as soon as it's made"""
+
+    def connection_made(self, forwarder, orig_host, orig_port):
+        """Record the new connection and close it"""
+
+        super().connection_made(forwarder, orig_host, orig_port)
+        forwarder.close()
+
+
+class _PathCloser(_PathRecorder):
+    """Path tracker which closes the forwarder as soon as it's made"""
+
+    def connection_made(self, forwarder):
+        """Record the new connection and close it"""
+
+        super().connection_made(forwarder)
+        forwarder.close()
+
+
+class _Buggy:
+    """Mixin whose byte and lost hooks record their use and then raise"""
+
+    # pylint: disable=unused-argument
+
+    hooks: Set[str] = set()
+
+    def connection_lost(self, exc):
+        """Record the hook and raise"""
+
+        self.hooks.add('connection_lost')
+        raise RuntimeError('lost boom')
+
+    def forward_local_bytes(self, data):
+        """Record the hook and raise"""
+
+        self.hooks.add('forward_local_bytes')
+        raise RuntimeError('local boom')
+
+    def forward_remote_bytes(self, data):
+        """Record the hook and raise"""
+
+        self.hooks.add('forward_remote_bytes')
+        raise RuntimeError('remote boom')
+
+
+class _BuggyPort(_Buggy, asyncssh.SSHPortForwardTracker):
+    """Port tracker whose hooks all raise"""
+
+    def connection_made(self, forwarder, orig_host, orig_port):
+        """Record the hook and raise"""
+
+        self.hooks.add('connection_made')
+        raise RuntimeError('made boom')
+
+
+class _BuggyPath(_Buggy, asyncssh.SSHPathForwardTracker):
+    """Path tracker whose hooks all raise"""
+
+    def connection_made(self, forwarder):
+        """Record the hook and raise"""
+
+        self.hooks.add('connection_made')
+        raise RuntimeError('made boom')
+
+
+def _recording(cls):
+    """Return a list of trackers and a factory which adds to it"""
+
+    trackers = []
+
+    def factory():
+        """Create and record a new tracker"""
+
+        tracker = cls()
+        trackers.append(tracker)
+        return tracker
+
+    return trackers, factory
+
+
+def _broken_factory():
+    """Fail to return a tracker"""
+
+    raise RuntimeError('factory boom')
+
+
+def _closed_port():
+    """Return a local TCP port with nothing listening on it"""
+
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        return sock.getsockname()[1]
+
 
 class _ClientConn(asyncssh.SSHClientConnection):
     """Patched SSH client connection for unit testing"""
@@ -330,6 +494,42 @@ class _CheckForwarding(ServerTestCase):
             await cast(Any, asyncio).open_unix_connection(listen_path)
 
         await self._check_echo_line(reader, writer)
+
+    async def _check_reply(self, reader, writer):
+        """Send a request and check the distinct reply to it"""
+
+        writer.write(_REQUEST)
+        await writer.drain()
+
+        self.assertEqual((await reader.readline()), _RESPONSE)
+
+        writer.close()
+        await maybe_wait_closed(writer)
+
+    async def _check_closed(self, reader, writer):
+        """Check that a connection is closed without any data"""
+
+        # Refused connections can take over two seconds to fail on Windows
+        try:
+            self.assertEqual((await asyncio.wait_for(reader.read(), 10)), b'')
+        finally:
+            writer.close()
+            await maybe_wait_closed(writer)
+
+    def _check_made_lost(self, trackers, exc=None):
+        """Check that one tracker was made and then lost once"""
+
+        self.assertEqual(len(trackers), 1)
+        self.assertEqual(trackers[0].kinds(), ['made', 'lost'])
+        self.assertIsInstance(trackers[0].events[0][1],
+                              asyncssh.SSHForwarder)
+
+        if exc is None:
+            self.assertIsNone(trackers[0].events[1][1])
+        else:
+            self.assertIsInstance(trackers[0].events[1][1], exc)
+
+        return trackers[0]
 
 
 class _TestTCPForwarding(_CheckForwarding):
@@ -835,7 +1035,7 @@ class _TestTCPForwarding(_CheckForwarding):
 
         conn.create_task.side_effect = start_task
 
-        forwarder = SSHLocalForwarder(conn, open_channel)
+        forwarder: SSHLocalForwarder = SSHLocalForwarder(conn, open_channel)
 
         transport = Mock()
         transport.get_extra_info.return_value = None
@@ -882,6 +1082,162 @@ class _TestTCPForwarding(_CheckForwarding):
 
                 writer.close()
                 await maybe_wait_closed(writer)
+
+    @asynctest
+    async def test_local_port_tracker(self):
+        """Test trackers on a local port forward"""
+
+        trackers, factory = _recording(_PortRecorder)
+
+        async with self.connect() as conn:
+            async with conn.forward_local_port(
+                    '', 0, '', 7, tracker_factory=factory) as listener:
+                for _ in range(2):
+                    await self._check_local_connection(listener.get_port())
+
+                for tracker in trackers:
+                    await asyncio.wait_for(tracker.lost.wait(), 1)
+
+        data = 2 * (str(id(self)) + '\n').encode('utf-8')
+
+        self.assertEqual(len(trackers), 2)
+
+        for tracker in trackers:
+            self._check_made_lost([tracker])
+            self.assertEqual(tracker.events[0][2], '127.0.0.1')
+            self.assertIsInstance(tracker.events[0][3], int)
+            self.assertEqual(tracker.local, data)
+            self.assertEqual(tracker.remote, data)
+
+    @asynctest
+    async def test_local_port_denied(self):
+        """Test a tracker on a local port forward which is denied"""
+
+        async def accept_handler(_orig_host, _orig_port):
+            """Reject all connections"""
+
+            return False
+
+        trackers, factory = _recording(_PortRecorder)
+
+        async with self.connect() as conn:
+            async with conn.forward_local_port(
+                    '', 0, '', 7, accept_handler, factory) as listener:
+                reader, writer = await asyncio.open_connection(
+                    '127.0.0.1', listener.get_port())
+
+                await self._check_closed(reader, writer)
+                await asyncio.sleep(0.1)
+
+        self._check_made_lost(trackers, asyncssh.ChannelOpenError)
+
+    @asynctest
+    async def test_local_port_close(self):
+        """Test closing a local port forward from connection_made"""
+
+        accept_handler = Mock()
+        trackers, factory = _recording(_PortCloser)
+
+        async with self.connect() as conn:
+            async with conn.forward_local_port(
+                    '', 0, '', 7, accept_handler, factory) as listener:
+                reader, writer = await asyncio.open_connection(
+                    '127.0.0.1', listener.get_port())
+
+                await self._check_closed(reader, writer)
+                await asyncio.sleep(0.1)
+
+        self._check_made_lost(trackers)
+        accept_handler.assert_not_called()
+
+    @asynctest
+    async def test_local_port_buggy(self):
+        """Test a local port tracker whose hooks all raise"""
+
+        _BuggyPort.hooks = set()
+
+        async with self.connect() as conn:
+            async with conn.forward_local_port(
+                    '', 0, '', 7, tracker_factory=_BuggyPort) as listener:
+                await self._check_local_connection(listener.get_port())
+                await asyncio.sleep(0.1)
+
+        self.assertEqual(_BuggyPort.hooks,
+                         {'connection_made', 'connection_lost',
+                          'forward_local_bytes', 'forward_remote_bytes'})
+
+    @asynctest
+    async def test_local_port_factory_error(self):
+        """Test a local port tracker factory which raises"""
+
+        async with self.connect() as conn:
+            async with conn.forward_local_port(
+                    '', 0, '', 7, tracker_factory=_broken_factory) as listener:
+                await self._check_local_connection(listener.get_port())
+
+    @asynctest
+    async def test_local_port_already_closed(self):
+        """Test a tracker isn't called if the client is already gone"""
+
+        trackers, factory = _recording(_PortRecorder)
+
+        conn = Mock()
+        transport = Mock()
+        transport.get_extra_info.return_value = None
+
+        forwarder = SSHLocalPortForwarder(conn, Mock(), factory)
+        forwarder.connection_made(transport)
+        forwarder.connection_lost(None)
+
+        self.assertEqual(trackers[0].events, [])
+        conn.create_task.assert_not_called()
+
+    @asynctest
+    async def test_tracker_ssh_error(self):
+        """Test a tracker reports an error which closed the SSH channel"""
+
+        trackers, factory = _recording(_PathRecorder)
+        exc = asyncssh.ConnectionLost('Connection lost')
+
+        forwarder = SSHLocalPathForwarder(Mock(), Mock(), factory)
+
+        with patch.object(forwarder, 'forward'):
+            forwarder.connection_made(Mock())
+
+        SSHForwarder(forwarder).connection_lost(exc)
+
+        # Data which can no longer be delivered shouldn't be reported
+        forwarder.write(b'data')
+        self.assertEqual(trackers[0].remote, b'')
+
+        # The transport reports a clean close after it is closed locally
+        forwarder.connection_lost(None)
+
+        self.assertEqual(trackers[0].events,
+                         [('made', forwarder), ('lost', exc)])
+
+    @asynctest
+    async def test_remote_tracker_early_close(self):
+        """Test a destination which closes before a remote forward is set up"""
+
+        trackers, factory = _recording(_PortRecorder)
+        exc = ConnectionResetError()
+
+        async def connect(peer_factory):
+            """Simulate a connection which is immediately reset"""
+
+            peer = peer_factory()
+            peer.connection_made(Mock())
+            peer.connection_lost(exc)
+
+            return SSHForwarder(peer)
+
+        with self.assertRaises(asyncssh.ChannelOpenError):
+            await forward_tracked_remote_port(factory, 'host', 1, connect)
+
+        self.assertEqual(trackers[0].kinds(), ['made', 'lost'])
+        self.assertEqual(trackers[0].events[0][2:], ('host', 1))
+        self.assertIs(trackers[0].events[1][1], exc)
 
     @unittest.skipIf(sys.platform == 'win32',
                      'skip UNIX domain socket tests on Windows')
@@ -1103,6 +1459,144 @@ class _TestTCPForwarding(_CheckForwarding):
         await server.wait_closed()
 
         try_remove('local')
+
+    async def _remote_port(self, handler, factory, client, dest_port=None):
+        """Run a client over a tracked remote port forward to a handler"""
+
+        server = await asyncio.start_server(handler, '127.0.0.1', 0)
+
+        if dest_port is None:
+            dest_port = server.sockets[0].getsockname()[1]
+
+        async with self.connect() as conn:
+            async with conn.forward_remote_port(
+                    '', 0, '127.0.0.1', dest_port, factory) as listener:
+                reader, writer = await asyncio.open_connection(
+                    '127.0.0.1', listener.get_port())
+                await client(reader, writer)
+                await asyncio.sleep(0.1)
+
+        server.close()
+        await server.wait_closed()
+
+    @asynctest
+    async def test_remote_port_tracker(self):
+        """Test a tracker on a remote port forward"""
+
+        trackers, factory = _recording(_PortRecorder)
+
+        await self._remote_port(echo, factory, self._check_echo_line)
+
+        tracker = self._check_made_lost(trackers)
+        self.assertEqual(tracker.events[0][2], '127.0.0.1')
+        self.assertIsInstance(tracker.events[0][3], int)
+
+    @asynctest
+    async def test_remote_port_bytes(self):
+        """Test tracker byte hooks on a remote port forward"""
+
+        trackers, factory = _recording(_PortRecorder)
+
+        await self._remote_port(_reply, factory, self._check_reply)
+
+        self.assertEqual(trackers[0].remote, _REQUEST)
+        self.assertEqual(trackers[0].local, _RESPONSE)
+
+    @asynctest
+    async def test_remote_port_refused(self):
+        """Test a tracker on a remote port forward to a closed port"""
+
+        trackers, factory = _recording(_PortRecorder)
+
+        await self._remote_port(echo, factory, self._check_closed,
+                                _closed_port())
+
+        tracker = self._check_made_lost(trackers, asyncssh.ChannelOpenError)
+        self.assertEqual(tracker.events[1][1].code, OPEN_CONNECT_FAILED)
+
+    @asynctest
+    async def test_remote_port_refused_recovery(self):
+        """Test that a refused remote forward leaves the connection usable"""
+
+        trackers, factory = _recording(_PortRecorder)
+
+        async with self.connect() as conn:
+            async with conn.forward_remote_port(
+                    '', 0, '127.0.0.1', _closed_port(), factory) as listener:
+                reader, writer = await asyncio.open_connection(
+                    '127.0.0.1', listener.get_port())
+
+                await self._check_closed(reader, writer)
+
+            self._check_made_lost(trackers, asyncssh.ChannelOpenError)
+
+            await self._check_connection(conn)
+
+    @asynctest
+    async def test_remote_port_close(self):
+        """Test closing a remote port forward from connection_made"""
+
+        dest_closed = asyncio.Event()
+
+        async def wait_eof(reader, writer):
+            """Wait for the forwarder to close the destination"""
+
+            await reader.read()
+            dest_closed.set()
+            writer.close()
+
+        trackers, factory = _recording(_PortCloser)
+
+        await self._remote_port(wait_eof, factory, self._check_closed)
+        await asyncio.wait_for(dest_closed.wait(), 1)
+
+        self._check_made_lost(trackers)
+
+    @asynctest
+    async def test_remote_port_buggy(self):
+        """Test a remote port tracker whose hooks all raise"""
+
+        _BuggyPort.hooks = set()
+
+        await self._remote_port(_reply, _BuggyPort, self._check_reply)
+
+        self.assertEqual(_BuggyPort.hooks,
+                         {'connection_made', 'connection_lost',
+                          'forward_local_bytes', 'forward_remote_bytes'})
+
+    @asynctest
+    async def test_remote_port_factory_error(self):
+        """Test a remote port tracker factory which raises"""
+
+        await self._remote_port(echo, _broken_factory, self._check_echo_line)
+
+    @unittest.skipIf(sys.platform == 'win32',
+                     'skip UNIX domain socket tests on Windows')
+    @asynctest
+    async def test_remote_port_to_path_tracker(self):
+        """Test a tracker on a remote port forward to a UNIX socket"""
+
+        trackers, factory = _recording(_PortRecorder)
+
+        server = await cast(Any, asyncio).start_unix_server(_reply, 'local')
+
+        async with self.connect() as conn:
+            async with conn.forward_remote_port_to_path(
+                    '', 0, 'local', factory) as listener:
+                reader, writer = await asyncio.open_connection(
+                    '127.0.0.1', listener.get_port())
+                await self._check_reply(reader, writer)
+                await asyncio.wait_for(trackers[0].lost.wait(), 1)
+
+        server.close()
+        await server.wait_closed()
+
+        try_remove('local')
+
+        tracker = self._check_made_lost(trackers)
+        self.assertEqual(tracker.events[0][2], '127.0.0.1')
+        self.assertEqual(tracker.remote, _REQUEST)
+        self.assertEqual(tracker.local, _RESPONSE)
 
     @also_async
     @asynctest
@@ -1583,6 +2077,54 @@ class _TestUNIXForwarding(_CheckForwarding):
 
         try_remove('local')
 
+    async def _local_path(self, factory, client):
+        """Run a client over a tracked local path forward"""
+
+        async with self.connect() as conn:
+            async with conn.forward_local_path('local', '/echo', factory):
+                reader, writer = \
+                    await cast(Any, asyncio).open_unix_connection('local')
+
+                await client(reader, writer)
+                await asyncio.sleep(0.1)
+
+        try_remove('local')
+
+    @asynctest
+    async def test_local_path_tracker(self):
+        """Test a tracker on a local path forward"""
+
+        trackers, factory = _recording(_PathRecorder)
+
+        await self._local_path(factory, self._check_echo_line)
+
+        tracker = self._check_made_lost(trackers)
+        self.assertEqual(len(tracker.events[0]), 2)
+
+    @asynctest
+    async def test_local_path_close(self):
+        """Test closing a local path forward from connection_made"""
+
+        trackers, factory = _recording(_PathCloser)
+
+        with patch.object(SSHLocalPathForwarder, 'forward') as forward:
+            await self._local_path(factory, self._check_closed)
+
+        self._check_made_lost(trackers)
+        forward.assert_not_called()
+
+    @asynctest
+    async def test_local_path_buggy(self):
+        """Test a local path tracker whose hooks all raise"""
+
+        _BuggyPath.hooks = set()
+
+        await self._local_path(_BuggyPath, self._check_echo_line)
+
+        self.assertEqual(_BuggyPath.hooks,
+                         {'connection_made', 'connection_lost',
+                          'forward_local_bytes', 'forward_remote_bytes'})
+
     @asynctest
     async def test_forward_local_port_to_path_accept_handler(self):
         """Test forwarding of port to UNIX path with accept handler"""
@@ -1677,6 +2219,134 @@ class _TestUNIXForwarding(_CheckForwarding):
         await server.wait_closed()
 
         try_remove('echo')
+
+    async def _remote_path(self, dest, factory, client):
+        """Run a client over a tracked remote path forward to dest"""
+
+        path = os.path.abspath('echo')
+
+        async with self.connect() as conn:
+            if isinstance(dest, int):
+                listener = await conn.forward_remote_path_to_port(
+                    path, '127.0.0.1', dest, factory)
+            else:
+                listener = await conn.forward_remote_path(path, dest, factory)
+
+            async with listener:
+                reader, writer = \
+                    await cast(Any, asyncio).open_unix_connection('echo')
+
+                await client(reader, writer)
+                await asyncio.sleep(0.1)
+
+        try_remove('echo')
+
+    async def _remote_unix_path(self, handler, factory, client):
+        """Run a client over a tracked remote path forward to a handler"""
+
+        server = await cast(Any, asyncio).start_unix_server(handler, 'local')
+
+        await self._remote_path('local', factory, client)
+
+        server.close()
+        await server.wait_closed()
+
+        try_remove('local')
+
+    @asynctest
+    async def test_remote_path_tracker(self):
+        """Test a tracker on a remote path forward"""
+
+        trackers, factory = _recording(_PathRecorder)
+
+        await self._remote_unix_path(echo, factory, self._check_echo_line)
+
+        tracker = self._check_made_lost(trackers)
+        self.assertEqual(len(tracker.events[0]), 2)
+
+    @asynctest
+    async def test_remote_path_bytes(self):
+        """Test tracker byte hooks on a remote path forward"""
+
+        trackers, factory = _recording(_PathRecorder)
+
+        await self._remote_unix_path(_reply, factory, self._check_reply)
+
+        self.assertEqual(trackers[0].remote, _REQUEST)
+        self.assertEqual(trackers[0].local, _RESPONSE)
+
+    @asynctest
+    async def test_remote_path_refused(self):
+        """Test a tracker on a remote path forward to a missing path"""
+
+        trackers, factory = _recording(_PathRecorder)
+
+        try_remove('missing')
+
+        await self._remote_path('missing', factory, self._check_closed)
+
+        tracker = self._check_made_lost(trackers, asyncssh.ChannelOpenError)
+        self.assertEqual(tracker.events[1][1].code, OPEN_CONNECT_FAILED)
+
+    @asynctest
+    async def test_remote_path_close(self):
+        """Test closing a remote path forward from connection_made"""
+
+        dest_closed = asyncio.Event()
+
+        async def wait_eof(reader, writer):
+            """Wait for the forwarder to close the destination"""
+
+            await reader.read()
+            dest_closed.set()
+            writer.close()
+
+        trackers, factory = _recording(_PathCloser)
+
+        await self._remote_unix_path(wait_eof, factory, self._check_closed)
+        await asyncio.wait_for(dest_closed.wait(), 1)
+
+        self._check_made_lost(trackers)
+
+    @asynctest
+    async def test_remote_path_buggy(self):
+        """Test a remote path tracker whose hooks all raise"""
+
+        _BuggyPath.hooks = set()
+
+        await self._remote_unix_path(_reply, _BuggyPath, self._check_reply)
+
+        self.assertEqual(_BuggyPath.hooks,
+                         {'connection_made', 'connection_lost',
+                          'forward_local_bytes', 'forward_remote_bytes'})
+
+    @asynctest
+    async def test_remote_path_to_port_tracker(self):
+        """Test a tracker on a remote path forward to a TCP port"""
+
+        trackers, factory = _recording(_PathRecorder)
+
+        server = await asyncio.start_server(_reply, '127.0.0.1', 0)
+        server_port = server.sockets[0].getsockname()[1]
+
+        await self._remote_path(server_port, factory, self._check_reply)
+
+        server.close()
+        await server.wait_closed()
+
+        tracker = self._check_made_lost(trackers)
+        self.assertEqual(tracker.remote, _REQUEST)
+        self.assertEqual(tracker.local, _RESPONSE)
+
+    @asynctest
+    async def test_remote_path_to_port_refused(self):
+        """Test a tracker on a remote path forward to a closed port"""
+
+        trackers, factory = _recording(_PathRecorder)
+
+        await self._remote_path(_closed_port(), factory, self._check_closed)
+
+        self._check_made_lost(trackers, asyncssh.ChannelOpenError)
 
     @also_async
     @asynctest

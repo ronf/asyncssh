@@ -24,10 +24,11 @@
 import asyncio
 import socket
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Optional
-from typing import Type, cast
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Generic
+from typing import Optional, Type, TypeVar, cast
 from typing_extensions import Self
 
+from .constants import OPEN_ADMINISTRATIVELY_PROHIBITED
 from .misc import ChannelOpenError, SockAddr
 
 
@@ -37,6 +38,125 @@ if TYPE_CHECKING:
 
 
 SSHForwarderCoro = Callable[..., Awaitable]
+
+
+class SSHForwardTracker:
+    """Base class for observing the lifecycle of a forwarded connection
+
+       A tracker observes a single forwarded connection. A
+       `tracker_factory` passed to one of the
+       :meth:`forward_local_port() <SSHClientConnection.forward_local_port>`
+       or :meth:`forward_remote_port()
+       <SSHClientConnection.forward_remote_port>` families of methods
+       is called once per forwarded connection and must return a new
+       tracker instance, on which asyncssh then calls the hooks below
+       for the life of that connection.
+
+       All hooks run inside the asyncio event loop and **must not block**
+       (no I/O, no sleeps). They are pure observers: return values are
+       ignored and the forwarded data is never altered. Each hook has a
+       no-op default, so a subclass need only override the ones it cares
+       about. Exceptions raised by a hook are caught and discarded, so a
+       buggy tracker can never break forwarding.
+
+       This base class defines the hooks shared by all forward types.
+       Use :class:`SSHPortForwardTracker` for forwards with a TCP
+       listener and :class:`SSHPathForwardTracker` for forwards with a
+       UNIX domain socket listener; they differ only in the signature
+       of `connection_made`.
+
+    """
+
+    def connection_lost(self, exc: Optional[Exception]) -> None:
+        """Called when the forwarded connection has closed
+
+           :param exc:
+               The exception which caused the connection to close, or
+               `None` if the connection closed cleanly.
+           :type exc: :class:`Exception` or `None`
+
+        """
+
+    def forward_local_bytes(self, data: bytes) -> None:
+        """Called for data forwarded from the local side into the tunnel
+
+           :param data:
+               A block of bytes received on the local connection and
+               about to be sent over the SSH connection. This is called
+               once per received block, not once per byte.
+           :type data: `bytes`
+
+        """
+
+    def forward_remote_bytes(self, data: bytes) -> None:
+        """Called for data forwarded from the tunnel to the local side
+
+           :param data:
+               A block of bytes received over the SSH connection and
+               about to be written to the local connection. This is
+               called once per received block, not once per byte.
+           :type data: `bytes`
+
+        """
+
+
+class SSHPortForwardTracker(SSHForwardTracker):
+    """Tracker for forwards with a TCP listener
+
+       Used with
+       :meth:`forward_local_port() <SSHClientConnection.forward_local_port>`,
+       :meth:`forward_local_port_to_path()
+       <SSHClientConnection.forward_local_port_to_path>`,
+       :meth:`forward_remote_port() <SSHClientConnection.forward_remote_port>`
+       and :meth:`forward_remote_port_to_path()
+       <SSHClientConnection.forward_remote_port_to_path>`.
+
+    """
+
+    def connection_made(self, forwarder: 'SSHForwarder',
+                        orig_host: str, orig_port: int) -> None:
+        """Called when a new TCP connection is accepted on the listener
+
+           :param forwarder:
+               The forwarder handling this connection.
+           :param orig_host:
+               The originating client host.
+           :param orig_port:
+               The originating client port.
+           :type forwarder: :class:`SSHForwarder`
+           :type orig_host: `str`
+           :type orig_port: `int`
+
+        """
+
+
+class SSHPathForwardTracker(SSHForwardTracker):
+    """Tracker for forwards with a UNIX domain socket listener
+
+       Used with
+       :meth:`forward_local_path() <SSHClientConnection.forward_local_path>`,
+       :meth:`forward_local_path_to_port()
+       <SSHClientConnection.forward_local_path_to_port>`,
+       :meth:`forward_remote_path() <SSHClientConnection.forward_remote_path>`
+       and :meth:`forward_remote_path_to_port()
+       <SSHClientConnection.forward_remote_path_to_port>`.
+
+    """
+
+    def connection_made(self, forwarder: 'SSHForwarder') -> None:
+        """Called when a new UNIX domain connection is accepted
+
+           :param forwarder:
+               The forwarder handling this connection.
+           :type forwarder: :class:`SSHForwarder`
+
+        """
+
+
+SSHPortForwardTrackerFactory = Callable[[], SSHPortForwardTracker]
+SSHPathForwardTrackerFactory = Callable[[], SSHPathForwardTracker]
+
+_Tracker = TypeVar('_Tracker', bound=SSHForwardTracker)
 
 
 class SSHForwarder(asyncio.BaseProtocol):
@@ -135,7 +255,13 @@ class SSHForwarder(asyncio.BaseProtocol):
     def connection_lost(self, exc: Optional[Exception]) -> None:
         """Handle an incoming connection close"""
 
+        if exc and self._peer:
+            self._peer.peer_lost(exc)
+
         self.close()
+
+    def peer_lost(self, exc: Exception) -> None:
+        """Handle a peer being closed due to an error"""
 
     def session_started(self) -> None:
         """Handle session start"""
@@ -188,11 +314,89 @@ class SSHForwarder(asyncio.BaseProtocol):
             peer.close()
 
 
-class SSHLocalForwarder(SSHForwarder):
+class SSHTrackedForwarder(SSHForwarder, Generic[_Tracker]):
+    """Forwarder for a local socket which can report events to a tracker"""
+
+    def __init__(self, tracker_factory:
+                     Optional[Callable[[], _Tracker]] = None):
+        super().__init__()
+
+        self._tracker: Optional[_Tracker] = None
+        self._peer_exc: Optional[Exception] = None
+
+        if tracker_factory:
+            try:
+                self._tracker = tracker_factory()
+            except Exception: # pylint: disable=broad-except
+                pass
+
+    def _notify_tracker(self, notify: Callable[[_Tracker], None]) -> None:
+        """Call a tracker hook, ignoring any exceptions it raises"""
+
+        if self._tracker is not None:
+            try:
+                notify(self._tracker)
+            except Exception: # pylint: disable=broad-except
+                pass
+
+    def data_received(self, data: bytes,
+                      datatype: Optional[int] = None) -> None:
+        """Handle incoming data from the local transport"""
+
+        def notify(tracker: _Tracker) -> None:
+            """Report locally forwarded bytes to the tracker"""
+
+            tracker.forward_local_bytes(data)
+
+        self._notify_tracker(notify)
+
+        super().data_received(data, datatype)
+
+    def write(self, data: bytes) -> None:
+        """Write tunnel data out to the local transport"""
+
+        def notify(tracker: _Tracker) -> None:
+            """Report remotely forwarded bytes to the tracker"""
+
+            tracker.forward_remote_bytes(data)
+
+        if self._transport:
+            self._notify_tracker(notify)
+
+        super().write(data)
+
+    def peer_lost(self, exc: Exception) -> None:
+        """Remember the error which closed the SSH side of the connection"""
+
+        self._peer_exc = exc
+
+    def connection_lost(self, exc: Optional[Exception]) -> None:
+        """Handle a closed local connection
+
+           This can be called a second time when the local transport closes
+           after a failure to open a channel, so the tracker is cleared to
+           make sure it is only notified once.
+
+        """
+
+        def notify(tracker: _Tracker) -> None:
+            """Report the closed connection to the tracker"""
+
+            tracker.connection_lost(exc or self._peer_exc)
+
+        self._notify_tracker(notify)
+        self._tracker = None
+
+        super().connection_lost(exc)
+
+
+class SSHLocalForwarder(SSHTrackedForwarder[_Tracker]):
     """Local forwarding connection handler"""
 
-    def __init__(self, conn: 'SSHConnection', coro: SSHForwarderCoro):
-        super().__init__()
+    def __init__(self, conn: 'SSHConnection', coro: SSHForwarderCoro,
+                 tracker_factory: Optional[Callable[[], _Tracker]] = None):
+        super().__init__(tracker_factory)
+
         self._conn = conn
         self._coro = coro
 
@@ -229,7 +433,7 @@ class SSHLocalForwarder(SSHForwarder):
         self._conn.create_task(self._forward(*args))
 
 
-class SSHLocalPortForwarder(SSHLocalForwarder):
+class SSHLocalPortForwarder(SSHLocalForwarder[SSHPortForwardTracker]):
     """Local TCP port forwarding connection handler"""
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
@@ -239,16 +443,120 @@ class SSHLocalPortForwarder(SSHLocalForwarder):
 
         peername = cast(SockAddr, transport.get_extra_info('peername'))
 
-        if peername: # pragma: no branch
-            orig_host, orig_port = peername[:2]
+        if not peername:
+            # The client has already disconnected
+            self._tracker = None
+            return
+
+        orig_host, orig_port = peername[:2]
+
+        def notify(tracker: SSHPortForwardTracker) -> None:
+            """Report the new connection to the tracker"""
+
+            tracker.connection_made(self, orig_host, orig_port)
+
+        self._notify_tracker(notify)
+
+        # Don't open a channel if the tracker closed the connection
+        if self._transport:
             self.forward(orig_host, orig_port)
 
 
-class SSHLocalPathForwarder(SSHLocalForwarder):
+class SSHLocalPathForwarder(SSHLocalForwarder[SSHPathForwardTracker]):
     """Local UNIX domain socket forwarding connection handler"""
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
         """Handle a newly opened connection"""
 
         super().connection_made(transport)
-        self.forward()
+
+        def notify(tracker: SSHPathForwardTracker) -> None:
+            """Report the new connection to the tracker"""
+
+            tracker.connection_made(self)
+
+        self._notify_tracker(notify)
+
+        # Don't open a channel if the tracker closed the connection
+        if self._transport:
+            self.forward()
+
+
+class SSHRemoteForwarder(SSHTrackedForwarder[_Tracker]):
+    """Handler for the local end of a tracked remote forward"""
+
+    def __init__(self, tracker_factory: Callable[[], _Tracker],
+                 notify_made: Callable[[_Tracker, SSHForwarder], None]):
+        super().__init__(tracker_factory)
+
+        self._notify_made = notify_made
+
+    def _report_made(self) -> None:
+        """Report the new connection to the tracker"""
+
+        def notify(tracker: _Tracker) -> None:
+            """Report the new connection to the tracker"""
+
+            self._notify_made(tracker, self)
+
+        self._notify_tracker(notify)
+
+    def connection_made(self, transport: asyncio.BaseTransport) -> None:
+        """Handle a newly opened connection to the local destination"""
+
+        super().connection_made(transport)
+        self._report_made()
+
+    async def forward(self, coro: SSHForwarderCoro,
+                      *args: object) -> SSHForwarder:
+        """Connect to the local destination of a remote forward"""
+
+        def peer_factory() -> SSHForwarder:
+            """Use this forwarder to handle the local connection"""
+
+            return self
+
+        try:
+            forwarder = await coro(peer_factory, *args)
+        except ChannelOpenError as exc:
+            self._report_made()
+            self.connection_lost(exc)
+            raise
+
+        # Reject the channel if the tracker closed the connection
+        if not self._transport:
+            self.close()
+
+            raise ChannelOpenError(OPEN_ADMINISTRATIVELY_PROHIBITED,
+                                   'Connection forwarding closed')
+
+        return cast(SSHForwarder, forwarder)
+
+
+def forward_tracked_remote_port(
+        tracker_factory: SSHPortForwardTrackerFactory, orig_host: str,
+        orig_port: int, coro: SSHForwarderCoro,
+        *args: object) -> Awaitable[SSHForwarder]:
+    """Forward a connection from a remote TCP listener, tracking it"""
+
+    def notify_made(tracker: SSHPortForwardTracker,
+                    forwarder: SSHForwarder) -> None:
+        """Report the new connection to the tracker"""
+
+        tracker.connection_made(forwarder, orig_host, orig_port)
+
+    return SSHRemoteForwarder(tracker_factory, notify_made).forward(coro, *args)
+
+
+def forward_tracked_remote_path(
+        tracker_factory: SSHPathForwardTrackerFactory, coro: SSHForwarderCoro,
+        *args: object) -> Awaitable[SSHForwarder]:
+    """Forward a connection from a remote UNIX listener, tracking it"""
+
+    def notify_made(tracker: SSHPathForwardTracker,
+                    forwarder: SSHForwarder) -> None:
+        """Report the new connection to the tracker"""
+
+        tracker.connection_made(forwarder)
+
+    return SSHRemoteForwarder(tracker_factory, notify_made).forward(coro, *args)
