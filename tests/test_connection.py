@@ -1134,6 +1134,28 @@ class _TestConnection(ServerTestCase):
             os.rename(os.path.join('.ssh', 'known_hosts.save'),
                       os.path.join('.ssh', 'known_hosts'))
 
+    def test_identity_file_none_in_config(self):
+        """Test disabling default identity files in a config file"""
+
+        with open('config_none', 'w', encoding='utf-8') as f:
+            f.write('IdentityFile none\nForwardAgent yes\n')
+
+        options = asyncssh.SSHClientConnectionOptions(
+            config='config_none', agent_path='agent')
+
+        self.assertEqual(options.client_keys, [])
+        self.assertEqual(options.agent_path, 'agent')
+
+        with open('config_none', 'a', encoding='utf-8') as f:
+            f.write('IdentitiesOnly yes\n')
+
+        options = asyncssh.SSHClientConnectionOptions(
+            config='config_none', agent_path='agent')
+
+        self.assertEqual(options.client_keys, [])
+        self.assertIsNone(options.agent_path)
+        self.assertEqual(options.agent_forward_path, 'agent')
+
     @unittest.skipIf(sys.platform == 'win32', 'skip chmod tests on Windows')
     @asynctest
     async def test_known_hosts_not_readable(self):

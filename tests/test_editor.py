@@ -24,7 +24,7 @@ from typing import Any
 
 import asyncssh
 
-from .server import ServerTestCase
+from .server import Server, ServerTestCase
 from .util import asynctest
 
 
@@ -49,6 +49,9 @@ async def _handle_session(stdin, stdout, stderr):
                 stdin.channel.set_echo(True)
             elif exc.signal == 'LINE_OFF':
                 stdin.channel.set_line_mode(False)
+            elif exc.signal == 'LINE_TOGGLE':
+                stdin.channel.set_line_mode(False)
+                stdin.channel.set_line_mode(True)
             else:
                 break
         except asyncssh.BreakReceived:
@@ -126,6 +129,51 @@ def _handle_key(_line, pos):
         return True
     else:
         return False
+
+
+async def _handle_full_prompt(stdin, stdout, _stderr):
+    """Accept input after a prompt which nearly fills the terminal width"""
+
+    stdout.write(79*'>')
+    stdout.write(await stdin.readline())
+    stdout.close()
+
+
+class _LineModeSession(asyncssh.SSHServerSession):
+    """Server session which disables line mode after reading a line"""
+
+    def __init__(self):
+        self._chan: Any = None
+
+    def connection_made(self, chan):
+        """Handle a newly opened channel"""
+
+        self._chan = chan
+
+    def shell_requested(self):
+        """Accept shell requests"""
+
+        return True
+
+    def data_received(self, data, datatype):
+        """Report data received and disable line mode"""
+
+        self._chan.set_line_mode(False)
+        self._chan.write_stderr(repr(data) + '\n')
+
+    def eof_received(self):
+        """Close the channel on EOF"""
+
+        self._chan.exit(0)
+
+
+class _LineModeServer(Server):
+    """Server which disables line mode while input is being processed"""
+
+    def session_requested(self):
+        """Handle a request to create a new session"""
+
+        return _LineModeSession()
 
 
 async def _handle_register(stdin, stdout, _stderr):
@@ -362,6 +410,26 @@ class _TestEditor(_CheckEditor):
             output_data = (await process.wait()).stdout
 
         self.assertEqual(output_data, '>>>abc\r\n')
+
+    @asynctest
+    async def test_editor_line_mode_toggle(self):
+        """Test editing after line mode is disabled with pending input"""
+
+        async with self.connect() as conn:
+            process = await conn.create_process(term_type='ansi')
+
+            process.stdin.write('abc')
+
+            process.send_signal('LINE_TOGGLE')
+            await process.stderr.readexactly(1)
+
+            process.stdin.write('x\x08y\n')
+            await process.stderr.readexactly(1)
+
+            process.stdin.write_eof()
+            output_data = (await process.wait()).stdout
+
+        self.assertTrue(output_data.endswith('>>>abcy\r\n'))
 
     @asynctest
     async def test_unknown_signal(self):
@@ -607,3 +675,70 @@ class _TestEditorLineEcho(_CheckEditor):
             self.assertEqual(output,
                              '> abc\x1b[3D   \x1b[3Ddef\x1b[3D   \x1b[3D'
                              'abc\r\n> def\r\n> ghi\r\n> ')
+
+
+class _TestEditorFullPrompt(ServerTestCase):
+    """Unit tests for AsyncSSH line editor with little room for input"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server for the tests to use"""
+
+        return await cls.create_server(session_factory=_handle_full_prompt)
+
+    @asynctest
+    async def test_editor_full_prompt(self):
+        """Test editing after a prompt which nearly fills the width"""
+
+        for term_type in ('ansi', 'dumb'):
+            with self.subTest(term_type=term_type):
+                async with self.connect() as conn:
+                    process = await conn.create_process(term_type=term_type)
+
+                    await process.stdout.readexactly(79)
+                    process.stdin.write('ab\x12\x02\x08c\n')
+                    process.stdin.write_eof()
+
+                    output_data = (await process.wait()).stdout
+
+                self.assertTrue(output_data.endswith('cb\r\n'))
+
+    @asynctest
+    async def test_editor_erase_wrapped_wide_char(self):
+        """Test cursor position after erasing a wide character which wrapped"""
+
+        async with self.connect() as conn:
+            process = await conn.create_process(term_type='ansi')
+
+            await process.stdout.readexactly(79)
+            process.stdin.write('\u4e2d\x15ab\n')
+            process.stdin.write_eof()
+
+            output_data = (await process.wait()).stdout
+
+        self.assertEqual(output_data, ' \u4e2d\x1b[1A\x1b[77C   '
+                                      '\x1b[1A\x1b[77Cab\r\nab\r\n')
+
+
+class _TestEditorLineModeCallback(ServerTestCase):
+    """Unit tests for disabling line mode while input is being processed"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server for the tests to use"""
+
+        return await cls.create_server(_LineModeServer)
+
+    @asynctest
+    async def test_editor_line_mode_off_callback(self):
+        """Test remaining input is delivered when disabling line mode"""
+
+        async with self.connect() as conn:
+            process = await conn.create_process(term_type='ansi')
+
+            process.stdin.write('abc\ndef\x08')
+            process.stdin.write_eof()
+
+            result = await process.wait()
+
+        self.assertEqual(result.stderr, "'abc\\n'\n'def\\x08'\n")

@@ -198,6 +198,14 @@ _COPY_DATA_BLOCK_SIZE = 256*1024                    # 256 KiB
 # of stack space when a server returns endlessly nested directories
 _MAX_COPY_DIR_DEPTH = 128
 
+# Limit on nested directories and pattern components in glob matches, to
+# avoid running out of stack space
+_MAX_GLOB_DEPTH = 128
+
+# Limit on nested directories when removing a directory tree, to avoid
+# running forever when a server returns endlessly nested directories
+_MAX_RMTREE_DEPTH = 128
+
 # Limit on the length of paths to resolve, as the time needed to do this
 # grows with the square of the number of path components
 _MAX_RESOLVE_PATH_LEN = 32*1024                     # 32 KiB
@@ -2756,7 +2764,7 @@ class SFTPGlob:
             return fnmatchcase(name, pattern)
 
     async def _match_exact(self, path: bytes, pattern: Sequence[bytes],
-                           patlist: _SFTPPatList) -> None:
+                           patlist: _SFTPPatList, depth: int) -> None:
         """Match on an exact portion of a path"""
 
         newpath = posixpath.join(path, *pattern)
@@ -2769,19 +2777,20 @@ class SFTPGlob:
 
         if newpatlist:
             if attrs.type == FILEXFER_TYPE_DIRECTORY:
-                await self._match(newpath, attrs, newpatlist)
+                await self._match(newpath, attrs, newpatlist, depth + 1)
         else:
             self._report_match(newpath, attrs)
 
     async def _match_pattern(self, path: bytes, attrs: SFTPAttrs,
-                             pattern: bytes, patlist: _SFTPPatList) -> None:
+                             pattern: bytes, patlist: _SFTPPatList,
+                             depth: int) -> None:
         """Match on a pattern portion of a path"""
 
         newpatlist = patlist[1:]
 
         if pattern == b'**':
             if newpatlist:
-                await self._match(path, attrs, newpatlist)
+                await self._match(path, attrs, newpatlist, depth + 1)
             else:
                 self._report_match(path, attrs)
 
@@ -2799,23 +2808,29 @@ class SFTPGlob:
                 attrs = entry.attrs
 
                 if pattern == b'**' and attrs.type == FILEXFER_TYPE_DIRECTORY:
-                    await self._match(newpath, attrs, patlist)
+                    await self._match(newpath, attrs, patlist, depth + 1)
                 elif newpatlist:
                     if attrs.type == FILEXFER_TYPE_DIRECTORY:
-                        await self._match(newpath, attrs, newpatlist)
+                        await self._match(newpath, attrs, newpatlist,
+                                          depth + 1)
                 else:
                     self._report_match(newpath, attrs)
 
     async def _match(self, path: bytes, attrs: SFTPAttrs,
-                     patlist: _SFTPPatList) -> None:
+                     patlist: _SFTPPatList, depth: int = 0) -> None:
         """Recursively match against a glob pattern"""
+
+        if depth > _MAX_GLOB_DEPTH:
+            raise SFTPFailure((path or b'.').decode('utf-8',
+                                                    'backslashreplace') +
+                              ' exceeds maximum glob depth')
 
         pattern = patlist[0]
 
         if isinstance(pattern, list):
-            await self._match_exact(path, pattern, patlist)
+            await self._match_exact(path, pattern, patlist, depth)
         else:
-            await self._match_pattern(path, attrs, pattern, patlist)
+            await self._match_pattern(path, attrs, pattern, patlist, depth)
 
     async def match(self, pattern: bytes,
                     error_handler: SFTPErrorHandler = None,
@@ -5128,6 +5143,10 @@ class SFTPClient:
            that point in the pattern, and a trailing slash can be
            used to request that only directories get returned.
 
+           Matching is limited to a depth of 128, counting both the
+           directories searched and the components in the pattern. An
+           error is reported if this is exceeded.
+
            If error_handler is specified and an error occurs during
            the match, this handler will be called with the exception
            instead of it being raised. This is intended to primarily be
@@ -5270,7 +5289,8 @@ class SFTPClient:
                      onerror: _SFTPOnErrorHandler = None) -> None:
         """Recursively delete a directory tree
 
-           This method removes all the files in a directory tree.
+           This method removes all the files in a directory tree, up
+           to a limit of 128 levels of directories.
 
            If ignore_errors is set, errors are ignored. Otherwise,
            if onerror is set, it will be called with arguments of
@@ -5305,7 +5325,7 @@ class SFTPClient:
             except SFTPError:
                 onerror(self.unlink, path, sys.exc_info())
 
-        async def _rmtree(path: bytes) -> None:
+        async def _rmtree(path: bytes, depth: int = 0) -> None:
             """Internal helper for rmtree recursion"""
 
             assert onerror is not None
@@ -5313,6 +5333,11 @@ class SFTPClient:
             tasks = []
 
             try:
+                if depth >= _MAX_RMTREE_DEPTH:
+                    raise SFTPFailure(
+                        path.decode('utf-8', 'backslashreplace') +
+                        ' exceeds maximum directory depth')
+
                 async with sem:
                     async for entry in self.scandir(path):
                         filename = cast(bytes, entry.filename)
@@ -5326,7 +5351,7 @@ class SFTPClient:
                         filename = posixpath.join(path, filename)
 
                         if entry.attrs.type == FILEXFER_TYPE_DIRECTORY:
-                            task = _rmtree(filename)
+                            task = _rmtree(filename, depth + 1)
                         else:
                             task = _unlink(filename)
 

@@ -9778,6 +9778,9 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
 
         ignore_encrypted: bool
 
+        no_identity_files = client_keys == () and \
+            config.get('IdentityFile') == []
+
         if client_keys == ():
             client_keys = cast(_ClientKeysArg, config.get('IdentityFile', ()))
 
@@ -9787,19 +9790,20 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
 
         identities_only = cast(bool, config.get('IdentitiesOnly'))
 
-        if agent_identities == ():
-            if identities_only:
-                agent_identities = cast(KeyListArg, client_keys)
-            else:
-                agent_identities = None
-
+        # Setting agent_identities to None here allows any agent key to be
+        # used, while setting it to an empty list allows none of them
         if agent_identities:
             self.agent_identities = load_identities(agent_identities,
                                                     identities_only)
-        elif agent_identities == ():
-            self.agent_identities = load_default_identities()
-        else:
+        elif agent_identities != () or not identities_only:
             self.agent_identities = None
+        elif client_keys:
+            self.agent_identities = \
+                load_identities(cast(KeyListArg, client_keys), identities_only)
+        elif no_identity_files or client_keys is None:
+            self.agent_identities = []
+        else:
+            self.agent_identities = load_default_identities()
 
         if client_keys:
             self.client_keys = \
@@ -9807,13 +9811,14 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
                               client_certs, identities_only, ignore_encrypted,
                               loop=loop)
         elif client_keys is not None:
-            self.client_keys = \
+            self.client_keys = [] if no_identity_files else \
                 load_default_keypairs(passphrase, client_certs, loop)
         else:
             self.client_keys = None
 
         if self.client_keys is not None:
-            self.agent_path = agent_path
+            self.agent_path = \
+                None if self.agent_identities == [] else agent_path
             self.pkcs11_provider = pkcs11_provider
             self.pkcs11_pin = pkcs11_pin
         else:
