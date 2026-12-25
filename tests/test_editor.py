@@ -24,7 +24,7 @@ from typing import Any
 
 import asyncssh
 
-from .server import ServerTestCase
+from .server import Server, ServerTestCase
 from .util import asynctest
 
 
@@ -129,6 +129,43 @@ def _handle_key(_line, pos):
         return True
     else:
         return False
+
+
+class _LineModeSession(asyncssh.SSHServerSession):
+    """Server session which disables line mode after reading a line"""
+
+    def __init__(self):
+        self._chan: Any = None
+
+    def connection_made(self, chan):
+        """Handle a newly opened channel"""
+
+        self._chan = chan
+
+    def shell_requested(self):
+        """Accept shell requests"""
+
+        return True
+
+    def data_received(self, data, datatype):
+        """Report data received and disable line mode"""
+
+        self._chan.set_line_mode(False)
+        self._chan.write_stderr(repr(data) + '\n')
+
+    def eof_received(self):
+        """Close the channel on EOF"""
+
+        self._chan.exit(0)
+
+
+class _LineModeServer(Server):
+    """Server which disables line mode while input is being processed"""
+
+    def session_requested(self):
+        """Handle a request to create a new session"""
+
+        return _LineModeSession()
 
 
 async def _handle_register(stdin, stdout, _stderr):
@@ -613,3 +650,27 @@ class _TestEditorLineEcho(_CheckEditor):
             self.assertEqual(output,
                              '> abc\x1b[3D   \x1b[3Ddef\x1b[3D   \x1b[3D'
                              'abc\r\n> def\r\n> ghi\r\n> ')
+
+
+class _TestEditorLineModeCallback(ServerTestCase):
+    """Unit tests for disabling line mode while input is being processed"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server for the tests to use"""
+
+        return await cls.create_server(_LineModeServer)
+
+    @asynctest
+    async def test_editor_line_mode_off_callback(self):
+        """Test remaining input is delivered when disabling line mode"""
+
+        async with self.connect() as conn:
+            process = await conn.create_process(term_type='ansi')
+
+            process.stdin.write('abc\ndef\x08')
+            process.stdin.write_eof()
+
+            result = await process.wait()
+
+        self.assertEqual(result.stderr, "'abc\\n'\n'def\\x08'\n")

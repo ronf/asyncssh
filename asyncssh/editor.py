@@ -672,7 +672,7 @@ class SSHLineEditor:
             data_len = len(data)
             idx = 0
 
-            while idx < data_len:
+            while idx < data_len and self._line_mode:
                 self._reset_pending()
 
                 ch = data[idx]
@@ -708,7 +708,11 @@ class SSHLineEditor:
             if self._outbuf:
                 self._chan.write(''.join(self._outbuf))
                 self._outbuf.clear()
-        else:
+
+            # Deliver any input left after line mode is disabled
+            data = data[idx:]
+
+        if data:
             self._session.data_received(data, datatype)
 
     def process_output(self, data: str) -> None:
