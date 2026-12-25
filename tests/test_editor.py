@@ -297,6 +297,23 @@ class _TestEditor(_CheckEditor):
                                        term_type='dumb')
 
     @asynctest
+    async def test_non_wrap_redraw(self):
+        """Test redrawing a long line in non-wrap mode"""
+
+        async with self.connect() as conn:
+            process = await conn.create_process(term_type='dumb')
+
+            process.stdin.write(100*'*' + '\x12')
+            process.stdin.write_eof()
+
+            output_data = (await process.wait()).stdout
+
+        editor_output = output_data[:output_data.index('>>>')]
+
+        self.assertNotIn('\x1b', editor_output)
+        self.assertNotIn(80*'*', editor_output)
+
+    @asynctest
     async def test_no_terminal(self):
         """Test that editor is disabled when no pseudo-terminal is requested"""
 
