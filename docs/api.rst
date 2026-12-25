@@ -1462,11 +1462,12 @@ methods. These values can be specified in any of the following ways:
     * A string value in the form ``YYYYMMDDHHMM[Z]`` or ``YYYYMMDDHHMMSS[Z]``
       to specify an absolute date and time with the optional Z meaning the
       same as above.
-    * A time interval described in :ref:`SpecifyingTimeIntervals` which is
-      interpreted as a relative time from now. This value can be negative
-      to refer to times in the past or positive to refer to times in the
-      future. A string containing only digits is always treated as an
-      absolute time, so an interval must include a sign or units.
+    * A string containing a time interval, as described in
+      :ref:`SpecifyingTimeIntervals`, which is interpreted as a relative
+      time from now. This value can be negative to refer to times in the
+      past or positive to refer to times in the future. A string containing
+      only digits is always treated as an absolute time, so an interval
+      must include a sign or units.
 
 Key and certificate classes/functions
 -------------------------------------
