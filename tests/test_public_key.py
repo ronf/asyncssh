@@ -3009,6 +3009,35 @@ class _TestPublicKeyTopLevel(TempDirTestCase):
                         asyncssh.read_certificate_list('certlist'))
 
     @unittest.skipUnless(x509_available, 'x509 not available')
+    def test_x509_chain_non_der_certificate(self):
+        """Test a non-DER certificate in an encoded X.509 certificate chain"""
+
+        def encode_chain(*certs):
+            """Encode an X.509 certificate chain"""
+
+            return (String('x509v3-ssh-rsa') + UInt32(len(certs)) +
+                    b''.join(String(cert) for cert in certs) + UInt32(0))
+
+        privkey = get_test_key('ssh-rsa')
+        pubkey = privkey.convert_to_public()
+        cert = privkey.generate_x509_user_certificate(pubkey, 'OU=user')
+        der_cert = cert.export_certificate('der')
+        chain = encode_chain(der_cert)
+
+        self.assertEqual(decode_ssh_certificate(chain).public_data, chain)
+
+        for desc, data in (
+                ('PEM', cert.export_certificate('pem')),
+                ('OpenSSH', cert.export_certificate('openssh')),
+                ('Nested chain', b'ssh-rsa ' + binascii.b2a_base64(chain)),
+                ('Matching nested chain',
+                 b'x509v3-ssh-rsa ' + binascii.b2a_base64(chain))):
+            for certs in ((data,), (der_cert, data)):
+                with self.subTest(desc, count=len(certs)):
+                    with self.assertRaises(asyncssh.KeyImportError):
+                        decode_ssh_certificate(encode_chain(*certs))
+
+    @unittest.skipUnless(x509_available, 'x509 not available')
     def test_x509_chain_algorithm(self):
         """Test the algorithm in an X.509 certificate chain"""
 

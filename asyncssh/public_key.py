@@ -2150,7 +2150,7 @@ class SSHX509CertificateChain(SSHCertificate):
         """Construct an SSH X.509 certificate from packetized data"""
 
         cert_count = packet.get_uint32()
-        certs = [import_certificate(packet.get_string())
+        certs = [SSHX509Certificate.construct_from_der(packet.get_string())
                  for _ in range(cert_count)]
 
         ocsp_resp_count = packet.get_uint32()
