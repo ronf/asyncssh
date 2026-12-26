@@ -7741,6 +7741,129 @@ class _TestSCP(_CheckSCP):
         finally:
             remove('src dst')
 
+    def _check_link_target(self, target, changed):
+        """Check whether a file reached through a symlink was changed"""
+
+        with open(target) as f:
+            self.assertEqual(f.read(), 'new' if changed else 'old')
+
+    @asynctest
+    async def test_get_dir_symlink_outside(self):
+        """Test getting a directory over SCP with a symlink leading outside"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        for link in ('dst/src', 'dst/src/dir', 'dst/src/dir/file'):
+            with self.subTest(link=link):
+                try:
+                    os.makedirs('src/dir')
+                    self._create_file('src/dir/file', 'new')
+                    os.makedirs('other/dir')
+                    self._create_file('other/file', 'old')
+                    self._create_file('other/dir/file', 'old')
+
+                    os.makedirs(os.path.dirname(link))
+                    target = 'other/file' if link.endswith('file') else 'other'
+                    os.symlink(os.path.abspath(target), link,
+                               target_is_directory=target == 'other')
+
+                    with self.assertRaises(SFTPBadMessage):
+                        await scp((self._scp_server, 'src'), 'dst',
+                                  recurse=True)
+
+                    self._check_link_target('other/file', False)
+                    self._check_link_target('other/dir/file', False)
+                finally:
+                    remove('src dst other')
+
+    @asynctest
+    async def test_get_dir_symlink_inside(self):
+        """Test getting a directory over SCP with a symlink staying inside"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.makedirs('src/dir')
+            self._create_file('src/dir/file', 'new')
+            os.makedirs('dst/src/real')
+            self._create_file('dst/src/real/file', 'old')
+            os.symlink('real', 'dst/src/dir', target_is_directory=True)
+
+            await scp((self._scp_server, 'src'), 'dst', recurse=True)
+
+            self._check_link_target('dst/src/real/file', True)
+        finally:
+            remove('src dst')
+
+    @asynctest
+    async def test_get_file_symlink(self):
+        """Test getting files over SCP where the target is a symlink"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            errors: List[Exception] = []
+
+            self._create_file('src1', 'new')
+            self._create_file('src2', 'new')
+            self._create_file('other', 'old')
+            os.mkdir('dst')
+            os.symlink(os.path.abspath('other'), 'dst/src1')
+
+            await scp((self._scp_server, 'src*'), 'dst',
+                      error_handler=errors.append)
+
+            self.assertEqual([type(exc) for exc in errors], [SFTPBadMessage])
+            self._check_link_target('other', False)
+            self._check_file('src2', 'dst/src2')
+
+            # A symlink given as the full destination path is followed
+            await scp((self._scp_server, 'src1'), 'dst/src1')
+            self._check_link_target('other', True)
+        finally:
+            remove('src1 src2 dst other')
+
+    @asynctest
+    async def test_get_dir_symlink_requested(self):
+        """Test getting a directory over SCP into a requested symlink"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.mkdir('src')
+            self._create_file('src/file', 'new')
+            os.mkdir('other')
+            os.symlink('other', 'dst', target_is_directory=True)
+
+            await scp((self._scp_server, 'src'), 'dst', recurse=True)
+
+            self._check_link_target('other/src/file', True)
+        finally:
+            remove('src dst other')
+
+    @asynctest
+    async def test_put_symlink(self):
+        """Test putting a file over SCP where the target is a symlink"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            self._create_file('src', 'new')
+            self._create_file('other', 'old')
+            os.mkdir('dst')
+            os.symlink(os.path.abspath('other'), 'dst/src')
+
+            await scp('src', (self._scp_server, 'dst'))
+
+            self._check_link_target('other', True)
+        finally:
+            remove('src dst other')
+
     @unittest.skipIf(sys.platform == 'win32', 'skip pipe tests on Windows')
     @asynctest
     async def test_copy_to_pipe(self):

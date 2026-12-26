@@ -854,8 +854,8 @@ def _check_local_containment(path: _LocalPath, dstroot: bytes,
         raise SFTPBadMessage(msg)
 
 
-def _check_local_destination(dstpath: bytes, dstroot: bytes,
-                             depth: int) -> None:
+def check_local_destination(dstpath: bytes, dstroot: bytes,
+                            depth: int) -> None:
     """Confirm a local path about to be written is allowed by a download
 
        A link at the top level of the download directory might have been
@@ -4502,7 +4502,7 @@ class SFTPClient:
                                  srcpath, dstpath)
 
                 if isinstance(dstfs, LocalFS):
-                    _check_local_destination(dstpath, dstroot, depth)
+                    check_local_destination(dstpath, dstroot, depth)
 
                 if not await dstfs.isdir(dstpath):
                     await dstfs.mkdir(dstpath)
@@ -4562,7 +4562,7 @@ class SFTPClient:
                     raise SFTPOpUnsupported('Remote copy not supported')
 
                 if isinstance(dstfs, LocalFS):
-                    _check_local_destination(dstpath, dstroot, depth)
+                    check_local_destination(dstpath, dstroot, depth)
 
                 await _SFTPFileCopier(block_size, max_requests,
                                       srcattrs.size or 0, sparse,

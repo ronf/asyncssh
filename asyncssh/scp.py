@@ -44,7 +44,8 @@ from .misc import BytesOrStr, FilePath, HostPort, MaybeAwait
 from .misc import async_context_manager, plural
 from .sftp import SFTPAttrs, SFTPGlob, SFTPName, SFTPServer, SFTPServerFS
 from .sftp import SFTPError, SFTPFailure, SFTPBadMessage, SFTPConnectionLost
-from .sftp import SFTPErrorHandler, SFTPProgressHandler, local_fs
+from .sftp import SFTPErrorHandler, SFTPProgressHandler
+from .sftp import LocalFS, check_local_destination, local_fs
 
 
 if TYPE_CHECKING:
@@ -832,9 +833,18 @@ class _SCPSink(_SCPHandler):
         self._block_size = block_size
         self._progress_handler = progress_handler
 
-    async def _recv_file(self, srcpath: bytes,
-                         dstpath: bytes, size: int) -> None:
+    def _check_destination(self, dstpath: bytes, dstroot: bytes,
+                           depth: int) -> None:
+        """Confirm a path about to be written is allowed by a download"""
+
+        if isinstance(self._fs, LocalFS):
+            check_local_destination(dstpath, dstroot, depth)
+
+    async def _recv_file(self, srcpath: bytes, dstpath: bytes,
+                         dstroot: bytes, size: int, depth: int) -> None:
         """Receive a file via SCP"""
+
+        self._check_destination(dstpath, dstroot, depth)
 
         file_obj = await self._fs.open(dstpath, 'wb')
         local_exc = None
@@ -883,7 +893,7 @@ class _SCPSink(_SCPHandler):
             raise final_exc
 
     async def _recv_dir(self, srcpath: bytes, dstpath: bytes,
-                        depth: int) -> None:
+                        dstroot: bytes, depth: int) -> None:
         """Receive a directory over SCP"""
 
         if not self._recurse:
@@ -894,6 +904,8 @@ class _SCPSink(_SCPHandler):
             raise _scp_error(SFTPFailure, 'Directory nesting too deep',
                              dstpath)
 
+        self._check_destination(dstpath, dstroot, depth)
+
         self.logger.info('  Starting receive of directory %s', dstpath)
 
         if await self._fs.exists(dstpath):
@@ -902,12 +914,16 @@ class _SCPSink(_SCPHandler):
         else:
             await self._fs.mkdir(dstpath)
 
-        await self._recv_files(srcpath, dstpath, depth + 1)
+        # Keep everything in a requested directory inside of it
+        if depth == 0:
+            dstroot = dstpath
+
+        await self._recv_files(srcpath, dstpath, dstroot, depth + 1)
 
         self.logger.info('  Finished receive of directory %s', dstpath)
 
     async def _recv_files(self, srcpath: bytes, dstpath: bytes,
-                          depth: int = 0) -> None:
+                          dstroot: bytes, depth: int = 0) -> None:
         """Receive files over SCP"""
 
         self.send_ok()
@@ -953,10 +969,10 @@ class _SCPSink(_SCPHandler):
 
                         if action == b'D':
                             await self._recv_dir(new_srcpath, new_dstpath,
-                                                 depth)
+                                                 dstroot, depth)
                         else:
-                            await self._recv_file(new_srcpath,
-                                                  new_dstpath, size)
+                            await self._recv_file(new_srcpath, new_dstpath,
+                                                  dstroot, size, depth)
 
                         if self._preserve:
                             self.logger.info('    Preserving attrs: %s', attrs)
@@ -984,7 +1000,7 @@ class _SCPSink(_SCPHandler):
                 self.handle_error(_scp_error(SFTPFailure, 'Not a directory',
                                              dstpath))
             else:
-                await self._recv_files(b'', dstpath)
+                await self._recv_files(b'', dstpath, dstpath)
         except (KeyboardInterrupt, asyncio.CancelledError):
             cancelled = True
             raise
@@ -1241,6 +1257,12 @@ async def scp(srcpaths: Union[_SCPConnPath, Sequence[_SCPConnPath]],
        out for links that result in loops. SCP does not provide a
        mechanism for preserving links. If you need this, consider using
        SFTP instead.
+
+       When copying to the local system, existing local symbolic links
+       with the same name as a requested file or directory are not
+       followed, and links inside a directory being copied are only
+       followed if they stay within that directory. To write through a
+       link, provide its full path as the destination path.
 
        The block_size value controls the size of read and write operations
        issued to copy the files. It defaults to 256 KB.
