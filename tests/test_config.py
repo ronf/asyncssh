@@ -1408,6 +1408,35 @@ class _TestOptions(TempDirTestCase):
         self.assertEqual(options.agent_path, 'agent')
         self.assertEqual(options.agent_forward_path, 'agent')
 
+    def test_identity_agent_auth_sock_override(self):
+        """Test IdentityAgent SSH_AUTH_SOCK overriding a later default"""
+
+        with open('config', 'w') as f:
+            f.write('Host host1\n'
+                    '  IdentityAgent SSH_AUTH_SOCK\n'
+                    'Host *\n'
+                    '  IdentityAgent default\n')
+
+        for host, agent_path in (('host1', 'agent'), ('host2', 'default')):
+            with self.subTest(host=host):
+                with patch.dict(os.environ, {'SSH_AUTH_SOCK': 'agent'}):
+                    options = asyncssh.SSHClientConnectionOptions(
+                        config='config', host=host)
+
+                self.assertEqual(options.agent_path, agent_path)
+
+    def test_identity_agent_auth_sock_unset(self):
+        """Test IdentityAgent SSH_AUTH_SOCK with no value in environment"""
+
+        with open('config', 'w') as f:
+            f.write('IdentityAgent SSH_AUTH_SOCK')
+
+        with patch.dict(os.environ):
+            os.environ.pop('SSH_AUTH_SOCK', None)
+            options = asyncssh.SSHClientConnectionOptions(config='config')
+
+        self.assertEqual(options.agent_path, '')
+
     @patch.dict(os.environ, {'LOGNAME': 'guest'})
     def test_client_options(self):
         """Test client connection options"""
