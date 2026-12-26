@@ -78,6 +78,10 @@ _abs_time_pattern = re.compile(r'(\d+)(Z?)')
 
 _DEFAULT_WRAP_LEN = 70
 
+# Received data is merged with the data queued before it when their combined
+# length is at most this, to limit the number of entries in receive queues
+MAX_MERGE_LEN = 4096
+
 
 class HashObject(Protocol):
     """Protocol for hashing data"""

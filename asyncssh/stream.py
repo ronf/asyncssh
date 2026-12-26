@@ -21,16 +21,17 @@
 """SSH stream handlers"""
 
 import asyncio
+from collections import deque
 import inspect
 import re
 from typing import TYPE_CHECKING, Any, AnyStr, AsyncIterator
-from typing import Callable, Dict, Generic, Iterable, List
+from typing import Callable, Deque, Dict, Generic, Iterable, List
 from typing import Optional, Pattern, Set, Tuple, Union, cast
 
 from .constants import EXTENDED_DATA_STDERR
 from .logging import SSHLogger
 from .misc import MaybeAwait, BreakReceived, ProtocolError, SignalReceived
-from .misc import SoftEOFReceived, TerminalSizeChanged
+from .misc import MAX_MERGE_LEN, SoftEOFReceived, TerminalSizeChanged
 from .session import DataType, SSHClientSession, SSHServerSession
 from .session import SSHTCPSession, SSHUNIXSession, SSHTunTapSession
 from .sftp import SFTPServer, run_sftp_server
@@ -48,7 +49,7 @@ if TYPE_CHECKING:
 else:
     _WaiterFuture = asyncio.Future
 
-_RecvBuf = List[Union[AnyStr, Exception]]
+_RecvBuf = Deque[Union[AnyStr, Exception]]
 _RecvBufMap = Dict[DataType, _RecvBuf[AnyStr]]
 _ReadLocks = Dict[DataType, asyncio.Lock]
 _ReadWaiters = Dict[DataType, Optional[_WaiterFuture]]
@@ -73,6 +74,10 @@ _NEWLINE = object()
 # Maximum number of signals, breaks, and other exceptions which can be
 # queued on a stream before being read
 _MAX_QUEUED_EXCEPTIONS = 256
+
+# Number of reads which can complete without blocking before other tasks
+# are allowed to run
+_MAX_READS_BEFORE_YIELD = 1000
 
 
 class SSHReader(Generic[AnyStr]):
@@ -394,6 +399,9 @@ class SSHWriter(Generic[AnyStr]):
 class SSHStreamSession(Generic[AnyStr]):
     """SSH stream session handler"""
 
+    # Whether each data packet must be returned by a separate read
+    _preserve_packets = False
+
     def __init__(self) -> None:
         self._chan: Optional['SSHChannel[AnyStr]'] = None
         self._conn: Optional['SSHConnection'] = None
@@ -408,7 +416,9 @@ class SSHStreamSession(Generic[AnyStr]):
         self._write_paused = False
         self._recv_buf_len = 0
         self._recv_exc_count = 0
-        self._recv_buf: _RecvBufMap[AnyStr] = {None: []}
+        self._recv_buf: _RecvBufMap[AnyStr] = {None: deque()}
+        self._mergeable: Set[DataType] = set()
+        self._reads_since_yield = 0
         self._read_locks: _ReadLocks = {None: asyncio.Lock()}
         self._read_waiters: _ReadWaiters = {None: None}
         self._drain_waiters: _DrainWaiters = {None: set()}
@@ -431,9 +441,29 @@ class SSHStreamSession(Generic[AnyStr]):
             assert self._loop is not None
             waiter: _WaiterFuture = self._loop.create_future()
             self._read_waiters[datatype] = waiter
+
+            # A blocked reader may have already looked at the data in the
+            # receive buffer, so new data can't be merged into it
+            self._mergeable.discard(datatype)
+
+            self._reads_since_yield = 0
             await waiter
         finally:
             self._read_waiters[datatype] = None
+
+    async def _maybe_yield_read(self) -> None:
+        """Let other tasks run if many reads have completed without blocking
+
+           This must be called before removing any data from the receive
+           buffer, so no data is lost if the read is cancelled here.
+
+        """
+
+        self._reads_since_yield += 1
+
+        if self._reads_since_yield > _MAX_READS_BEFORE_YIELD:
+            self._reads_since_yield = 0
+            await asyncio.sleep(0)
 
     def _unblock_read(self, datatype: DataType) -> None:
         """Signal that more data has arrived on the stream"""
@@ -441,6 +471,13 @@ class SSHStreamSession(Generic[AnyStr]):
         waiter = self._read_waiters[datatype]
         if waiter and not waiter.done():
             waiter.set_result(None)
+
+    @staticmethod
+    def _discard_entries(recv_buf: _RecvBuf[AnyStr], count: int) -> None:
+        """Discard entries at the beginning of a receive buffer"""
+
+        for _ in range(count):
+            recv_buf.popleft()
 
     def _should_block_drain(self, datatype: DataType) -> bool:
         """Return whether output is still being written to the channel"""
@@ -520,7 +557,7 @@ class SSHStreamSession(Generic[AnyStr]):
         self._limit = self._chan.get_recv_window()
 
         for datatype in chan.get_read_datatypes():
-            self._recv_buf[datatype] = []
+            self._recv_buf[datatype] = deque()
             self._read_locks[datatype] = asyncio.Lock()
             self._read_waiters[datatype] = None
 
@@ -547,8 +584,22 @@ class SSHStreamSession(Generic[AnyStr]):
     def data_received(self, data: AnyStr, datatype: DataType) -> None:
         """Handle incoming data on the channel"""
 
-        self._recv_buf[datatype].append(data)
+        recv_buf = self._recv_buf[datatype]
         self._recv_buf_len += len(data)
+
+        if recv_buf and datatype in self._mergeable:
+            last = recv_buf[-1]
+
+            if not isinstance(last, Exception) and \
+                    len(last) + len(data) <= MAX_MERGE_LEN:
+                recv_buf.pop()
+                data = last + data
+
+        recv_buf.append(data)
+
+        if not self._preserve_packets:
+            self._mergeable.add(datatype)
+
         self._unblock_read(datatype)
         self._maybe_pause_reading()
 
@@ -588,6 +639,8 @@ class SSHStreamSession(Generic[AnyStr]):
         break_read = False
 
         async with self._read_locks[datatype]:
+            await self._maybe_yield_read()
+
             while True:
                 while recv_buf and n != 0:
                     if isinstance(recv_buf[0], Exception):
@@ -595,7 +648,7 @@ class SSHStreamSession(Generic[AnyStr]):
                             break_read = True
                             break
                         else:
-                            exc = cast(Exception, recv_buf.pop(0))
+                            exc = cast(Exception, recv_buf.popleft())
                             self._recv_exc_count -= 1
 
                             if isinstance(exc, SoftEOFReceived):
@@ -613,7 +666,7 @@ class SSHStreamSession(Generic[AnyStr]):
                         n = 0
                         break
 
-                    data.append(cast(AnyStr, recv_buf.pop(0)))
+                    data.append(cast(AnyStr, recv_buf.popleft()))
                     self._recv_buf_len -= l
                     n -= l
 
@@ -674,16 +727,18 @@ class SSHStreamSession(Generic[AnyStr]):
         buflen = 0
 
         async with self._read_locks[datatype]:
+            await self._maybe_yield_read()
+
             while True:
                 while curbuf < len(recv_buf):
                     if isinstance(recv_buf[curbuf], Exception):
                         if buf:
-                            recv_buf[:curbuf] = []
+                            self._discard_entries(recv_buf, curbuf)
                             self._recv_buf_len -= buflen
                             raise asyncio.IncompleteReadError(
                                 cast(bytes, buf), None)
                         else:
-                            exc = recv_buf.pop(0)
+                            exc = recv_buf.popleft()
                             self._recv_exc_count -= 1
 
                             if isinstance(exc, SoftEOFReceived):
@@ -698,13 +753,13 @@ class SSHStreamSession(Generic[AnyStr]):
                     match = pat.search(buf, start)
                     if match:
                         idx = match.end()
-                        recv_buf[:curbuf] = []
+                        self._discard_entries(recv_buf, curbuf)
                         recv_buf[0] = buf[idx:]
                         buf = buf[:idx]
                         self._recv_buf_len -= idx
 
                         if not recv_buf[0]:
-                            recv_buf.pop(0)
+                            recv_buf.popleft()
 
                         self._maybe_resume_reading()
                         return buf
@@ -714,7 +769,7 @@ class SSHStreamSession(Generic[AnyStr]):
 
                 if self._eof_received or \
                         self._is_window_stuck(datatype, buflen):
-                    recv_buf[:curbuf] = []
+                    self._discard_entries(recv_buf, curbuf)
                     self._recv_buf_len -= buflen
                     self._maybe_resume_reading()
                     raise asyncio.IncompleteReadError(cast(bytes, buf), None)
@@ -903,6 +958,8 @@ class SSHUNIXStreamSession(SSHSocketStreamSession[AnyStr],
 class SSHTunTapStreamSession(SSHSocketStreamSession[bytes], SSHTunTapSession):
     """TUN/TAP stream session handler"""
 
+    _preserve_packets = True
+
     async def aiter(self, datatype: DataType) -> AsyncIterator[bytes]:
         """Allow SSHReader to be an async iterator"""
 
@@ -920,14 +977,16 @@ class SSHTunTapStreamSession(SSHSocketStreamSession[bytes], SSHTunTapSession):
 
         recv_buf = self._recv_buf[datatype]
 
+        await self._maybe_yield_read()
+
         while True:
             if recv_buf:
                 if isinstance(recv_buf[0], Exception):
-                    exc = cast(Exception, recv_buf.pop(0))
+                    exc = cast(Exception, recv_buf.popleft())
                     self._recv_exc_count -= 1
                     raise exc
 
-                data = cast(bytes, recv_buf.pop(0))
+                data = cast(bytes, recv_buf.popleft())
                 self._recv_buf_len -= len(data)
                 self._maybe_resume_reading()
                 return data

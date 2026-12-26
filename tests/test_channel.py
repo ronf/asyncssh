@@ -811,6 +811,40 @@ class _TestChannel(ServerTestCase):
             await wait_for_condition(lambda: chan in closed)
 
     @asynctest
+    async def test_small_packets_while_read_paused(self):
+        """Test small data packets arriving while reading is paused"""
+
+        # pylint: disable=protected-access
+
+        async with self.connect() as conn:
+            chan, session = await _create_session(conn)
+
+            chan.pause_reading()
+
+            for i in range(20000):
+                chan._accept_data(b'%d' % (i % 10))
+
+            self.assertLess(len(chan._recv_buf), 20)
+
+            # Order must be kept between different types of data
+            for _ in range(2):
+                chan._accept_data(b'a')
+                chan._accept_data(b'b')
+                chan._accept_data(b'c', asyncssh.EXTENDED_DATA_STDERR)
+
+            self.assertEqual([entry[0][-2:] for entry in chan._recv_buf][-4:],
+                             [b'ab', b'c', b'ab', b'c'])
+
+            chan.resume_reading()
+
+            self.assertEqual(''.join(session.recv_buf[None]),
+                             2000 * '0123456789' + 'abab')
+            self.assertEqual(
+                ''.join(session.recv_buf[asyncssh.EXTENDED_DATA_STDERR]), 'cc')
+
+            chan.close()
+
+    @asynctest
     async def test_inbound_conn_close_while_read_paused(self):
         """Test inbound connection close while reading is paused"""
 

@@ -23,6 +23,7 @@
 import asyncio
 from asyncio.subprocess import DEVNULL, PIPE, STDOUT
 import codecs
+from collections import deque
 import inspect
 import io
 import os
@@ -1192,14 +1193,16 @@ class SSHProcess(SSHStreamSession[AnyStr]):
                       writer: _WriterProtocol[AnyStr]) -> None:
         """Feed current receive buffer to a newly set writer"""
 
-        for buf in self._recv_buf[datatype]:
+        recv_buf = self._recv_buf[datatype]
+
+        while recv_buf:
+            buf = recv_buf.popleft()
+
             if isinstance(buf, Exception):
                 writer.write_exception(buf)
             else:
                 writer.write(buf)
                 self._recv_buf_len -= len(buf)
-
-        self._recv_buf[datatype].clear()
 
         if self._eof_received:
             writer.write_eof()
@@ -1307,10 +1310,10 @@ class SSHClientProcess(SSHProcess[AnyStr], SSHClientStreamSession[AnyStr]):
 
         recv_buf = self._recv_buf[datatype]
 
+        self._recv_buf[datatype] = deque()
+
         if recv_buf and isinstance(recv_buf[-1], Exception):
-            recv_buf, self._recv_buf[datatype] = recv_buf[:-1], recv_buf[-1:]
-        else:
-            self._recv_buf[datatype] = []
+            self._recv_buf[datatype].append(recv_buf.pop())
 
         buf = cast(AnyStr, '' if self._encoding else b'')
         return buf.join(cast(Iterable[AnyStr], recv_buf))

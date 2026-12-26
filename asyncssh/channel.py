@@ -23,13 +23,14 @@
 import asyncio
 import binascii
 import codecs
+from collections import deque
 import inspect
 import re
 import signal as _signal
 import sys
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, AnyStr, Awaitable, Callable
-from typing import Dict, Generic, Iterable, List, Mapping, Optional
+from typing import Deque, Dict, Generic, Iterable, List, Mapping, Optional
 from typing import Sequence, Set, Tuple, Union, cast
 
 from . import constants
@@ -51,7 +52,7 @@ from .logging import SSHLogger
 from .misc import ChannelOpenError, EnvMap, MaybeAwait, ProtocolError
 from .misc import TermModes, TermSize, TermSizeArg
 from .misc import decode_env, encode_env, get_symbol_names, map_handler_name
-from .misc import match_env
+from .misc import MAX_MERGE_LEN, match_env
 
 from .packet import Boolean, Byte, String, UInt32, SSHPacket, SSHPacketHandler
 
@@ -96,6 +97,9 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
 
     _read_datatypes: Set[int] = set()
     _write_datatypes: Set[int] = set()
+
+    # Whether each data packet must be delivered to the session separately
+    _preserve_packets = False
 
     def __init__(self, conn: 'SSHConnection',
                  loop: asyncio.AbstractEventLoop, encoding: Optional[str],
@@ -142,7 +146,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         self._recv_window = window
         self._recv_pktsize = max_pktsize
         self._recv_paused: Union[bool, str] = 'starting'
-        self._recv_buf: List[Tuple[bytes, DataType]] = []
+        self._recv_buf: Deque[Tuple[bytes, DataType]] = deque()
 
         self._request_queue: List[Tuple[str, SSHPacket, bool]] = []
         self._servicing_requests = False
@@ -293,7 +297,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         """Discard unreceived data and clean up if close received"""
 
         # Discard unreceived data
-        self._recv_buf = []
+        self._recv_buf.clear()
         self._recv_paused = False
 
         # If recv is close_pending, we know send is already closed
@@ -366,7 +370,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         """Flush as much data in the recv buffer as the application allows"""
 
         while self._recv_buf and not self._recv_paused:
-            self._deliver_data(*self._recv_buf.pop(0))
+            self._deliver_data(*self._recv_buf.popleft())
 
         if not self._recv_buf and self._recv_paused != 'starting':
             if self._encoding and not exc and \
@@ -435,6 +439,14 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         self._recv_window -= len(data)
 
         if self._recv_paused:
+            if self._recv_buf and not self._preserve_packets:
+                last_data, last_datatype = self._recv_buf[-1]
+
+                if last_datatype == datatype and \
+                        len(last_data) + len(data) <= MAX_MERGE_LEN:
+                    self._recv_buf.pop()
+                    data = last_data + data
+
             self._recv_buf.append((data, datatype))
         else:
             self._deliver_data(data, datatype)
@@ -2260,6 +2272,8 @@ class SSHUNIXChannel(SSHForwardChannel[AnyStr]):
 
 class SSHTunTapChannel(SSHForwardChannel[bytes]):
     """SSH TunTap channel"""
+
+    _preserve_packets = True
 
     def __init__(self, conn: 'SSHConnection',
                  loop: asyncio.AbstractEventLoop, encoding: Optional[str],

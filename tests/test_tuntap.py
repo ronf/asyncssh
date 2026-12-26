@@ -880,6 +880,32 @@ class _TestTunTap(ServerTestCase):
             await self._check_tuntap_echo(conn.open_tun(35))
 
     @asynctest
+    async def test_packet_boundaries(self):
+        """Test keeping packets separate when they're queued"""
+
+        # pylint: disable=protected-access
+
+        async with self.connect() as conn:
+            reader, writer = await conn.open_tap(33)
+            chan = reader.channel
+
+            # Queue packets in both the channel and the reader
+            chan.pause_reading()
+
+            for data in (b'1', b'2', b'3'):
+                chan._accept_data(data)
+
+            chan.resume_reading()
+
+            for data in (b'4', b'5'):
+                chan._accept_data(data)
+
+            for data in (b'1', b'2', b'3', b'4', b'5'):
+                self.assertEqual((await reader.read()), data)
+
+            writer.close()
+
+    @asynctest
     async def test_open_tun_denied(self):
         """Test returning an open error on a layer 3 tunnel"""
 
