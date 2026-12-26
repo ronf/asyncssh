@@ -2550,8 +2550,8 @@ def _match_next(data: bytes, keytype: bytes, public: bool = False) -> \
     while end != 0:
         end = data.find(b'\n', start) + 1
 
-        line = data[start:end] if end else data[start:]
-        line = line.rstrip()
+        raw_line = data[start:end] if end else data[start:]
+        line = raw_line.rstrip()
 
         if (line.startswith(b'-----BEGIN ') and
                 line.endswith(b' ' + keytype + b'-----')):
@@ -2574,7 +2574,7 @@ def _match_next(data: bytes, keytype: bytes, public: bool = False) -> \
                 return 'rfc4716', _parse_rfc4716(data), end
             else:
                 try:
-                    cert = _parse_openssh(line)
+                    cert = _parse_openssh(raw_line.rstrip(b'\r\n'))
                 except KeyImportError:
                     pass
                 else:

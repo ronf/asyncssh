@@ -2552,6 +2552,22 @@ class _TestPublicKeyTopLevel(TempDirTestCase):
         self.assertIsNotNone(get_certificate_algs())
         self.assertEqual(bool(get_x509_certificate_algs()), x509_available)
 
+    def test_openssh_comment_trailing_whitespace(self):
+        """Preserve trailing whitespace in OpenSSH comments"""
+
+        comment = b'work laptop \t'
+        key = asyncssh.generate_private_key('ssh-ed25519', comment=comment)
+        cert = key.generate_user_certificate(key, 'user', comment=comment)
+
+        for data, load in ((key.export_public_key(),
+                            asyncssh.import_public_key),
+                           (cert.export_certificate(),
+                            asyncssh.import_certificate)):
+            for ending in (b'\n', b'\r\n', b''):
+                with self.subTest(load=load.__name__, ending=ending):
+                    self.assertEqual(
+                        load(data[:-1] + ending).get_comment_bytes(), comment)
+
     def test_public_key_algorithm_mismatch(self):
         """Test algorithm mismatch in SSH public key"""
 
