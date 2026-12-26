@@ -85,6 +85,7 @@ from asyncssh.scp import _get_name_patterns, _is_remote_path, _start_remote
 from asyncssh.sftp import SAFE_SFTP_READ_LEN, SAFE_SFTP_WRITE_LEN
 from asyncssh.sftp import LocalFile, SFTPHandler, SFTPLimits, SFTPServerHandler
 from asyncssh.sftp import _lookup_gid, _lookup_group, _lookup_uid, _lookup_user
+from asyncssh.sftp import _open_file
 
 from .server import ServerTestCase
 from .util import add_async_tests, also_async, asynctest
@@ -119,6 +120,12 @@ def lookup_group(gid):
     """Return the group name associated with a gid"""
 
     return cast(Any, grp).getgrgid(gid).gr_name if _pwd_available else ''
+
+
+def make_pipe(path):
+    """Create a named pipe"""
+
+    cast(Any, os).mkfifo(path)
 
 
 def remove(files):
@@ -2897,6 +2904,73 @@ class _TestSFTP(_CheckSFTP):
             remove('dir')
 
     @also_async
+    @unittest.skipIf(sys.platform == 'win32', 'skip pipe tests on Windows')
+    @asynctest
+    async def test_open_pipe(self):
+        """Test opening a named pipe on the server"""
+
+        try:
+            make_pipe('pipe')
+
+            async with self.connect() as conn:
+                for version in (3, 6):
+                    async with conn.start_sftp_client(
+                            sftp_version=version) as sftp:
+                        for mode in ('rb', 'wb', 'ab', 'r+b'):
+                            with self.subTest(version=version, mode=mode):
+                                with self.assertRaisesRegex(SFTPFailure,
+                                                            'named pipes'):
+                                    await sftp.open('pipe', mode)
+        finally:
+            remove('pipe')
+
+    @unittest.skipIf(sys.platform == 'win32', 'skip pipe tests on Windows')
+    @sftp_test
+    async def test_copy_pipe(self, sftp):
+        """Test copying from and to a named pipe"""
+
+        try:
+            self._create_file('file')
+            make_pipe('pipe')
+
+            for method in (sftp.get, sftp.put):
+                for src, dst in (('pipe', 'dst'), ('file', 'pipe')):
+                    with self.subTest(method=method.__name__, src=src):
+                        with self.assertRaisesRegex(SFTPFailure,
+                                                    'named pipes'):
+                            await method(src, dst)
+        finally:
+            remove('file pipe dst')
+
+    @unittest.skipIf(sys.platform == 'win32', 'skip pipe tests on Windows')
+    def test_open_replaced_by_pipe(self):
+        """Test a file being replaced by a named pipe before it is opened"""
+
+        try:
+            self._create_file('file')
+            make_pipe('pipe')
+
+            with patch('os.stat', return_value=os.stat('file')):
+                with self.assertRaisesRegex(SFTPFailure, 'named pipes'):
+                    _open_file('pipe', os.O_RDONLY)
+        finally:
+            remove('file pipe')
+
+    @unittest.skipIf(sys.platform == 'win32', 'skip pipe tests on Windows')
+    def test_open_blocking(self):
+        """Test opened files are left in blocking mode"""
+
+        try:
+            self._create_file('file')
+            fd = _open_file('file', os.O_RDONLY)
+
+            try:
+                self.assertTrue(os.get_blocking(fd))
+            finally:
+                os.close(fd)
+        finally:
+            remove('file')
+
     @sftp_test
     async def test_readlink(self, sftp):
         """Test reading a symlink"""
@@ -7666,6 +7740,23 @@ class _TestSCP(_CheckSCP):
             self._check_file('src/file1', 'dst/src/file1')
         finally:
             remove('src dst')
+
+    @unittest.skipIf(sys.platform == 'win32', 'skip pipe tests on Windows')
+    @asynctest
+    async def test_copy_to_pipe(self):
+        """Test getting and putting a file over SCP to a named pipe"""
+
+        try:
+            self._create_file('src')
+            make_pipe('pipe')
+
+            with self.assertRaisesRegex(SFTPFailure, 'named pipes'):
+                await scp((self._scp_server, 'src'), 'pipe')
+
+            with self.assertRaisesRegex(SFTPFailure, 'named pipes'):
+                await scp('src', (self._scp_server, 'pipe'))
+        finally:
+            remove('src pipe')
 
     @also_async
     @unittest.skipIf(sys.platform == 'win32',

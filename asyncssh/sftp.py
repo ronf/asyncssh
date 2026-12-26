@@ -942,6 +942,47 @@ def _to_local_path(path: bytes) -> _LocalPath:
         return os.fsencode(path)
 
 
+def _check_not_pipe(attrs: os.stat_result) -> None:
+    """Report an error if file attributes are for a named pipe"""
+
+    if stat.S_ISFIFO(attrs.st_mode):
+        raise SFTPFailure('Opening named pipes is not supported')
+
+
+def _open_file(path: Union[bytes, str], flags: int,
+               perms: int = 0o666) -> int:
+    """Open a local file, reporting an error if it is a named pipe
+
+       Opening or reading a named pipe can block forever, which would
+       stop everything else running on the event loop.
+
+    """
+
+    if sys.platform == 'win32': # pragma: cover only win32
+        return os.open(path, flags, perms)
+    else:
+        # Avoid opening a pipe when possible, as that can disturb
+        # a process which is waiting for something to open it
+        try:
+            attrs = os.stat(path)
+        except OSError:
+            pass
+        else:
+            _check_not_pipe(attrs)
+
+        # The path could have been replaced by a pipe since the check above
+        fd = os.open(path, flags | os.O_NONBLOCK, perms)
+
+        try:
+            _check_not_pipe(os.fstat(fd))
+            os.set_blocking(fd, True)
+        except BaseException:
+            os.close(fd)
+            raise
+
+        return fd
+
+
 def _setstat(path: Union[int, _SFTPPath], attrs: 'SFTPAttrs', *,
              follow_symlinks: bool = True) -> None:
     """Utility function to set file attributes"""
@@ -8259,7 +8300,7 @@ class SFTPServer:
         perms = 0o666 if attrs.permissions is None else attrs.permissions
 
         file_obj = open(_to_local_path(self.map_path(path)), mode, buffering=0,
-                        opener=lambda path, _: os.open(path, flags, perms))
+                        opener=lambda path, _: _open_file(path, flags, perms))
 
         if mode[0] in 'wx':
             make_sparse_file(file_obj)
@@ -8360,7 +8401,8 @@ class SFTPServer:
         perms = 0o666 if attrs.permissions is None else attrs.permissions
 
         file_obj = open(_to_local_path(self.map_path(path)), mode, buffering=0,
-                        opener=lambda path, _: os.open(path, open_flags, perms))
+                        opener=lambda path, _: _open_file(path, open_flags,
+                                                          perms))
 
         if mode[0] in 'wx':
             make_sparse_file(file_obj)
@@ -9037,7 +9079,7 @@ class LocalFS:
 
         # pylint: disable=unused-argument
 
-        file_obj = open(_to_local_path(path), mode)
+        file_obj = open(_to_local_path(path), mode, opener=_open_file)
 
         if mode[0] in 'wx':
             make_sparse_file(file_obj)
