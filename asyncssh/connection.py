@@ -9856,7 +9856,10 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
         if agent_path == ():
             agent_path = os.environ.get('SSH_AUTH_SOCK', '')
 
-        agent_path = str(Path(agent_path).expanduser()) if agent_path else ''
+        agent_path: Optional[str]
+
+        if agent_path:
+            agent_path = str(Path(agent_path).expanduser())
 
         if pkcs11_provider == ():
             pkcs11_provider = \

@@ -2235,6 +2235,28 @@ class _TestPublicKeyAuth(ServerTestCase):
                 await self.connect(username='ckey',
                                    known_hosts='.ssh/known_hosts')
 
+    @asynctest
+    async def test_agent_disabled(self):
+        """Test an ssh-agent isn't contacted when it is disabled"""
+
+        write_file('config', 'IdentityAgent none\n', 'w')
+
+        for desc, kwargs, opened in (
+                ('Default agent', {}, True),
+                ('Agent path of None', {'agent_path': None}, False),
+                ('Identity agent of none', {'config': 'config'}, False)):
+            with self.subTest(desc):
+                with patch.dict(os.environ, HOME='xxx', USERPROFILE='xxx',
+                                SSH_AUTH_SOCK=''), \
+                        patch('asyncssh.agent.open_agent',
+                              side_effect=OSError) as open_agent:
+                    with self.assertRaises(asyncssh.PermissionDenied):
+                        await self.connect(username='ckey',
+                                           known_hosts='.ssh/known_hosts',
+                                           **kwargs)
+
+                self.assertEqual(open_agent.called, opened)
+
     @also_async
     @asynctest
     async def test_public_key_auth(self):
