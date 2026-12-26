@@ -9853,6 +9853,10 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
         if agent_path == ():
             agent_path = cast(DefTuple[str], config.get('IdentityAgent', ()))
 
+            # As in OpenSSH, this value selects the environment variable
+            if agent_path == 'SSH_AUTH_SOCK':
+                agent_path = ()
+
         if agent_path == ():
             agent_path = os.environ.get('SSH_AUTH_SOCK', '')
 

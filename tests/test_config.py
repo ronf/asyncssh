@@ -1396,6 +1396,18 @@ del _TestConfig
 class _TestOptions(TempDirTestCase):
     """Test client and server connection options"""
 
+    def test_identity_agent_auth_sock(self):
+        """Test IdentityAgent set to SSH_AUTH_SOCK"""
+
+        with open('config', 'w') as f:
+            f.write('IdentityAgent SSH_AUTH_SOCK\nForwardAgent yes')
+
+        with patch.dict(os.environ, {'SSH_AUTH_SOCK': 'agent'}):
+            options = asyncssh.SSHClientConnectionOptions(config='config')
+
+        self.assertEqual(options.agent_path, 'agent')
+        self.assertEqual(options.agent_forward_path, 'agent')
+
     @patch.dict(os.environ, {'LOGNAME': 'guest'})
     def test_client_options(self):
         """Test client connection options"""
