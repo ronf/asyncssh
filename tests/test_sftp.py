@@ -7022,6 +7022,13 @@ class _TestSFTPUnknownSize(_CheckSFTP):
     async def test_special_file(self, sftp):
         """Test that special files aren't read until EOF"""
 
+        def _report_progress(_srcpath, _dstpath, bytes_copied, total_bytes):
+            """Record progress of copy"""
+
+            reports.append((bytes_copied, total_bytes))
+
+        reports: List[Tuple[int, int]] = []
+
         with patch.object(_UnknownSizeSFTPServer, 'filetype',
                           FILEXFER_TYPE_CHAR_DEVICE):
             try:
@@ -7030,8 +7037,9 @@ class _TestSFTPUnknownSize(_CheckSFTP):
                 async with sftp.open('src', 'rb') as f:
                     self.assertEqual(await f.read(), b'')
 
-                await sftp.get('src', 'dst')
+                await sftp.get('src', 'dst', progress_handler=_report_progress)
                 self.assertEqual(os.path.getsize('dst'), 0)
+                self.assertEqual(reports, [(0, 0)])
             finally:
                 remove('src dst')
 
