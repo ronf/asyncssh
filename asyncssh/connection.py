@@ -9851,10 +9851,12 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
         self.disable_trivial_auth = disable_trivial_auth
 
         if agent_path == ():
-            agent_path = cast(DefTuple[str], config.get('IdentityAgent', ()))
+            agent_path = cast(Optional[str],
+                              config.get('IdentityAgent', 'SSH_AUTH_SOCK'))
 
-        if agent_path == ():
-            agent_path = os.environ.get('SSH_AUTH_SOCK', '')
+            # As in OpenSSH, this value selects the environment variable
+            if agent_path == 'SSH_AUTH_SOCK':
+                agent_path = os.environ.get('SSH_AUTH_SOCK', '')
 
         agent_path: Optional[str]
 
