@@ -7490,12 +7490,20 @@ class SFTPServerHandler(SFTPHandler):
                 else:
                     size = min(read_from_length, _COPY_DATA_BLOCK_SIZE)
 
-                data = self._server.read(src, read_from_offset, size)
+                try:
+                    data = self._server.read(src, read_from_offset, size)
 
-                if inspect.isawaitable(data):
-                    data = await data
+                    if inspect.isawaitable(data):
+                        data = await data
+                except SFTPEOFError:
+                    break
 
-                data: bytes
+                data = cast(bytes, data)
+
+                # A read can return less than was requested before the end
+                # of the file, so only stop when no data is returned
+                if not data:
+                    break
 
                 result = self._server.write(dst, write_to_offset, data)
 
@@ -7505,14 +7513,11 @@ class SFTPServerHandler(SFTPHandler):
                 # Let other sessions run between blocks
                 await asyncio.sleep(0)
 
-                if len(data) < size:
-                    break
-
-                read_from_offset += size
-                write_to_offset += size
+                read_from_offset += len(data)
+                write_to_offset += len(data)
 
                 if not read_to_end:
-                    read_from_length -= size
+                    read_from_length -= len(data)
         else:
             raise SFTPInvalidHandle('Invalid file handle')
 

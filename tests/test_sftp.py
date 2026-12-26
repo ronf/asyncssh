@@ -44,7 +44,8 @@ except ImportError: # pragma: no cover
 
 import asyncssh
 
-from asyncssh import SFTPError, SFTPNoSuchFile, SFTPPermissionDenied
+from asyncssh import SFTPEOFError, SFTPError, SFTPNoSuchFile
+from asyncssh import SFTPPermissionDenied
 from asyncssh import SFTPFailure, SFTPBadMessage, SFTPNoConnection
 from asyncssh import SFTPConnectionLost, SFTPOpUnsupported, SFTPInvalidHandle
 from asyncssh import SFTPNoSuchPath, SFTPFileAlreadyExists, SFTPWriteProtect
@@ -345,6 +346,20 @@ class _SmallBlockSizeSFTPServer(SFTPServer):
         """Limit reads to return no more than 4 KB at a time"""
 
         return super().read(file_obj, offset, min(size, 4096))
+
+
+class _ReadEOFErrorSFTPServer(SFTPServer):
+    """Raise an error on reads at the end of a file"""
+
+    async def read(self, file_obj, offset, size):
+        """Raise an EOF error instead of returning no data"""
+
+        data = super().read(file_obj, offset, size)
+
+        if not data:
+            raise SFTPEOFError
+
+        return data
 
 
 class _TruncateSFTPServer(SFTPServer):
@@ -6687,6 +6702,50 @@ class _TestSFTPSmallBlockSize(_CheckSFTP):
             self._check_file('src', 'dst')
         finally:
             remove('src dst')
+
+    @sftp_test
+    async def test_remote_copy(self, sftp):
+        """Test remote copy on an SFTP server with a small block size"""
+
+        data = os.urandom(20000)
+
+        # Lengths of 0 and past the end of the file copy the rest of it
+        for offset, length, end in ((0, 0, 20000), (5000, 0, 20000),
+                                    (0, 10000, 10000), (5000, 4096, 9096),
+                                    (0, 30000, 20000)):
+            with self.subTest(offset=offset, length=length):
+                try:
+                    self._create_file('src', data)
+
+                    await sftp.remote_copy('src', 'dst', offset, length)
+
+                    with open('dst', 'rb') as f:
+                        self.assertEqual(f.read(), data[offset:end])
+                finally:
+                    remove('src dst')
+
+
+class _TestSFTPReadEOFError(_CheckSFTP):
+    """Unit test for SFTP server raising an error on reads at EOF"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SFTP server which raises an error on reads at EOF"""
+
+        return await cls.create_server(sftp_factory=_ReadEOFErrorSFTPServer)
+
+    @sftp_test
+    async def test_remote_copy(self, sftp):
+        """Test remote copy to the end of a file"""
+
+        for size in (0, 1000, 256*1024):
+            with self.subTest(size=size):
+                try:
+                    self._create_file('src', os.urandom(size))
+                    await sftp.remote_copy('src', 'dst')
+                    self._check_file('src', 'dst')
+                finally:
+                    remove('src dst')
 
 
 class _TestSFTPEOFDuringCopy(_CheckSFTP):
