@@ -21,6 +21,7 @@
 """X11 forwarding support"""
 
 import asyncio
+import contextlib
 import os
 from pathlib import Path
 import socket
@@ -123,6 +124,9 @@ class SSHXAuthorityEntry(NamedTuple):
 
         def _string(data: bytes) -> bytes:
             """Construct a binary string with a 16-bit length"""
+
+            if len(data) > 65535:
+                raise ValueError('Xauthority value too long')
 
             return _uint16(len(data)) + data
 
@@ -474,6 +478,10 @@ async def update_xauth(auth_path: Optional[str], host: str, dpynum: str,
     host = host.encode('idna')
     dpynum = str(dpynum).encode('ascii')
 
+    new_entry = SSHXAuthorityEntry(XAUTH_FAMILY_HOSTNAME, host,
+                                   dpynum, auth_proto, auth_data)
+    new_entry_bytes = bytes(new_entry)
+
     auth_path = get_xauth_path(auth_path)
     new_auth_path = auth_path + XAUTH_LOCK_SUFFIX
     new_file = None
@@ -495,21 +503,23 @@ async def update_xauth(auth_path: Optional[str], host: str, dpynum: str,
     if not new_file:
         raise ValueError('Unable to acquire Xauthority lock')
 
-    with new_file:
-        new_entry = SSHXAuthorityEntry(XAUTH_FAMILY_HOSTNAME, host,
-                                       dpynum, auth_proto, auth_data)
+    try:
+        with new_file:
+            new_file.write(new_entry_bytes)
 
-        new_file.write(bytes(new_entry))
-
-        for entry in walk_xauth(auth_path):
-            if (entry.family != new_entry.family or
-                    entry.addr != new_entry.addr or
-                    entry.dpynum != new_entry.dpynum):
-                new_file.write(bytes(entry))
-
-        new_file.close()
+            for entry in walk_xauth(auth_path):
+                if (entry.family != new_entry.family or
+                        entry.addr != new_entry.addr or
+                        entry.dpynum != new_entry.dpynum):
+                    new_file.write(bytes(entry))
 
         os.replace(new_auth_path, auth_path)
+    except BaseException:
+        # Release the lock if the update couldn't be completed
+        with contextlib.suppress(OSError):
+            os.unlink(new_auth_path)
+
+        raise
 
 
 async def create_x11_client_listener(loop: asyncio.AbstractEventLoop,
@@ -545,9 +555,13 @@ async def create_x11_server_listener(conn: 'SSHServerConnection',
         try:
             await update_xauth(auth_path, X11_LISTEN_HOST, str(dpynum),
                                auth_proto, auth_data)
-        except ValueError:
+        except (OSError, ValueError) as exc:
+            conn.logger.info('Unable to update Xauthority file: %s', exc)
             tcp_listener.close()
             break
+        except BaseException:
+            tcp_listener.close()
+            raise
 
         return SSHX11ServerListener(tcp_listener, display)
 
