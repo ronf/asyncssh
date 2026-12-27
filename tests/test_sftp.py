@@ -420,7 +420,7 @@ class _UnknownSizeSFTPServer(SFTPServer):
     def write(self, file_obj, offset, data):
         """Return an error on writes which contain no data"""
 
-        if not data:
+        if not data: # pragma: no cover
             raise SFTPFailure('Empty write')
 
         return super().write(file_obj, offset, data)
@@ -6957,7 +6957,7 @@ class _TestSFTPUnknownSize(_CheckSFTP):
 
             attrs = hide_size(self, file_obj)
 
-            if file_obj.writable():
+            if file_obj.writable(): # pragma: no branch
                 attrs.size = os.fstat(file_obj.fileno()).st_size
 
             return attrs
