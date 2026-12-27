@@ -47,7 +47,7 @@ from asyncssh.socks import SOCKS5, SOCKS5_AUTH_NONE, SSHSOCKSForwarder
 from asyncssh.socks import SOCKS4_OK_RESPONSE, SOCKS5_OK_RESPONSE_HDR
 
 from .server import Server, ServerTestCase
-from .util import add_async_tests, also_async, asynctest, echo
+from .util import add_async_tests, also_async, asynctest, close_after, echo
 from .util import make_certificate, track_calls, try_remove
 from .util import wait_for_condition
 
@@ -940,6 +940,19 @@ class _TestTCPForwarding(_CheckForwarding):
 
         async with self.connect() as conn:
             await self._check_connection(conn)
+
+    @asynctest
+    async def test_connection_close_after_open(self):
+        """Test the SSH connection closing right after a remote open"""
+
+        with patch('asyncssh.channel.SSHTCPChannel.process_open_confirmation',
+                   close_after(asyncssh.SSHTCPChannel.
+                               process_open_confirmation)):
+            async with self.connect() as conn:
+                with self.assertRaises(asyncssh.ChannelOpenError) as exc:
+                    await conn.open_connection('', 7)
+
+                self.assertEqual(exc.exception.code, OPEN_CONNECT_FAILED)
 
     @asynctest
     async def test_connection_failure(self):

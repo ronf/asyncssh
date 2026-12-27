@@ -156,6 +156,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         self._open_waiter: Optional[asyncio.Future[SSHPacket]] = None
         self._request_waiters: List[asyncio.Future[bool]] = []
 
+        self._conn_closed = False
         self._close_event = asyncio.Event()
 
         self._recv_chan: Optional[int] = conn.add_channel(self)
@@ -547,6 +548,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
 
         self.logger.info('Closing channel due to connection close')
 
+        self._conn_closed = True
         self._send_state = 'closed'
         self._close_send()
         self._cleanup(exc)
@@ -831,7 +833,20 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
                                UInt32(self._recv_window),
                                UInt32(self._recv_pktsize), *args, handler=self)
 
-        return await self._open_waiter
+        packet = await self._open_waiter
+
+        # The connection may have closed after the open confirmation
+        # arrived but before this task resumed
+        self._check_conn_open()
+
+        return packet
+
+    def _check_conn_open(self) -> None:
+        """Raise an error if the connection closed while opening a channel"""
+
+        if self._conn_closed:
+            raise ChannelOpenError(OPEN_CONNECT_FAILED,
+                                   'SSH connection closed')
 
     def send_packet(self, pkttype: int, *args: bytes) -> None:
         """Send a packet on the channel"""
@@ -1328,12 +1343,16 @@ class SSHClientChannel(SSHChannel[AnyStr]):
 
             modes += Byte(PTY_OP_END)
 
-            if not (await self._make_request(b'pty-req',
-                                             String(term_type or ''),
-                                             UInt32(width), UInt32(height),
-                                             UInt32(pixwidth),
-                                             UInt32(pixheight),
-                                             String(modes))):
+            result = await self._make_request(b'pty-req',
+                                              String(term_type or ''),
+                                              UInt32(width), UInt32(height),
+                                              UInt32(pixwidth),
+                                              UInt32(pixheight),
+                                              String(modes))
+
+            self._check_conn_open()
+
+            if not result:
                 self.close()
                 raise ChannelOpenError(OPEN_REQUEST_PTY_FAILED,
                                        'PTY request failed')
@@ -1341,9 +1360,14 @@ class SSHClientChannel(SSHChannel[AnyStr]):
         if x11_forwarding:
             self.logger.debug1('  X11 forwarding enabled')
 
+            # Keep the connection, so the listener can still be detached
+            # if this channel is cleaned up while X11 is being set up
+            conn = self._conn
+            assert conn is not None
+
             try:
                 attach_result: Optional[Tuple[bytes, bytes, int]] = \
-                    await self._conn.attach_x11_listener(
+                    await conn.attach_x11_listener(
                         self, x11_display, x11_auth_path, x11_single_connection)
             except ValueError as exc:
                 if x11_forwarding != 'ignore_failure':
@@ -1363,8 +1387,11 @@ class SSHClientChannel(SSHChannel[AnyStr]):
                     UInt32(screen))
 
                 if not result:
-                    if self._conn:
-                        self._conn.detach_x11_listener(self)
+                    # If this channel was cleaned up during the attach,
+                    # its cleanup ran too early to detach it
+                    conn.detach_x11_listener(self)
+
+                    self._check_conn_open()
 
                     if x11_forwarding != 'ignore_failure':
                         self.close()
@@ -1388,6 +1415,8 @@ class SSHClientChannel(SSHChannel[AnyStr]):
         else:
             self.logger.info('  Interactive shell requested')
             result = await self._make_request(b'shell')
+
+        self._check_conn_open()
 
         if not result:
             self.close()
