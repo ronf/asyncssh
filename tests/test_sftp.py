@@ -6297,6 +6297,158 @@ class _TestSFTPChroot(_CheckSFTP):
             remove('chroot/a chroot/c chroot/file')
 
     @sftp_test
+    async def test_chroot_rename_dir_undo_via_inner_link(self, sftp):
+        """Test undoing a move with a path through a link in the directory"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        for method in (sftp.rename, sftp.posix_rename):
+            for oldpath, newpath in (('a/b/c/up/c', 'c'),
+                                     ('a/b/c', 'a/b/c/top/c')):
+                with self.subTest(method=method.__name__, oldpath=oldpath):
+                    try:
+                        os.makedirs('chroot/a/b/c')
+                        self._create_file('chroot/file')
+
+                        await sftp.symlink('../../../file', 'a/b/c/rel')
+                        await sftp.symlink('..', 'a/b/c/up')
+                        await sftp.symlink('../../..', 'a/b/c/top')
+
+                        with patch('os.symlink', side_effect=OSError(
+                                errno.EIO, 'Simulated failure')):
+                            with self.assertRaises(SFTPFailure):
+                                await method(oldpath, newpath)
+
+                        self.assertFalse(os.path.lexists('chroot/c'))
+                        self._check_link_text('chroot/a/b/c/rel',
+                                              '../../../file')
+                        self._check_contained('chroot')
+                        self.assertEqual(sorted(os.listdir('chroot/a/b/c')),
+                                         ['rel', 'top', 'up'])
+                    finally:
+                        remove('chroot/a chroot/c chroot/file')
+
+    @sftp_test
+    async def test_chroot_rename_dir_undo_path_too_long(self, sftp):
+        """Test undoing a move which makes the path of a link too long"""
+
+        if sys.platform == 'win32': # pragma: no cover
+            raise unittest.SkipTest('skip path limit test on Windows')
+
+        path_max = os.pathconf('.', 'PC_PATH_MAX')
+        name = 200*'n'
+
+        # Leave room for the path of the moved directory, but not for
+        # the path of the link with the long name in it
+        parent_len = path_max - len(os.path.abspath('chroot')) - 150
+        parent = 'p'
+
+        while len(parent) < parent_len:
+            parent += '/' + min(200, parent_len - len(parent))*'p'
+
+        depth = parent.count('/') + 5
+        deep = 'a' + depth*'/d'
+
+        try:
+            await sftp.makedirs(parent)
+            await sftp.makedirs(deep + '/c')
+
+            await sftp.symlink((depth + 2)*'../', deep + '/c/root')
+            await sftp.symlink('..', deep + '/c/up')
+            await sftp.symlink('../up', deep + '/c/' + name)
+
+            with self.assertRaises(SFTPError):
+                await sftp.rename(deep + '/c/up/c', parent + '/c')
+
+            self.assertFalse(os.path.lexists('chroot/' + parent + '/c'))
+            self.assertEqual(sorted(os.listdir('chroot/' + deep + '/c')),
+                             sorted([name, 'root', 'up']))
+            self.assertEqual(os.path.realpath('chroot/' + deep + '/c/root'),
+                             os.path.realpath('chroot'))
+        finally:
+            remove('chroot/a chroot/p')
+
+    async def _check_undo_failure(self, sftp, allowed, can_move,
+                                  can_remove, remaining):
+        """Check the result of failing to undo the move of a directory"""
+
+        rename = os.rename
+        symlink = os.symlink
+        remove_link = os.remove
+
+        links = 0
+        moved = False
+
+        def _rename(src, dst, *args, **kwargs):
+            nonlocal moved
+
+            if moved and not can_move:
+                raise OSError(errno.EIO, 'Simulated failure')
+
+            moved = True
+            rename(src, dst, *args, **kwargs)
+
+        def _symlink(*args, **kwargs):
+            nonlocal links
+
+            links += 1
+
+            if links > allowed:
+                raise OSError(errno.EIO, 'Simulated failure')
+
+            symlink(*args, **kwargs)
+
+        def _remove(path, *args, **kwargs):
+            if not can_remove:
+                raise OSError(errno.EIO, 'Simulated failure')
+
+            remove_link(path, *args, **kwargs)
+
+        try:
+            os.makedirs('chroot/a/b/c')
+            self._create_file('chroot/file')
+
+            await sftp.symlink('../../../file', 'a/b/c/rel1')
+            await sftp.symlink('../../../file', 'a/b/c/rel2')
+
+            with patch('os.rename', _rename), \
+                    patch('os.symlink', _symlink), \
+                    patch('os.remove', _remove):
+                with self.assertRaises(SFTPFailure):
+                    await sftp.rename('a/b/c', 'c')
+
+            path = 'chroot/a/b/c' if can_move else 'chroot/c'
+
+            self.assertTrue(os.path.isdir(path))
+            self.assertEqual(len(os.listdir(path)), remaining)
+
+            if can_remove:
+                self._check_contained('chroot')
+        finally:
+            remove('chroot/a chroot/c chroot/file')
+
+    @sftp_test
+    async def test_chroot_rename_dir_undo_failure(self, sftp):
+        """Test links stay contained when a failed move can't be undone"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        # Links which can be created before failing, whether the directory
+        # can be moved back, whether links can be removed, and the links
+        # which should be left
+        tests = (
+            ('restore links', 1, True, True, 1),
+            ('restore links, no remove', 1, True, False, 2),
+            ('move back', 1, False, True, 1),
+            ('move back, first link', 0, False, True, 0))
+
+        for name, *args in tests:
+            with self.subTest(name):
+                await self._check_undo_failure(sftp, *args)
+
+    @sftp_test
     async def test_chroot_makedirs(self, sftp):
         """Test creating a directory path"""
 

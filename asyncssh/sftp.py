@@ -8050,7 +8050,8 @@ class SFTPServer:
 
     def _contain_dir_symlinks(self, local_oldpath: _LocalPath,
                               local_newpath: _LocalPath) -> \
-            List[Tuple[_LocalPath, _LocalPath, _LocalPath]]:
+            Tuple[_LocalPath, _LocalPath,
+                  List[Tuple[_LocalPath, _LocalPath, _LocalPath]]]:
         """Return updates to symlinks in a directory about to be moved
 
            Each symlink in the directory's subtree gets a new target
@@ -8065,8 +8066,13 @@ class SFTPServer:
            yield to the event loop, as links added by other sessions
            while it is running could be missed.
 
-           Otherwise, a list of (new link path, old target, new target)
-           tuples is returned for the links which need to change.
+           Otherwise, the resolved old and new paths of the directory
+           are returned, followed by a list of (link path, old target,
+           new target) tuples for the links which need to change, where
+           the link path is what follows the path of the directory. The
+           resolved paths must be used to move the directory, as the
+           original ones could go through a link inside of it, and
+           would no longer be valid after it is moved.
 
         """
 
@@ -8077,10 +8083,11 @@ class SFTPServer:
         old_root = _local_realpath(local_oldpath, resolver)
         new_parent = _local_realpath(os.path.dirname(local_newpath), resolver)
 
-        if new_parent == os.path.dirname(old_root):
-            return []
-
         new_root = os.path.join(new_parent, os.path.basename(local_newpath))
+
+        if new_parent == os.path.dirname(old_root):
+            return old_root, new_root, []
+
         updates: List[Tuple[_LocalPath, _LocalPath, _LocalPath]] = []
 
         for dirpath, dirnames, filenames in os.walk(old_root, onerror=_raise):
@@ -8115,10 +8122,10 @@ class SFTPServer:
                     if not os.access(dirpath, os.W_OK | os.X_OK):
                         raise SFTPPermissionDenied('Permission denied')
 
-                    updates.append((os.path.join(new_dirpath, name),
+                    updates.append((path[len(old_root):],
                                     old_target, new_target))
 
-        return updates
+        return old_root, new_root, updates
 
     def _update_symlink(self, target: _LocalPath,
                         local_path: _LocalPath) -> None:
@@ -8146,6 +8153,24 @@ class SFTPServer:
 
         self._replace_symlink(target, local_path)
 
+    def _update_or_remove_symlink(self, target: _LocalPath,
+                                  local_path: _LocalPath) -> None:
+        """Update a local symlink, removing it if that isn't possible
+
+           This is used when leaving the existing target in place could
+           result in a link which points outside the chroot.
+
+        """
+
+        try:
+            self._update_symlink(target, local_path)
+        except OSError:
+            try:
+                os.remove(local_path)
+            except OSError as exc:
+                self.logger.warning('Unable to remove symlink after failed '
+                                    'rename: %s', exc)
+
     def _move_local_path(self, local_oldpath: _LocalPath,
                          local_newpath: _LocalPath, replace: bool) -> None:
         """Move a local path, keeping symlinks in it within the chroot"""
@@ -8156,25 +8181,35 @@ class SFTPServer:
             rename(local_oldpath, local_newpath)
             return
 
-        updates = self._contain_dir_symlinks(local_oldpath, local_newpath)
+        old_root, new_root, updates = \
+            self._contain_dir_symlinks(local_oldpath, local_newpath)
 
-        rename(local_oldpath, local_newpath)
+        rename(old_root, new_root)
 
-        done: List[Tuple[_LocalPath, _LocalPath, _LocalPath]] = []
+        done = 0
 
         try:
-            for update in updates:
-                path, _, new_target = update
-                self._update_symlink(new_target, path)
-                done.append(update)
+            for path, _, new_target in updates:
+                self._update_symlink(new_target, new_root + path)
+                done += 1
         except OSError:
-            # Put back any links already updated and move the directory
-            # back to where it was, so no link is left pointing outside
-            # the chroot
-            for path, old_target, _ in reversed(done):
-                self._update_symlink(old_target, path)
+            # Move the directory back to where it was and put back any
+            # links already updated. If it can't be moved back, try to
+            # finish updating the links in its new location instead.
+            try:
+                os.rename(new_root, old_root)
+            except OSError:
+                root = new_root
+                links = [(path, new_target)
+                         for path, _, new_target in updates[done:]]
+            else:
+                root = old_root
+                links = [(path, old_target)
+                         for path, old_target, _ in updates[:done]]
 
-            os.rename(local_newpath, local_oldpath)
+            for path, target in links:
+                self._update_or_remove_symlink(target, root + path)
+
             raise
 
     def format_user(self, uid: Optional[int]) -> str:
