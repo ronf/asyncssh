@@ -41,7 +41,9 @@ from asyncssh.constants import MSG_CHANNEL_WINDOW_ADJUST
 from asyncssh.constants import MSG_CHANNEL_DATA
 from asyncssh.constants import MSG_CHANNEL_EXTENDED_DATA
 from asyncssh.constants import MSG_CHANNEL_EOF, MSG_CHANNEL_CLOSE
-from asyncssh.constants import MSG_CHANNEL_SUCCESS
+from asyncssh.constants import MSG_CHANNEL_SUCCESS, OPEN_CONNECT_FAILED
+from asyncssh.constants import OPEN_REQUEST_PTY_FAILED
+from asyncssh.constants import OPEN_REQUEST_SESSION_FAILED
 from asyncssh.packet import Boolean, Byte, String, UInt32
 from asyncssh.public_key import CERT_TYPE_USER
 from asyncssh.stream import SSHTCPStreamSession, SSHUNIXStreamSession
@@ -49,8 +51,8 @@ from asyncssh.stream import SSHTunTapStreamSession
 from asyncssh.tuntap import SSH_TUN_MODE_POINTTOPOINT, SSH_TUN_MODE_ETHERNET
 
 from .server import Server, ServerTestCase
-from .util import asynctest, echo, make_certificate, track_calls
-from .util import wait_for_condition
+from .util import asynctest, close_after, echo, make_certificate
+from .util import track_calls, wait_for_condition
 
 PTY_OP_PARTIAL = 158
 PTY_OP_NO_END = 159
@@ -1079,6 +1081,60 @@ class _TestChannel(ServerTestCase):
                 chan, _ = await _create_session(conn)
 
                 self.assertFalse(await chan.make_request('unknown'))
+
+    @asynctest
+    async def test_connection_close_after_reply(self):
+        """Test the connection closing right after a request reply"""
+
+        # pylint: disable-next=protected-access
+        handlers = asyncssh.SSHClientChannel._packet_handlers
+        handler = close_after(handlers[MSG_CHANNEL_SUCCESS])
+
+        for kwargs in ({}, {'term_type': 'ansi', 'x11_forwarding': True}):
+            with self.subTest(**kwargs):
+                with patch.dict(handlers, {MSG_CHANNEL_SUCCESS: handler}):
+                    async with self.connect() as conn:
+                        with self.assertRaises(
+                                asyncssh.ChannelOpenError) as exc:
+                            await _create_session(conn, 'echo', **kwargs)
+
+                        self.assertEqual(exc.exception.code,
+                                         OPEN_CONNECT_FAILED)
+
+    @asynctest
+    async def test_connection_close_before_reply(self):
+        """Test the connection closing before a request reply"""
+
+        def _session_factory():
+            """Close the connection before any requests are sent"""
+
+            conn.abort()
+            return _ClientSession()
+
+        async with self.connect() as conn:
+            with self.assertRaises(asyncssh.ChannelOpenError) as exc:
+                await conn.create_session(_session_factory, 'echo')
+
+            self.assertEqual(exc.exception.code, OPEN_CONNECT_FAILED)
+
+    @asynctest
+    async def test_channel_close_before_reply(self):
+        """Test the server closing only the channel instead of replying"""
+
+        for request, kwargs, code in (
+                ('pty_req', {'term_type': 'ansi'}, OPEN_REQUEST_PTY_FAILED),
+                ('exec', {}, OPEN_REQUEST_SESSION_FAILED)):
+            with self.subTest(request=request):
+                with patch('asyncssh.channel.SSHServerChannel.'
+                           f'_process_{request}_request',
+                           lambda chan, _: chan.close()):
+                    async with self.connect() as conn:
+                        with self.assertRaises(
+                                asyncssh.ChannelOpenError) as exc:
+                            await _create_session(conn, 'echo', **kwargs)
+
+                        self.assertEqual(exc.exception.code, code)
+                        self.assertFalse(conn.is_closed())
 
     @asynctest
     async def test_invalid_channel_request(self):

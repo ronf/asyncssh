@@ -287,6 +287,23 @@ def track_calls(target):
         yield calls
 
 
+def close_after(method):
+    """Return a channel method which also closes the SSH connection
+
+       The connection is closed right after the original method returns,
+       before any task that it woke up has a chance to run.
+
+    """
+
+    def _close_after(chan, *args):
+        """Call the original method and then clean up the channel"""
+
+        method(chan, *args)
+        chan.process_connection_close(None)
+
+    return _close_after
+
+
 async def sync_with_server(conn):
     """Wait for a server to process everything a client has sent so far
 

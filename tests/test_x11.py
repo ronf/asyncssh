@@ -31,6 +31,8 @@ from unittest.mock import Mock, patch
 
 import asyncssh
 
+from asyncssh.constants import OPEN_CONNECT_FAILED
+from asyncssh.constants import OPEN_REQUEST_X11_FORWARDING_FAILED
 from asyncssh.listener import create_tcp_forward_listener
 from asyncssh.misc import maybe_wait_closed
 from asyncssh.packet import Boolean, String, UInt32
@@ -554,6 +556,43 @@ class _TestX11(ServerTestCase):
 
         await self._check_x11(exc=asyncssh.ChannelOpenError,
                               x11_display='test:0.9')
+
+    @asynctest
+    async def test_connection_close_during_attach(self):
+        """Test the connection closing while attaching to an X11 display"""
+
+        attach = asyncssh.SSHClientConnection.attach_x11_listener
+
+        async def _attach(conn, chan, *args):
+            """Close the connection before the attach completes"""
+
+            chan.process_connection_close(None)
+            return await attach(conn, chan, *args)
+
+        with patch('asyncssh.connection.SSHClientConnection.'
+                   'attach_x11_listener', _attach):
+            async with self.connect() as conn:
+                with self.assertRaises(asyncssh.ChannelOpenError) as exc:
+                    await _create_x11_process(conn)
+
+                self.assertEqual(exc.exception.code, OPEN_CONNECT_FAILED)
+
+                # pylint: disable-next=protected-access
+                self.assertIsNone(conn._x11_listener)
+
+    @asynctest
+    async def test_channel_close_before_reply(self):
+        """Test the server closing only the channel instead of replying"""
+
+        with patch('asyncssh.channel.SSHServerChannel.'
+                   '_process_x11_req_request', lambda chan, _: chan.close()):
+            async with self.connect() as conn:
+                with self.assertRaises(asyncssh.ChannelOpenError) as exc:
+                    await _create_x11_process(conn)
+
+                self.assertEqual(exc.exception.code,
+                                 OPEN_REQUEST_X11_FORWARDING_FAILED)
+                self.assertFalse(conn.is_closed())
 
     @asynctest
     async def test_xauth_environment(self):
