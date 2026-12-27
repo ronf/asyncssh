@@ -382,6 +382,50 @@ class _FixedSizeSFTPServer(SFTPServer):
         raise SFTPOpUnsupported('Setting size not supported')
 
 
+class _UnknownSizeSFTPServer(SFTPServer):
+    """Return no file size and return less data than requested on reads"""
+
+    size: Optional[int] = 0
+    filetype = FILEXFER_TYPE_REGULAR
+
+    def _hide_size(self, result):
+        """Replace the size and type in file attributes"""
+
+        attrs = SFTPAttrs.from_local(result)
+        attrs.size = self.size
+        attrs.type = self.filetype
+        attrs.permissions = None
+        return attrs
+
+    def stat(self, path):
+        """Return attributes of a file without its size"""
+
+        return self._hide_size(super().stat(path))
+
+    def lstat(self, path):
+        """Return attributes of a file or link without its size"""
+
+        return self._hide_size(super().lstat(path))
+
+    def fstat(self, file_obj):
+        """Return attributes of an open file without its size"""
+
+        return self._hide_size(super().fstat(file_obj))
+
+    def read(self, file_obj, offset, size):
+        """Return at most 4 KB of data"""
+
+        return super().read(file_obj, offset, min(size, 4096))
+
+    def write(self, file_obj, offset, data):
+        """Return an error on writes which contain no data"""
+
+        if not data: # pragma: no cover
+            raise SFTPFailure('Empty write')
+
+        return super().write(file_obj, offset, data)
+
+
 class _CopyDataCheckSFTPServer(SFTPServer):
     """Limit file size and track yielding between reads"""
 
@@ -6791,6 +6835,213 @@ class _TestSFTPFixedSize(_CheckSFTP):
                     self._check_file('src', 'dst')
                 finally:
                     remove('src dst')
+
+
+class _TestSFTPUnknownSize(_CheckSFTP):
+    """Unit tests for files which don't report their size"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SFTP server which doesn't return the size of files"""
+
+        return await cls.create_server(sftp_factory=_UnknownSizeSFTPServer,
+                                       sftp_version=4)
+
+    @sftp_test_v4
+    async def test_read(self, sftp):
+        """Test reading a file which doesn't report its size"""
+
+        data = os.urandom(10000)
+
+        try:
+            self._create_file('file', data)
+
+            for size in (0, None):
+                for block_size in (-1, 0, 1024):
+                    with self.subTest(size=size, block_size=block_size), \
+                            patch.object(_UnknownSizeSFTPServer, 'size', size):
+                        async with sftp.open('file', 'rb',
+                                             block_size=block_size) as f:
+                            self.assertEqual(await f.read(100), data[:100])
+                            self.assertEqual(await f.read(), data[100:])
+                            self.assertEqual(await f.tell(), len(data))
+                            self.assertEqual(await f.read(), b'')
+
+                            blocks = [block async for _, block in
+                                      await f.read_parallel(offset=0)]
+                            self.assertEqual(b''.join(blocks), data)
+        finally:
+            remove('file')
+
+    @sftp_test_v4
+    async def test_read_empty_data(self, sftp):
+        """Test a server which returns empty data instead of EOF"""
+
+        async def _read(_self, _handle, offset, size):
+            """Return data without ever returning EOF"""
+
+            return b'abcd'[offset:offset+size], False
+
+        try:
+            self._create_file('file')
+
+            with patch('asyncssh.sftp.SFTPClientHandler.read', _read):
+                async with sftp.open('file', 'rb') as f:
+                    self.assertEqual(await f.read(), b'abcd')
+        finally:
+            remove('file')
+
+    @sftp_test_v4
+    async def test_read_past_end(self, sftp):
+        """Test reading past the end of an empty file"""
+
+        try:
+            self._create_file('file', b'')
+
+            async with sftp.open('file', 'rb') as f:
+                self.assertEqual(await f.read(offset=10), b'')
+                self.assertEqual(await f.tell(), 0)
+        finally:
+            remove('file')
+
+    @sftp_test_v4
+    async def test_copy(self, sftp):
+        """Test copying a file which doesn't report its size"""
+
+        def _report_progress(_srcpath, _dstpath, bytes_copied, total_bytes):
+            """Record progress of copy"""
+
+            reports.append((bytes_copied, total_bytes))
+
+        def _local_attrs(result):
+            """Return attributes of a local file without its size"""
+
+            attrs = from_local(result)
+            attrs.size = 0
+            return attrs
+
+        from_local = SFTPAttrs.from_local
+
+        for data in (os.urandom(10000), b''):
+            for method in ('get', 'put', 'copy'):
+                with self.subTest(method=method, size=len(data)):
+                    reports: List[Tuple[int, int]] = []
+
+                    try:
+                        self._create_file('src', data)
+
+                        with patch.object(SFTPAttrs, 'from_local',
+                                          _local_attrs):
+                            await getattr(sftp, method)(
+                                'src', 'dst', block_size=1024,
+                                progress_handler=_report_progress)
+
+                        self._check_file('src', 'dst')
+                        self.assertEqual(reports, [
+                            (min(offset + 1024, len(data)), 0)
+                            for offset in range(0, len(data) or 1, 1024)])
+                    finally:
+                        remove('src dst')
+
+    @sftp_test_v4
+    async def test_remote_only_copy(self, sftp):
+        """Test a remote-only copy of a file which doesn't report its size"""
+
+        def _report_progress(_srcpath, _dstpath, bytes_copied, total_bytes):
+            """Record progress of copy"""
+
+            reports.append((bytes_copied, total_bytes))
+
+        def _fstat(self, file_obj):
+            """Return the size of files opened for writing"""
+
+            attrs = hide_size(self, file_obj)
+
+            if file_obj.writable(): # pragma: no branch
+                attrs.size = os.fstat(file_obj.fileno()).st_size
+
+            return attrs
+
+        hide_size = _UnknownSizeSFTPServer.fstat
+
+        for data in (os.urandom(10000), b''):
+            for sparse in (False, True):
+                for handler in (None, _report_progress):
+                    with self.subTest(size=len(data), sparse=sparse,
+                                      progress=bool(handler)):
+                        reports: List[Tuple[int, int]] = []
+
+                        try:
+                            self._create_file('src', data)
+
+                            with patch('asyncssh.sftp.SFTPClientHandler.read',
+                                       side_effect=SFTPFailure('Client read')), \
+                                    patch.object(_UnknownSizeSFTPServer,
+                                                 'fstat', _fstat):
+                                await sftp.copy('src', 'dst', sparse=sparse,
+                                                progress_handler=handler,
+                                                remote_only=True)
+
+                            self._check_file('src', 'dst')
+                            self.assertEqual(reports, [(len(data), 0)]
+                                             if handler else [])
+                        finally:
+                            remove('src dst')
+
+    @sftp_test_v4
+    async def test_remote_only_copy_unknown_progress(self, sftp):
+        """Test progress of a remote-only copy when its size isn't available"""
+
+        def _report_progress(_srcpath, _dstpath, bytes_copied, total_bytes):
+            """Record progress of copy"""
+
+            reports.append((bytes_copied, total_bytes))
+
+        def _failing_fstat(_self, _file_obj):
+            """Refuse to return the attributes of an open file"""
+
+            raise SFTPPermissionDenied('Permission denied')
+
+        for fstat in (_UnknownSizeSFTPServer.fstat, _failing_fstat):
+            with self.subTest(fstat=fstat.__name__), \
+                    patch.object(_UnknownSizeSFTPServer, 'fstat', fstat):
+                reports: List[Tuple[int, int]] = []
+
+                try:
+                    self._create_file('src', b'abcd')
+
+                    await sftp.copy('src', 'dst', remote_only=True,
+                                    progress_handler=_report_progress)
+
+                    self._check_file('src', 'dst')
+                    self.assertEqual(reports, [(0, 0)])
+                finally:
+                    remove('src dst')
+
+    @sftp_test_v4
+    async def test_special_file(self, sftp):
+        """Test that special files aren't read until EOF"""
+
+        def _report_progress(_srcpath, _dstpath, bytes_copied, total_bytes):
+            """Record progress of copy"""
+
+            reports.append((bytes_copied, total_bytes))
+
+        reports: List[Tuple[int, int]] = []
+
+        with patch.object(_UnknownSizeSFTPServer, 'filetype',
+                          FILEXFER_TYPE_CHAR_DEVICE):
+            try:
+                self._create_file('src', b'abcd')
+
+                async with sftp.open('src', 'rb') as f:
+                    self.assertEqual(await f.read(), b'')
+
+                await sftp.get('src', 'dst', progress_handler=_report_progress)
+                self.assertEqual(os.path.getsize('dst'), 0)
+                self.assertEqual(reports, [(0, 0)])
+            finally:
+                remove('src dst')
 
 
 class _TestSFTPCopyData(_CheckSFTP):

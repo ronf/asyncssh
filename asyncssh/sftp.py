@@ -491,6 +491,15 @@ def _stat_mode_to_filetype(mode: int) -> int:
     return filetype
 
 
+def _read_until_eof(attrs: 'SFTPAttrs') -> bool:
+    """Return whether a file must be read until EOF to find its size"""
+
+    # Files such as those in /proc report no size. Devices and other
+    # special files are excluded here, since they may never reach EOF.
+    return not attrs.size and attrs.type in (FILEXFER_TYPE_REGULAR,
+                                             FILEXFER_TYPE_UNKNOWN)
+
+
 def _nsec_to_tuple(nsec: int) -> Tuple[int, int]:
     """Convert nanoseconds since epoch to seconds & remainder"""
 
@@ -1252,15 +1261,22 @@ class _SFTPFileCopier(_SFTPParallelIO[int]):
        This class performs an SFTP file copy, initiating multiple
        read and write requests to copy chunks of the file in parallel.
 
+       Files which don't report their size are copied sequentially until
+       EOF. This is only done with a remote copy when that's required,
+       as some servers end a remote copy on the first short read.
+
     """
 
     def __init__(self, block_size: int, max_requests: int, total_bytes: int,
                  sparse: bool, srcfs: _SFTPFSProtocol, dstfs: _SFTPFSProtocol,
                  srcpath: bytes, dstpath: bytes,
-                 progress_handler: SFTPProgressHandler):
+                 progress_handler: SFTPProgressHandler, until_eof: bool,
+                 remote_only: bool):
         super().__init__(block_size, max_requests, 0, 0)
 
         self._sparse = sparse
+        self._until_eof = until_eof
+        self._remote_only = remote_only
 
         self._srcfs = srcfs
         self._dstfs = dstfs
@@ -1282,10 +1298,50 @@ class _SFTPFileCopier(_SFTPParallelIO[int]):
         assert self._dst is not None
 
         data = await self._src.read(size, offset)
-        await self._dst.write(data, offset)
+
+        if data:
+            await self._dst.write(data, offset)
+
         datalen = len(data)
 
         return datalen, datalen
+
+    async def _copy_until_eof(self) -> None:
+        """Copy a file which doesn't report its size"""
+
+        assert self._dst is not None
+
+        if self._remote_only:
+            # A length of 0 requests that data be copied until EOF
+            await cast(SFTPClient, self._srcfs).remote_copy(
+                cast(SFTPClientFile, self._src),
+                cast(SFTPClientFile, self._dst), 0, 0, 0)
+
+            if self._progress_handler:
+                # The server doesn't return the number of bytes copied, and
+                # failing to get it isn't an error once the copy is done
+                try:
+                    attrs = await self._dst.stat()
+                    self._bytes_copied = attrs.size or 0
+                except SFTPError:
+                    pass
+
+                self._progress_handler(self._srcpath, self._dstpath,
+                                       self._bytes_copied, 0)
+
+            return
+
+        datalen = -1
+
+        while datalen:
+            _, datalen = await self.run_task(self._bytes_copied,
+                                             self._block_size)
+            self._bytes_copied += datalen
+
+            # Report an empty file once, as is done when the size is known
+            if self._progress_handler and (datalen or not self._bytes_copied):
+                self._progress_handler(self._srcpath, self._dstpath,
+                                       self._bytes_copied, 0)
 
     async def run(self) -> None:
         """Perform parallel file copy"""
@@ -1301,6 +1357,10 @@ class _SFTPFileCopier(_SFTPParallelIO[int]):
                                                block_size=0)
             self._dst = await self._dstfs.open(self._dstpath, 'wb',
                                                block_size=0)
+
+            if self._until_eof:
+                await self._copy_until_eof()
+                return
 
             if self._progress_handler and self._total_bytes == 0:
                 self._progress_handler(self._srcpath, self._dstpath, 0, 0)
@@ -3860,6 +3920,24 @@ class SFTPClientFile:
         attrs = await self.stat()
         return attrs.size or 0
 
+    async def _iter_until_eof(self, offset: int) -> \
+            AsyncIterator[Tuple[int, bytes]]:
+        """Sequentially read a file which doesn't report its size"""
+
+        size = self.read_len or self._handler.limits.max_read_len
+
+        try:
+            while True:
+                data, _ = await self._handler.read(self.handle, offset, size)
+
+                if not data:
+                    break
+
+                yield offset, data
+                offset += len(data)
+        except SFTPEOFError:
+            pass
+
     async def request_ranges(self, offset: int, length: int) -> \
             AsyncIterator[Tuple[int, int]]:
         """Return file ranges containing data in a remote file"""
@@ -3937,11 +4015,21 @@ class SFTPClientFile:
         data = b''
 
         if offset is not None:
+            until_eof = False
+
             if size is None or size < 0:
-                size = max((await self._end()) - offset, 0)
+                attrs = await self.stat()
+                until_eof = _read_until_eof(attrs)
+                size = max((attrs.size or 0) - offset, 0)
 
             try:
-                if self.read_len and size:
+                if until_eof:
+                    data = b''.join([block async for _, block in
+                                     self._iter_until_eof(offset)])
+
+                    if not data:
+                        raise SFTPEOFError
+                elif self.read_len and size:
                     data = await _SFTPFileReader(
                         self.read_len, self._max_requests, self._handler,
                         self._handle, offset, size).run()
@@ -4009,7 +4097,12 @@ class SFTPClientFile:
 
         if offset is not None:
             if size is None or size < 0:
-                size = max((await self._end()) - offset, 0)
+                attrs = await self.stat()
+
+                if _read_until_eof(attrs):
+                    return self._iter_until_eof(offset)
+
+                size = max((attrs.size or 0) - offset, 0)
         else:
             offset = 0
             size = 0
@@ -4567,7 +4660,9 @@ class SFTPClient:
                 await _SFTPFileCopier(block_size, max_requests,
                                       srcattrs.size or 0, sparse,
                                       srcfs, dstfs, srcpath, dstpath,
-                                      progress_handler).run()
+                                      progress_handler,
+                                      _read_until_eof(srcattrs),
+                                      remote_only).run()
 
             if preserve:
                 attrs = await srcfs.stat(srcpath,
@@ -4752,9 +4847,10 @@ class SFTPClient:
            each block of a file is successfully downloaded. The arguments
            passed to this handler will be the source path, destination
            path, bytes downloaded so far, and total bytes in the file
-           being downloaded. If multiple source paths are provided or
-           recurse is set to `True`, the progress_handler will be
-           called consecutively on each file being downloaded.
+           being downloaded, or 0 if the size of the file isn't known. If
+           multiple source paths are provided or recurse is set to
+           `True`, the progress_handler will be called consecutively
+           on each file being downloaded.
 
            If error_handler is specified and an error occurs during
            the download, this handler will be called with the exception
@@ -4863,9 +4959,10 @@ class SFTPClient:
            each block of a file is successfully uploaded. The arguments
            passed to this handler will be the source path, destination
            path, bytes uploaded so far, and total bytes in the file
-           being uploaded. If multiple source paths are provided or
-           recurse is set to `True`, the progress_handler will be
-           called consecutively on each file being uploaded.
+           being uploaded, or 0 if the size of the file isn't known. If
+           multiple source paths are provided or recurse is set to
+           `True`, the progress_handler will be called consecutively
+           on each file being uploaded.
 
            If error_handler is specified and an error occurs during
            the upload, this handler will be called with the exception
@@ -4975,9 +5072,13 @@ class SFTPClient:
            each block of a file is successfully copied. The arguments
            passed to this handler will be the source path, destination
            path, bytes copied so far, and total bytes in the file
-           being copied. If multiple source paths are provided or
-           recurse is set to `True`, the progress_handler will be
-           called consecutively on each file being copied.
+           being copied, or 0 if the size of the file isn't known. If
+           multiple source paths are provided or recurse is set to
+           `True`, the progress_handler will be called consecutively
+           on each file being copied. When remote_only is `True` and the
+           size of a file isn't known, it will only be called once that
+           file has been copied, with 0 as the number of bytes copied if
+           the server doesn't provide that.
 
            If error_handler is specified and an error occurs during
            the copy, this handler will be called with the exception
