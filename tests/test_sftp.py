@@ -24,6 +24,7 @@ import asyncio
 import errno
 from fnmatch import fnmatchcase
 import functools
+import io
 import os
 from pathlib import Path, PurePosixPath
 import posixpath
@@ -424,6 +425,59 @@ class _UnknownSizeSFTPServer(SFTPServer):
             raise SFTPFailure('Empty write')
 
         return super().write(file_obj, offset, data)
+
+
+class _WaitingFile(io.FileIO):
+    """A file which returns some data and then waits for more"""
+
+    def __init__(self):
+        rfd, self._wfd = os.pipe()
+        os.set_blocking(rfd, False)
+        os.write(self._wfd, b'abcd')
+
+        super().__init__(rfd, 'rb')
+
+    def seekable(self):
+        """Report that seeks are supported"""
+
+        return True
+
+    def seek(self, offset, _whence=0):
+        """Ignore seeks, which aren't supported on a pipe"""
+
+        return offset
+
+    def tell(self):
+        """Return a fixed position, as it isn't available on a pipe"""
+
+        return 0
+
+    def close(self):
+        """Close both ends of the pipe"""
+
+        if not self.closed: # pragma: no branch
+            os.close(self._wfd)
+
+        super().close()
+
+
+class _WaitingFileSFTPServer(SFTPServer):
+    """Return a file which waits for more data when it is opened"""
+
+    def open(self, path, pflags, attrs):
+        """Open a file which waits for more data"""
+
+        return _WaitingFile()
+
+    def open56(self, path, desired_access, flags, attrs):
+        """Open a file which waits for more data"""
+
+        return _WaitingFile()
+
+    def fstat(self, file_obj):
+        """Return attributes of a regular file with no size"""
+
+        return SFTPAttrs(type=FILEXFER_TYPE_REGULAR, size=0)
 
 
 class _CopyDataCheckSFTPServer(SFTPServer):
@@ -3017,16 +3071,20 @@ class _TestSFTP(_CheckSFTP):
 
     @unittest.skipIf(sys.platform == 'win32', 'skip pipe tests on Windows')
     def test_open_blocking(self):
-        """Test opened files are left in blocking mode"""
+        """Test only files opened for writing are left in blocking mode"""
 
         try:
             self._create_file('file')
-            fd = _open_file('file', os.O_RDONLY)
 
-            try:
-                self.assertTrue(os.get_blocking(fd))
-            finally:
-                os.close(fd)
+            for flags, blocking in ((os.O_RDONLY, False), (os.O_WRONLY, True),
+                                    (os.O_RDWR, True)):
+                with self.subTest(flags=flags):
+                    fd = _open_file('file', flags)
+
+                    try:
+                        self.assertEqual(os.get_blocking(fd), blocking)
+                    finally:
+                        os.close(fd)
         finally:
             remove('file')
 
@@ -7042,6 +7100,48 @@ class _TestSFTPUnknownSize(_CheckSFTP):
                 self.assertEqual(reports, [(0, 0)])
             finally:
                 remove('src dst')
+
+
+@unittest.skipIf(sys.platform == 'win32', 'skip non-blocking tests on Windows')
+class _TestSFTPWaitingFile(_CheckSFTP):
+    """Unit tests for reading files which wait for more data"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SFTP server which returns files which wait for data"""
+
+        return await cls.create_server(sftp_factory=_WaitingFileSFTPServer,
+                                       sftp_version=6)
+
+    @sftp_test
+    async def test_read(self, sftp):
+        """Test a read ending when no more data is available"""
+
+        async with sftp.open('file', 'rb') as f:
+            self.assertEqual(await f.read(), b'abcd')
+            self.assertEqual(await f.read(10), b'')
+
+    @sftp_test_v6
+    async def test_read_v6(self, sftp):
+        """Test a read ending when no more data is available with SFTPv6"""
+
+        async with sftp.open('file', 'rb') as f:
+            self.assertEqual(await f.read(), b'abcd')
+            self.assertEqual(await f.read(10), b'')
+
+    @asynctest
+    async def test_local_read(self):
+        """Test a local read ending when no more data is available"""
+
+        for wrapper in (lambda f: f, io.BufferedReader):
+            with self.subTest(wrapper=wrapper):
+                f = LocalFile(wrapper(_WaitingFile()))
+
+                try:
+                    self.assertEqual(await f.read(10, 0), b'abcd')
+                    self.assertEqual(await f.read(10, 4), b'')
+                finally:
+                    await f.close()
 
 
 class _TestSFTPCopyData(_CheckSFTP):

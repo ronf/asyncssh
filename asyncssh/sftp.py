@@ -965,6 +965,10 @@ def _open_file(path: Union[bytes, str], flags: int,
        Opening or reading a named pipe can block forever, which would
        stop everything else running on the event loop.
 
+       Reads on some special files can also block, waiting for more data.
+       To avoid this, files opened only for reading are left in
+       non-blocking mode. This has no effect on normal files.
+
     """
 
     if sys.platform == 'win32': # pragma: cover only win32
@@ -984,7 +988,9 @@ def _open_file(path: Union[bytes, str], flags: int,
 
         try:
             _check_not_pipe(os.fstat(fd))
-            os.set_blocking(fd, True)
+
+            if flags & os.O_ACCMODE != os.O_RDONLY:
+                os.set_blocking(fd, True)
         except BaseException:
             os.close(fd)
             raise
@@ -8552,7 +8558,9 @@ class SFTPServer:
 
         file_obj = cast(_SFTPFileObj, file_obj)
         file_obj.seek(offset)
-        return file_obj.read(size)
+
+        # Non-blocking reads return None when no data is available
+        return file_obj.read(size) or b''
 
     def write(self, file_obj: object, offset: int, data: bytes) -> \
             MaybeAwait[int]:
@@ -9078,7 +9086,9 @@ class LocalFile:
         """Read data from the local file"""
 
         self._file.seek(offset)
-        return self._file.read(size)
+
+        # Non-blocking reads return None when no data is available
+        return self._file.read(size) or b''
 
     async def write(self, data: bytes, offset: int) -> int:
         """Write data to the local file"""
