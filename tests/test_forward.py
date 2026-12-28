@@ -1925,7 +1925,8 @@ class _TestTCPForwarding(_CheckForwarding):
                 lambda conn: conn.forward_local_port('', 0, '', 7),
                 lambda conn: conn.forward_local_port_to_path('', 0, 'x')):
             await self._check_close_during_listen(
-                'create_tcp_forward_listener', coro_func, OSError)
+                'create_tcp_forward_listener', coro_func,
+                asyncssh.ConnectionLost)
 
     @asynctest
     async def test_conn_close_during_remote_listen(self):
@@ -2636,7 +2637,8 @@ class _TestUNIXForwarding(_CheckForwarding):
                 lambda conn: conn.forward_local_path('local', '/echo'),
                 lambda conn: conn.forward_local_path_to_port('local', '', 7)):
             await self._check_close_during_listen(
-                'create_unix_forward_listener', coro_func, OSError)
+                'create_unix_forward_listener', coro_func,
+                asyncssh.ConnectionLost)
             try_remove('local')
 
     @asynctest
@@ -2758,7 +2760,7 @@ class _TestSOCKSForwarding(_CheckForwarding):
 
         await self._check_close_during_listen(
             'create_socks_listener',
-            lambda conn: conn.forward_socks('', 0), OSError)
+            lambda conn: conn.forward_socks('', 0), asyncssh.ConnectionLost)
 
     async def _check_early_error(self, reader, writer, data):
         """Check errors in the initial SOCKS message"""

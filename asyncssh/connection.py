@@ -4085,7 +4085,9 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
            :returns: :class:`SSHListener`
 
-           :raises: :exc:`OSError` if the listener can't be opened
+           :raises: | :exc:`OSError` if the listener can't be opened
+                    | :exc:`ConnectionLost` if the SSH connection closes
+                      before the listener is ready
 
         """
 
@@ -4166,7 +4168,9 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
            :returns: :class:`SSHListener`
 
-           :raises: :exc:`OSError` if the listener can't be opened
+           :raises: | :exc:`OSError` if the listener can't be opened
+                    | :exc:`ConnectionLost` if the SSH connection closes
+                      before the listener is ready
 
         """
 
@@ -4216,7 +4220,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         # The connection may have closed while the listener was being opened
         if self.is_closed():
             listener.close()
-            raise OSError('SSH connection closed')
+            raise ConnectionLost('SSH connection closed')
 
         self._local_listeners[listen_key] = listener
 
@@ -6414,7 +6418,9 @@ class SSHClientConnection(SSHConnection):
 
            :returns: :class:`SSHListener`
 
-           :raises: :exc:`OSError` if the listener can't be opened
+           :raises: | :exc:`OSError` if the listener can't be opened
+                    | :exc:`ConnectionLost` if the SSH connection closes
+                      before the listener is ready
 
         """
 
@@ -6488,7 +6494,9 @@ class SSHClientConnection(SSHConnection):
 
            :returns: :class:`SSHListener`
 
-           :raises: :exc:`OSError` if the listener can't be opened
+           :raises: | :exc:`OSError` if the listener can't be opened
+                    | :exc:`ConnectionLost` if the SSH connection closes
+                      before the listener is ready
 
         """
 
@@ -6751,7 +6759,9 @@ class SSHClientConnection(SSHConnection):
 
            :returns: :class:`SSHListener`
 
-           :raises: :exc:`OSError` if the listener can't be opened
+           :raises: | :exc:`OSError` if the listener can't be opened
+                    | :exc:`ConnectionLost` if the SSH connection closes
+                      before the listener is ready
 
         """
 
@@ -7837,7 +7847,7 @@ class SSHServerConnection(SSHConnection):
                 listener = await self.forward_local_port(
                     listen_host, listen_port,
                     listen_host, listen_port, listener)
-        except OSError:
+        except (OSError, ConnectionLost):
             self.logger.debug1('Failed to create TCP listener')
             self._report_global_response(False)
             return
@@ -7990,7 +8000,7 @@ class SSHServerConnection(SSHConnection):
             if listener is True:
                 listener = await self.forward_local_path(listen_path,
                                                          listen_path)
-        except OSError:
+        except (OSError, ConnectionLost):
             self.logger.debug1('Failed to create UNIX listener')
             self._report_global_response(False)
             return
