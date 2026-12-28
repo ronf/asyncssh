@@ -1,4 +1,4 @@
-# Copyright (c) 2017-2024 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2017-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -22,7 +22,7 @@
 
 from typing import Optional, Sequence, SupportsBytes, cast
 
-from gssapi import Credentials, Name, NameType, OID
+from gssapi import Credentials, MechType, Name, NameType, OID
 from gssapi import RequirementFlag, SecurityContext
 from gssapi.exceptions import GSSError
 
@@ -160,7 +160,10 @@ class GSSClient(GSSBase):
     def _creds(self) -> Credentials:
         """Abstract method to construct GSS credentials"""
 
-        return Credentials(usage='initiate', store=self._store)
+        # Other mechanisms can be slow to look up credentials, such as
+        # PKU2U on macOS, which searches all identities in the keychain
+        return Credentials(usage='initiate', mechs=[MechType.kerberos],
+                           store=self._store)
 
     def _init_context(self) -> None:
         """Construct GSS client security context"""

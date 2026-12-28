@@ -44,7 +44,8 @@ from asyncssh.misc import ChannelListenError, ConnectionLost, SignalReceived
 from asyncssh.packet import Byte, String, UInt32, UInt64
 from asyncssh.public_key import SSHKey, generate_private_key
 
-from .gssapi_stub import Name, Credentials, RequirementFlag, SecurityContext
+from .gssapi_stub import Name, Credentials, MechType, RequirementFlag
+from .gssapi_stub import SecurityContext
 
 
 # pylint: disable=ungrouped-imports, unused-import
@@ -248,6 +249,7 @@ def patch_gss(cls):
     else:
         cls = patch('asyncssh.gss_unix.Name', Name)(cls)
         cls = patch('asyncssh.gss_unix.Credentials', Credentials)(cls)
+        cls = patch('asyncssh.gss_unix.MechType', MechType)(cls)
         cls = patch('asyncssh.gss_unix.RequirementFlag', RequirementFlag)(cls)
         cls = patch('asyncssh.gss_unix.SecurityContext', SecurityContext)(cls)
 

@@ -22,6 +22,7 @@
 
 import asyncio
 import inspect
+import sys
 import unittest
 
 from typing import Any
@@ -553,6 +554,13 @@ class _TestAuth(AsyncTestCase):
         """Unit test null authentication"""
 
         await self.check_auth(b'none', (False, None))
+
+    @unittest.skipUnless(gss_available, 'GSS not available')
+    @unittest.skipIf(sys.platform == 'win32', 'skip GSSAPI tests on Windows')
+    def test_gss_client_mechs(self):
+        """Unit test GSS client only requesting Kerberos credentials"""
+
+        self.assertEqual(GSSClient('1', None, False).mechs, [b'\x06\x02\0\0'])
 
     @unittest.skipUnless(gss_available, 'GSS not available')
     @asynctest

@@ -37,14 +37,23 @@ class Name:
         self.host = base[5:]
 
 
+class MechType(IntEnum):
+    """Stub class for GSS mechanisms"""
+
+    # pylint: disable=invalid-name
+
+    kerberos = 2
+
+
 class Credentials:
     """Stub class for GSS credentials"""
 
-    def __init__(self, name=None, usage=None, store=None):
+    def __init__(self, name=None, mechs=None, usage=None, store=None):
         # pylint: disable=unused-argument
 
         self.host = name.host if name else ''
         self.server = usage == 'accept'
+        self._client_mechs = mechs or [2, 3]
 
     @property
     def mechs(self):
@@ -53,7 +62,7 @@ class Credentials:
         if self.server:
             return [0] if 'unknown_mech' in self.host else [1, 2]
         else:
-            return [2]
+            return self._client_mechs
 
 
 class RequirementFlag(IntEnum):
