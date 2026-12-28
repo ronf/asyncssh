@@ -32,7 +32,7 @@ from pathlib import Path, PurePath
 from typing import Any, Callable, Coroutine, Dict, List, Mapping, Optional
 from typing import Protocol, Sequence, Set, Tuple, Type, Union, cast
 
-from .crypto import ed25519_available, ed448_available
+from .crypto import ed25519_available, ed448_available, mldsa_available
 from .encryption import Encryption
 from .sk import sk_available
 
@@ -104,6 +104,8 @@ PassphraseArg = Optional[Union[_PassphraseCallable, BytesOrStr]]
 
 # Default file names in .ssh directory to read private keys from
 _DEFAULT_KEY_FILES = (
+    ('id_mldsa44_ed25519', mldsa_available and ed25519_available),
+    ('id_mldsa87_p384', mldsa_available),
     ('id_ed25519_sk', ed25519_available and sk_available),
     ('id_ecdsa_sk', sk_available),
     ('id_ed448', ed448_available),
@@ -117,7 +119,9 @@ _DEFAULT_KEY_FILES = (
 _DEFAULT_HOST_KEY_DIRS = ('/opt/local/etc', '/opt/local/etc/ssh',
                           '/usr/local/etc', '/usr/local/etc/ssh',
                           '/etc', '/etc/ssh')
-_DEFAULT_HOST_KEY_FILES = ('ssh_host_ed448_key', 'ssh_host_ed25519_key',
+_DEFAULT_HOST_KEY_FILES = ('ssh_host_mldsa44_ed25519_key',
+                           'ssh_host_mldsa87_p384_key',
+                           'ssh_host_ed448_key', 'ssh_host_ed25519_key',
                            'ssh_host_ecdsa_key', 'ssh_host_rsa_key',
                            'ssh_host_dsa_key')
 

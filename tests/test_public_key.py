@@ -56,6 +56,8 @@ from asyncssh.public_key import decode_ssh_certificate
 from asyncssh.public_key import get_public_key_algs, get_certificate_algs
 from asyncssh.public_key import get_x509_certificate_algs
 from asyncssh.public_key import import_certificate_subject
+from asyncssh.public_key import load_default_host_public_keys
+from asyncssh.public_key import load_default_identities, load_default_keypairs
 from asyncssh.public_key import load_identities
 
 from .sk_stub import sk_available, stub_sk, unstub_sk
@@ -2513,6 +2515,49 @@ def _openssh_private(alg, key_data):
         UInt32(1), String(''),
         String(b''.join((UInt32(1), UInt32(1), String(alg), key_data,
                          String('')))))))
+
+
+@unittest.skipUnless(mldsa_available and ed25519_available,
+                     'mldsa or ed25519 not available')
+class _TestDefaultHybridKeys(TempDirTestCase):
+    """Unit tests for default hybrid key files"""
+
+    def _write_keys(self, prefix, suffix):
+        """Write a key of each type, returning their public data"""
+
+        result = []
+
+        for name, alg in (('mldsa44_ed25519', 'ssh-mldsa44-ed25519'),
+                          ('mldsa87_p384', 'ssh-mldsa87-p384'),
+                          ('ecdsa', 'ecdsa-sha2-nistp256')):
+            key = get_test_key(alg)
+            path = f'{prefix}{name}{suffix}'
+
+            key.write_private_key(path)
+            key.write_public_key(path + '.pub')
+            result.append(key.public_data)
+
+        return result
+
+    def test_default_client_keys(self):
+        """Test default hybrid client keys being loaded first"""
+
+        os.mkdir('.ssh')
+        expected = self._write_keys(os.path.join('.ssh', 'id_'), '')
+
+        with patch.dict(os.environ, HOME='.', USERPROFILE='.'):
+            self.assertEqual([keypair.public_data for keypair in
+                              load_default_keypairs()], expected)
+            self.assertEqual(load_default_identities(), expected)
+
+    def test_default_host_keys(self):
+        """Test default hybrid host keys being loaded first"""
+
+        expected = self._write_keys('ssh_host_', '_key')
+
+        with patch('asyncssh.public_key._DEFAULT_HOST_KEY_DIRS', ['.']):
+            self.assertEqual([key.public_data for key in
+                              load_default_host_public_keys()], expected)
 
 
 class _TestPublicKeyTopLevel(TempDirTestCase):
