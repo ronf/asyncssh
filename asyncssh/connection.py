@@ -2929,6 +2929,10 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
     def _report_global_response(self, result: Union[bool, bytes]) -> None:
         """Report back the response to a previously issued global request"""
 
+        # Discard any remaining requests if the connection has closed
+        if self.is_closed():
+            return
+
         _, _, want_reply = self._global_request_queue.pop(0)
 
         if want_reply:
@@ -4131,7 +4135,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         if dest_port == 0:
             dest_port = listen_port
 
-        self._local_listeners[listen_host, listen_port] = listener
+        self._add_local_listener((listen_host, listen_port), listener)
 
         return listener
 
@@ -4185,7 +4189,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
             self.logger.debug1('Failed to create local UNIX listener: %s', exc)
             raise
 
-        self._local_listeners[listen_path] = listener
+        self._add_local_listener(listen_path, listener)
 
         return listener
 
@@ -4204,6 +4208,17 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         return SSHForwarder(cast(SSHForwarder, peer),
                             extra={'interface': interface})
+
+    def _add_local_listener(self, listen_key: ListenKey,
+                            listener: SSHListener) -> None:
+        """Add a local forwarding listener to close with this connection"""
+
+        # The connection may have closed while the listener was being opened
+        if self.is_closed():
+            listener.close()
+            raise OSError('SSH connection closed')
+
+        self._local_listeners[listen_key] = listener
 
     def close_forward_listener(self, listen_key: ListenKey) -> None:
         """Mark a local forwarding listener as closed"""
@@ -6439,7 +6454,7 @@ class SSHClientConnection(SSHConnection):
         if listen_port == 0:
             listen_port = listener.get_port()
 
-        self._local_listeners[listen_host, listen_port] = listener
+        self._add_local_listener((listen_host, listen_port), listener)
 
         return listener
 
@@ -6496,7 +6511,7 @@ class SSHClientConnection(SSHConnection):
             self.logger.debug1('Failed to create local UNIX listener: %s', exc)
             raise
 
-        self._local_listeners[listen_path] = listener
+        self._add_local_listener(listen_path, listener)
 
         return listener
 
@@ -6764,7 +6779,7 @@ class SSHClientConnection(SSHConnection):
         if listen_port == 0:
             listen_port = listener.get_port()
 
-        self._local_listeners[listen_host, listen_port] = listener
+        self._add_local_listener((listen_host, listen_port), listener)
 
         return listener
 
@@ -7837,6 +7852,12 @@ class SSHServerConnection(SSHConnection):
         listener: SSHListener
         result: Union[bool, bytes]
 
+        # The connection may have closed while the application was
+        # deciding what to return
+        if self.is_closed():
+            listener.close()
+            return
+
         if listen_port == 0:
             listen_port = listener.get_port()
             result = UInt32(listen_port)
@@ -7981,9 +8002,17 @@ class SSHServerConnection(SSHConnection):
             self._report_global_response(False)
             return
 
+        listener: SSHListener
+
+        # The connection may have closed while the application was
+        # deciding what to return
+        if self.is_closed():
+            listener.close()
+            return
+
         self.logger.info('Created UNIX listener on %s', listen_path)
 
-        self._local_listeners[listen_path] = cast(SSHListener, listener)
+        self._local_listeners[listen_path] = listener
         self._report_global_response(True)
 
     def _process_cancel_streamlocal_forward_at_openssh_dot_com_global_request(

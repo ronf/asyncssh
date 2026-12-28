@@ -26,11 +26,12 @@ import codecs
 import contextlib
 import errno
 import os
+import pkgutil
 import socket
 import sys
 import unittest
 
-from typing import Any, Set, cast
+from typing import Any, List, Set, cast
 from unittest.mock import Mock, patch
 
 import asyncssh
@@ -281,6 +282,52 @@ async def _sync_with_client(conn):
         await conn.open_connection('unknown', 65535)
 
 
+async def _close_conn(conn):
+    """Close a connection and wait for it to be cleaned up"""
+
+    conn.abort()
+    await conn.wait_closed()
+
+
+@contextlib.contextmanager
+def _close_during_listen(name):
+    """Close the SSH connection while a listener is being opened
+
+       This returns a list of the listeners which were opened.
+
+    """
+
+    async def _create_listener(conn, *args):
+        """Open a listener and then close the SSH connection"""
+
+        listener = await create_listener(conn, *args)
+        listeners.append(listener)
+
+        await _close_conn(conn)
+        return listener
+
+    target = 'asyncssh.connection.' + name
+    create_listener = pkgutil.resolve_name(target)
+    listeners: List[asyncssh.SSHListener] = []
+
+    with patch(target, _create_listener):
+        yield listeners
+
+
+class _ClosingListener(asyncssh.SSHListener):
+    """A listener returned after the SSH connection has closed"""
+
+    closed = 0
+
+    def close(self):
+        """Record that this listener was closed"""
+
+        _ClosingListener.closed += 1
+
+    async def wait_closed(self):
+        """Wait for the listener to close"""
+
+
 class _EchoPortListener(asyncssh.SSHListener):
     """A TCP listener which opens a connection that echoes data"""
 
@@ -370,6 +417,9 @@ class _TCPAsyncConnectionServer(_TCPConnectionServer):
             # Wait for the client to queue more requests behind this one
             await _sync_with_client(self._conn)
             return False
+        elif listen_host == 'close':
+            await _close_conn(self._conn)
+            return _ClosingListener()
         elif listen_host == 'open':
             return _EchoPortListener(self._conn)
         else:
@@ -416,7 +466,10 @@ class _UNIXAsyncConnectionServer(_UNIXConnectionServer):
     async def unix_server_requested(self, listen_path):
         """Handle a request to create a new UNIX domain listener"""
 
-        if listen_path == 'open':
+        if listen_path == 'close':
+            await _close_conn(self._conn)
+            return _ClosingListener()
+        elif listen_path == 'open':
             return _EchoPathListener(self._conn)
         else:
             return listen_path != 'fail'
@@ -443,6 +496,38 @@ class _UpstreamForwardingServer(Server):
 
 class _CheckForwarding(ServerTestCase):
     """Utility functions for AsyncSSH forwarding unit tests"""
+
+    async def _check_close_during_listen(self, name, coro_func, exc):
+        """Check a listener is closed if the connection closes during setup"""
+
+        # pylint: disable=protected-access
+
+        with _close_during_listen(name) as listeners:
+            async with self.connect() as conn:
+                with self.assertRaises(exc):
+                    await coro_func(conn)
+
+            await wait_for_condition(lambda: listeners)
+            listener = listeners[0]
+
+            await wait_for_condition(lambda: not listener._conn)
+
+            self.assertFalse(any(server.is_serving()
+                                 for server in listener._servers))
+
+        self.assertEqual(len(listeners), 1)
+
+    async def _check_close_before_listen(self, coro_func):
+        """Check a listener returned after the connection closes is closed"""
+
+        _ClosingListener.closed = 0
+
+        async with self.connect() as conn:
+            with self.assertRaises((asyncssh.ChannelListenError,
+                                    asyncssh.ConnectionLost)):
+                await coro_func(conn)
+
+        await wait_for_condition(lambda: _ClosingListener.closed)
 
     async def _check_echo_line(self, reader, writer, encoded=False):
         """Check if input lines are properly echoed back"""
@@ -1832,6 +1917,31 @@ class _TestTCPForwarding(_CheckForwarding):
             await listener.wait_closed()
 
 
+    @asynctest
+    async def test_conn_close_during_local_listen(self):
+        """Test connection closing while a local port is being opened"""
+
+        for coro_func in (
+                lambda conn: conn.forward_local_port('', 0, '', 7),
+                lambda conn: conn.forward_local_port_to_path('', 0, 'x')):
+            await self._check_close_during_listen(
+                'create_tcp_forward_listener', coro_func, OSError)
+
+    @asynctest
+    async def test_conn_close_during_remote_listen(self):
+        """Test connection closing while a remote port is being opened"""
+
+        async def _forward(conn):
+            """Queue a second request behind the one being processed"""
+
+            await asyncio.gather(conn.forward_remote_port('', 0, '', 7),
+                                 conn.forward_remote_port('', 0, '', 7))
+
+        await self._check_close_during_listen(
+            'create_tcp_forward_listener', _forward,
+            (asyncssh.ChannelListenError, asyncssh.ConnectionLost))
+
+
 class _TestTCPForwardingAcceptHandler(_CheckForwarding):
     """Unit tests for TCP forwarding with accept handler"""
 
@@ -1905,6 +2015,13 @@ class _TestAsyncTCPForwarding(_CheckForwarding):
                     conn._send_global_request(b'unknown')
 
                 await asyncio.wait_for(conn.wait_closed(), 5)
+
+    @asynctest
+    async def test_conn_close_before_remote_listen(self):
+        """Test connection closing before a remote port is returned"""
+
+        await self._check_close_before_listen(
+            lambda conn: conn.forward_remote_port('close', 0, '', 7))
 
 
 class _KeyOptionsServer(_TCPConnectionServer):
@@ -2511,6 +2628,27 @@ class _TestUNIXForwarding(_CheckForwarding):
 
             upstream_listener.close()
 
+    @asynctest
+    async def test_conn_close_during_local_listen(self):
+        """Test connection closing while a local path is being opened"""
+
+        for coro_func in (
+                lambda conn: conn.forward_local_path('local', '/echo'),
+                lambda conn: conn.forward_local_path_to_port('local', '', 7)):
+            await self._check_close_during_listen(
+                'create_unix_forward_listener', coro_func, OSError)
+            try_remove('local')
+
+    @asynctest
+    async def test_conn_close_during_remote_listen(self):
+        """Test connection closing while a remote path is being opened"""
+
+        await self._check_close_during_listen(
+            'create_unix_forward_listener',
+            lambda conn: conn.forward_remote_path('echo', 'local'),
+            (asyncssh.ChannelListenError, asyncssh.ConnectionLost))
+        try_remove('echo')
+
 
 @unittest.skipIf(sys.platform == 'win32',
                  'skip UNIX domain socket tests on Windows')
@@ -2525,6 +2663,13 @@ class _TestAsyncUNIXForwarding(_CheckForwarding):
         return await cls.create_server(
             _UNIXAsyncConnectionServer,
             authorized_client_keys='authorized_keys')
+
+    @asynctest
+    async def test_conn_close_before_remote_listen(self):
+        """Test connection closing before a remote path is returned"""
+
+        await self._check_close_before_listen(
+            lambda conn: conn.forward_remote_path('close', 'local'))
 
 
 class _TestSOCKSParsing(unittest.TestCase):
@@ -2606,6 +2751,14 @@ class _TestSOCKSForwarding(_CheckForwarding):
 
         return await cls.create_server(
             _TCPConnectionServer, authorized_client_keys='authorized_keys')
+
+    @asynctest
+    async def test_conn_close_during_listen(self):
+        """Test connection closing while a SOCKS listener is being opened"""
+
+        await self._check_close_during_listen(
+            'create_socks_listener',
+            lambda conn: conn.forward_socks('', 0), OSError)
 
     async def _check_early_error(self, reader, writer, data):
         """Check errors in the initial SOCKS message"""
