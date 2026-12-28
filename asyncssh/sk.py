@@ -25,7 +25,7 @@ import ctypes
 from hashlib import sha256
 import hmac
 import time
-from typing import Any, Callable, List, Mapping, Optional
+from typing import Any, Callable, Container, List, Mapping, Optional
 from typing import Sequence, Tuple, TypeVar, cast
 
 
@@ -286,9 +286,9 @@ def sk_sign(data: bytes, application: str, key_handle: bytes, flags: int,
     raise ValueError('Security key credential not found')
 
 
-def sk_get_resident(application: str, user: Optional[str],
-                    pin: str) -> Sequence[_SKResidentKey]:
-    """Get keys resident on a security key"""
+def sk_get_resident(application: str, user: Optional[str], pin: str,
+                    algs: Container[int]) -> Sequence[_SKResidentKey]:
+    """Get keys resident on a security key with a supported algorithm"""
 
     app_hash = sha256(application.encode('utf-8')).digest()
     result: List[_SKResidentKey] = []
@@ -318,6 +318,10 @@ def sk_get_resident(application: str, user: Optional[str],
                                   cred[CredentialManagement.RESULT.PUBLIC_KEY])
 
                 alg = cast(int, public_key[3])
+
+                if alg not in algs:
+                    continue
+
                 public_value = _decode_public_key(alg, public_key)
 
                 result.append((alg, name, public_value, key_handle))

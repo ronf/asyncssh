@@ -4097,7 +4097,7 @@ def load_resident_keys(pin: str, *, application: str = 'ssh:',
     reserved = b''
 
     try:
-        resident_keys = sk_get_resident(application, user, pin)
+        resident_keys = sk_get_resident(application, user, pin, _sk_alg_map)
     except ValueError as exc:
         raise KeyImportError(str(exc)) from None
 

@@ -32,7 +32,7 @@ from asyncssh.packet import Byte, String, UInt32, SSHPacket
 
 from .server import ServerTestCase
 from .sk_stub import sk_available, stub_sk, unstub_sk, patch_sk, sk_error
-from .sk_stub import sk_user_verified
+from .sk_stub import sk_user_verified, CredentialManagement
 from .util import TempDirTestCase, asynctest, get_test_key
 
 
@@ -316,6 +316,23 @@ class _TestSKAuthResidentKeys(_CheckSKAuth):
 
         self.assertEqual(asyncssh.load_resident_keys('123456',
                                                      user='xxx'), [])
+
+    @asynctest
+    async def test_load_resident_unsupported_alg(self):
+        """Test skipping resident keys with an unsupported algorithm"""
+
+        dev: Any = next(asyncssh.sk.CtapHidDevice.list_devices())
+        cred = dev.resident_keys[0]
+        public_key_id = CredentialManagement.RESULT.PUBLIC_KEY
+
+        rsa_cred = {**cred, public_key_id: {3: -257, -1: b'n', -2: b'e'}}
+        es512_cred = {**cred, public_key_id: {3: -36, -2: b'x', -3: b'y'}}
+
+        with patch.object(dev, 'resident_keys', [rsa_cred, es512_cred, cred]):
+            keys = asyncssh.load_resident_keys('123456')
+
+        self.assertEqual([key.public_data for key in keys],
+                         [self._privkey.public_data])
 
     @asynctest
     async def test_no_resident_keys(self):
