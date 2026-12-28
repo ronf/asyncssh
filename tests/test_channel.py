@@ -845,6 +845,70 @@ class _TestChannel(ServerTestCase):
             chan.close()
 
     @asynctest
+    async def test_small_writes_while_window_closed(self):
+        """Test small writes made while the send window is closed"""
+
+        # pylint: disable=protected-access
+
+        async with self.connect() as conn:
+            chan, session = await _create_session(conn, 'echo')
+
+            send_window = chan._send_window
+            chan._send_window = 0
+
+            for i in range(20000):
+                chan.write(str(i % 10))
+
+            self.assertLess(len(chan._send_buf), 20)
+            self.assertEqual(chan.get_write_buffer_size(), 20000)
+
+            chan._send_window = send_window
+            chan._flush_send_buf()
+
+            self.assertEqual(chan.get_write_buffer_size(), 0)
+
+            chan.write_eof()
+            await chan.wait_closed()
+
+            self.assertEqual(''.join(session.recv_buf[None]),
+                             2000 * '0123456789')
+
+    @asynctest
+    async def test_unmerged_writes_while_window_closed(self):
+        """Test writes which can't be merged while the send window is closed"""
+
+        # pylint: disable=protected-access
+
+        stderr = asyncssh.EXTENDED_DATA_STDERR
+
+        async with self.connect() as conn:
+            chan, _ = await _create_session(conn)
+
+            chan._send_window = 0
+            chan._write_datatypes = {stderr}
+            chan._encoders[stderr] = chan._encoders[None]
+
+            # Order must be kept between different types of data
+            for _ in range(2):
+                chan.write('a')
+                chan.write('b')
+                chan.write('c', stderr)
+
+            self.assertEqual(list(chan._send_buf),
+                             2 * [(b'ab', None), (b'c', stderr)])
+
+            # Packet boundaries must be kept on TUN/TAP channels
+            chan._send_buf.clear()
+            chan._preserve_packets = True
+
+            chan.write('a')
+            chan.write('b')
+
+            self.assertEqual(list(chan._send_buf), [(b'a', None), (b'b', None)])
+
+            chan.abort()
+
+    @asynctest
     async def test_inbound_conn_close_while_read_paused(self):
         """Test inbound connection close while reading is paused"""
 

@@ -98,7 +98,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
     _read_datatypes: Set[int] = set()
     _write_datatypes: Set[int] = set()
 
-    # Whether each data packet must be delivered to the session separately
+    # Whether each data packet must be sent and delivered separately
     _preserve_packets = False
 
     def __init__(self, conn: 'SSHConnection',
@@ -138,7 +138,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         self._send_window: int = 0
         self._send_pktsize: int = 0
         self._send_paused = False
-        self._send_buf: List[Tuple[bytearray, DataType]] = []
+        self._send_buf: Deque[Tuple[bytearray, DataType]] = deque()
         self._send_buf_len = 0
 
         self._recv_state = 'closed'
@@ -285,7 +285,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         """Discard unsent data and close the channel for sending"""
 
         # Discard unsent data
-        self._send_buf = []
+        self._send_buf.clear()
         self._send_buf_len = 0
 
         if self._send_state != 'closed':
@@ -346,7 +346,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
                 del buf[:pktsize]
             else:
                 data = buf
-                del self._send_buf[0]
+                self._send_buf.popleft()
 
             self._send_buf_len -= len(data)
             self._send_window -= len(data)
@@ -1022,7 +1022,13 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         self.logger.debug2('Sending %d data byte%s%s', datalen,
                            's' if datalen > 1 else '', typename)
 
-        self._send_buf.append((bytearray(encoded_data), datatype))
+        if self._send_buf and not self._preserve_packets and \
+                self._send_buf[-1][1] == datatype and \
+                len(self._send_buf[-1][0]) + datalen <= MAX_MERGE_LEN:
+            self._send_buf[-1][0].extend(encoded_data)
+        else:
+            self._send_buf.append((bytearray(encoded_data), datatype))
+
         self._send_buf_len += datalen
         self._flush_send_buf()
 
