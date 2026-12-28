@@ -375,13 +375,15 @@ class SSHAgentClient:
                The list of keys to add. If not specified, an attempt will
                be made to load keys from the files
                :file:`.ssh/id_mldsa44_ed25519`, :file:`.ssh/id_mldsa87_p384`,
-               :file:`.ssh/id_ed25519_sk`, :file:`.ssh/id_ecdsa_sk`,
+               :file:`.ssh/id_ecdsa384_sk`, :file:`.ssh/id_ed25519_sk`,
+               :file:`.ssh/id_ecdsa_sk`,
                :file:`.ssh/id_ed448`, :file:`.ssh/id_ed25519`,
                :file:`.ssh/id_ecdsa`, :file:`.ssh/id_rsa` and
                :file:`.ssh/id_dsa` in the user's home directory with
                optional matching certificates loaded from the files
                :file:`.ssh/id_mldsa44_ed25519-cert.pub`,
                :file:`.ssh/id_mldsa87_p384-cert.pub`,
+               :file:`.ssh/id_ecdsa384_sk-cert.pub`,
                :file:`.ssh/id_ed25519_sk-cert.pub`,
                :file:`.ssh/id_ecdsa_sk-cert.pub`,
                :file:`.ssh/id_ed448-cert.pub`,

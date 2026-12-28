@@ -2412,12 +2412,13 @@ class TestSKECDSA(_TestPublicKey):
     public_formats = ('openssh',)
     generate_args = (('sk-ecdsa-sha2-nistp256@openssh.com', {}),)
     use_openssh = False
+    sk_devs = [1]
 
     def setUp(self):
         """Set up ECDSA security key test"""
 
         super().setUp()
-        self.addCleanup(unstub_sk, *stub_sk([1]))
+        self.addCleanup(unstub_sk, *stub_sk(self.sk_devs))
 
     @property
     def default_cert_version(self): # type: ignore[override]
@@ -2425,6 +2426,24 @@ class TestSKECDSA(_TestPublicKey):
 
         return self.privkey.algorithm.decode('ascii')[:-12] + \
             '-cert-v01@openssh.com'
+
+
+class TestSKECDSA384(TestSKECDSA):
+    """Test U2F ECDSA P-384 keys"""
+
+    keyclass = 'sk-ecdsa384'
+    generate_args = (('sk-ecdsa-sha2-nistp384@openssh.com', {}),)
+    sk_devs = [2]
+
+    def test_unsupported_curve(self):
+        """Test importing a U2F ECDSA key with an unsupported curve"""
+
+        key = asyncssh.generate_private_key('ecdsa-sha2-nistp521')
+
+        with self.assertRaises(asyncssh.KeyImportError):
+            asyncssh.import_public_key(_openssh_public(
+                b'sk-ecdsa-sha2-nistp384@openssh.com',
+                key.encode_ssh_public() + String('ssh:')))
 
 
 @unittest.skipUnless(sk_available, 'security key support not available')

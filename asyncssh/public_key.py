@@ -106,6 +106,7 @@ PassphraseArg = Optional[Union[_PassphraseCallable, BytesOrStr]]
 _DEFAULT_KEY_FILES = (
     ('id_mldsa44_ed25519', mldsa_available and ed25519_available),
     ('id_mldsa87_p384', mldsa_available),
+    ('id_ecdsa384_sk', sk_available),
     ('id_ed25519_sk', ed25519_available and sk_available),
     ('id_ecdsa_sk', sk_available),
     ('id_ed448', ed448_available),
@@ -3311,7 +3312,8 @@ def generate_private_key(alg_name: str, comment: _Comment = None,
            ssh-dss, ssh-rsa, ecdsa-sha2-nistp256, ecdsa-sha2-nistp384,
            ecdsa-sha2-nistp521, ecdsa-sha2-1.3.132.0.10, ssh-ed25519,
            ssh-ed448, ssh-mldsa44-ed25519, ssh-mldsa87-p384,
-           sk-ecdsa-sha2-nistp256\\@openssh.com, sk-ssh-ed25519\\@openssh.com
+           sk-ecdsa-sha2-nistp256\\@openssh.com,
+           sk-ecdsa-sha2-nistp384\\@openssh.com, sk-ssh-ed25519\\@openssh.com
 
        For dss keys, no parameters are supported. The key size is fixed at
        1024 bits due to the use of SHA1 signatures.

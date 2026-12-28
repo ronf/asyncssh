@@ -31,7 +31,7 @@ from .public_key import SSHKey, SSHOpenSSHCertificateV01
 from .public_key import register_public_key_alg, register_certificate_alg
 from .public_key import register_signature_only_certificate_alg
 from .public_key import register_sk_alg
-from .sk import SSH_SK_ECDSA, SSH_SK_USER_PRESENCE_REQD
+from .sk import SSH_SK_ECDSA, SSH_SK_ECDSA_P384, SSH_SK_USER_PRESENCE_REQD
 from .sk import SSH_SK_USER_VERIFICATION_REQD
 from .sk import SSH_SK_ATTESTED_CRED_DATA, SSH_SK_EXTENSION_DATA
 from .sk import sk_enroll, sk_sign, sk_webauthn_prefix, sk_use_webauthn
@@ -39,6 +39,13 @@ from .sk import sk_enroll, sk_sign, sk_webauthn_prefix, sk_use_webauthn
 
 _PrivateKeyArgs = Tuple[bytes, bytes, str, int, bytes, bytes]
 _PublicKeyArgs = Tuple[bytes, bytes, str]
+
+
+# Security key and hash algorithms used with each supported curve
+_curve_algs = {
+    b'nistp256': (SSH_SK_ECDSA, 'sha256'),
+    b'nistp384': (SSH_SK_ECDSA_P384, 'sha384')
+}
 
 
 class _SKECDSAKey(SSHKey):
@@ -51,6 +58,9 @@ class _SKECDSAKey(SSHKey):
     def __init__(self, curve_id: bytes, public_value: bytes, application: str,
                  flags: int = 0, key_handle: Optional[bytes] = None,
                  reserved: bytes = b''):
+        if curve_id not in _curve_algs:
+            raise ValueError('Unsupported U2F ECDSA curve')
+
         super().__init__(ECDSAPublicKey.construct(curve_id, public_value))
 
         self.algorithm = b'sk-ecdsa-sha2-' + curve_id + b'@openssh.com'
@@ -100,11 +110,14 @@ class _SKECDSAKey(SSHKey):
 
         flags = SSH_SK_USER_PRESENCE_REQD if touch_required else 0
 
-        public_value, key_handle = sk_enroll(SSH_SK_ECDSA, application,
+        # Strip prefix and suffix of algorithm to get curve_id
+        curve_id = algorithm[14:-12]
+        sk_alg, _ = _curve_algs[curve_id]
+
+        public_value, key_handle = sk_enroll(sk_alg, application,
                                              user, pin, resident)
 
-        # Strip prefix and suffix of algorithm to get curve_id
-        return cls(algorithm[14:-12], public_value, application,
+        return cls(curve_id, public_value, application,
                    flags, key_handle, b'')
 
     @classmethod
@@ -244,19 +257,23 @@ class _SKECDSAKey(SSHKey):
         packet.check_end()
 
         sig = der_encode((r, s))
+        _, hash_alg = _curve_algs[self._key.curve_id]
 
         return self._key.verify(self._app_hash + Byte(flags) +
                                 UInt32(counter) + extensions +
-                                sha256(data).digest(), sig, 'sha256')
+                                sha256(data).digest(), sig, hash_alg)
 
 
-def register_algorithms() -> None:
-    """Register U2F ECDSA public key and certificate algorithms"""
+def register_algorithms(curve: str) -> None:
+    """Register U2F ECDSA public key and certificate algorithms for a curve"""
 
-    algorithm = b'sk-ecdsa-sha2-nistp256@openssh.com'
-    cert_algorithm = b'sk-ecdsa-sha2-nistp256-cert-v01@openssh.com'
+    curve_id = curve.encode('ascii')
+    sk_alg, _ = _curve_algs[curve_id]
 
-    register_sk_alg(SSH_SK_ECDSA, _SKECDSAKey, b'nistp256')
+    algorithm = b'sk-ecdsa-sha2-' + curve_id + b'@openssh.com'
+    cert_algorithm = b'sk-ecdsa-sha2-' + curve_id + b'-cert-v01@openssh.com'
+
+    register_sk_alg(sk_alg, _SKECDSAKey, curve_id)
 
     register_public_key_alg(algorithm, _SKECDSAKey, True,
                             (algorithm, b'webauthn-' + algorithm))

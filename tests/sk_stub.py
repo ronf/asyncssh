@@ -29,13 +29,19 @@ import asyncssh
 from asyncssh.asn1 import der_encode, der_decode
 from asyncssh.crypto import ECDSAPrivateKey, EdDSAPrivateKey
 from asyncssh.packet import Byte, UInt32
-from asyncssh.sk import SSH_SK_ECDSA, SSH_SK_ED25519, SSH_SK_USER_PRESENCE_REQD
+from asyncssh.sk import SSH_SK_ECDSA, SSH_SK_ECDSA_P384, SSH_SK_ED25519
+from asyncssh.sk import SSH_SK_USER_PRESENCE_REQD
 from asyncssh.sk import SSH_SK_USER_VERIFICATION_REQD
 from asyncssh.sk import sk_available, sk_webauthn_prefix
 
 if sk_available: # pragma: no branch
     from asyncssh.sk import APDU, ApduError, CtapError
 
+
+_ecdsa_curves = {
+    SSH_SK_ECDSA: (b'nistp256', 'sha256'),
+    SSH_SK_ECDSA_P384: (b'nistp384', 'sha384')
+}
 
 _user_verified = False
 
@@ -71,7 +77,9 @@ class _CredentialData:
         if alg == SSH_SK_ED25519:
             self.public_key = {-2: public_value}
         else:
-            self.public_key = {-2: public_value[1:33], -3: public_value[33:]}
+            size = len(public_value) // 2
+            self.public_key = {-2: public_value[1:size+1],
+                               -3: public_value[size+1:]}
 
         self.public_key[3] = alg
         self.credential_id = key_handle
@@ -149,8 +157,9 @@ class _CtapStub:
     def _enroll(alg):
         """Enroll a new security key"""
 
-        if alg == SSH_SK_ECDSA:
-            key: Any = ECDSAPrivateKey.generate(b'nistp256')
+        if alg in _ecdsa_curves:
+            curve_id, _ = _ecdsa_curves[alg]
+            key: Any = ECDSAPrivateKey.generate(curve_id)
         else:
             key = EdDSAPrivateKey.generate(b'ed25519')
 
@@ -164,10 +173,10 @@ class _CtapStub:
 
         alg, public_value, private_value = cast(Any, der_decode(key_handle))
 
-        if alg == SSH_SK_ECDSA:
+        if alg in _ecdsa_curves:
+            curve_id, hash_alg = _ecdsa_curves[alg]
             key: Any = ECDSAPrivateKey.construct(
-                b'nistp256', public_value, int.from_bytes(private_value, 'big'))
-            hash_alg = 'sha256'
+                curve_id, public_value, int.from_bytes(private_value, 'big'))
         else:
             key = EdDSAPrivateKey.construct(b'ed25519', private_value)
             hash_alg = None

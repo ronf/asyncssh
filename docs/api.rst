@@ -2483,6 +2483,8 @@ supported by AsyncSSH:
   | x509v3-ecdsa-sha2-nistp256
   | x509v3-ecdsa-sha2-1.3.132.0.10
   | x509v3-rsa2048-sha256
+  | sk-ecdsa-sha2-nistp384\@openssh.com
+  | webauthn-sk-ecdsa-sha2-nistp384\@openssh.com
   | sk-ssh-ed25519\@openssh.com
   | sk-ecdsa-sha2-nistp256\@openssh.com
   | webauthn-sk-ecdsa-sha2-nistp256\@openssh.com
@@ -2549,6 +2551,8 @@ authority is allowed to use when signing OpenSSH certificates:
 
   | ssh-mldsa44-ed25519
   | ssh-mldsa87-p384
+  | sk-ecdsa-sha2-nistp384\@openssh.com
+  | webauthn-sk-ecdsa-sha2-nistp384\@openssh.com
   | sk-ssh-ed25519\@openssh.com
   | sk-ecdsa-sha2-nistp256\@openssh.com
   | webauthn-sk-ecdsa-sha2-nistp256\@openssh.com
@@ -2612,6 +2616,8 @@ currently supported by AsyncSSH:
   | x509v3-ecdsa-sha2-nistp256
   | x509v3-ecdsa-sha2-1.3.132.0.10
   | x509v3-rsa2048-sha256
+  | sk-ecdsa-sha2-nistp384-cert-v01\@openssh.com
+  | webauthn-sk-ecdsa-sha2-nistp384-cert-v01\@openssh.com
   | sk-ssh-ed25519-cert-v01\@openssh.com
   | sk-ecdsa-sha2-nistp256-cert-v01\@openssh.com
   | webauthn-sk-ecdsa-sha2-nistp256-cert-v01\@openssh.com
@@ -2623,6 +2629,8 @@ currently supported by AsyncSSH:
   | ecdsa-sha2-1.3.132.0.10-cert-v01\@openssh.com
   | rsa-sha2-256-cert-v01\@openssh.com
   | rsa-sha2-512-cert-v01\@openssh.com
+  | sk-ecdsa-sha2-nistp384\@openssh.com
+  | webauthn-sk-ecdsa-sha2-nistp384\@openssh.com
   | sk-ssh-ed25519\@openssh.com
   | sk-ecdsa-sha2-nistp256\@openssh.com
   | webauthn-sk-ecdsa-sha2-nistp256\@openssh.com
