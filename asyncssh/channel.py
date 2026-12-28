@@ -147,6 +147,8 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         self._recv_pktsize = max_pktsize
         self._recv_paused: Union[bool, str] = 'starting'
         self._recv_buf: Deque[Tuple[bytes, DataType]] = deque()
+        self._recv_deferred = False
+        self._recv_limited = False
 
         self._request_queue: List[Tuple[str, SSHPacket, bool]] = []
         self._servicing_requests = False
@@ -316,6 +318,35 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
             self._recv_paused = False
             self._flush_recv_buf()
 
+    def defer_reading(self, handler: Callable[[], None]) -> None:
+        """Hold incoming data until other tasks have had a chance to run
+
+           The handler is called on the next pass of the event loop to
+           finish processing data which was already delivered. It can call
+           this method again if it still has more to do.
+
+        """
+
+        assert self._conn is not None
+
+        self._recv_deferred = True
+        self._recv_limited = True
+
+        self._conn.create_task(self._finish_deferred(handler), self.logger)
+
+    async def _finish_deferred(self, handler: Callable[[], None]) -> None:
+        """Finish processing deferred data and resume delivery of new data"""
+
+        self._recv_deferred = False
+
+        if self._session is None:
+            return
+
+        if self._send_state not in {'close_pending', 'closed'}:
+            handler()
+
+        self._flush_recv_buf()
+
     def _pause_resume_writing(self) -> None:
         """Pause or resume writing based on send buffer low/high water marks"""
 
@@ -369,8 +400,12 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
     def _flush_recv_buf(self, exc: Optional[Exception] = None) -> None:
         """Flush as much data in the recv buffer as the application allows"""
 
-        while self._recv_buf and not self._recv_paused:
+        while self._recv_buf and not self._recv_paused and \
+                not self._recv_deferred:
             self._deliver_data(*self._recv_buf.popleft())
+
+        if self._recv_deferred:
+            return
 
         if not self._recv_buf and self._recv_paused != 'starting':
             if self._encoding and not exc and \
@@ -397,7 +432,10 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
     def _deliver_data(self, data: bytes, datatype: DataType) -> None:
         """Deliver incoming data to the session"""
 
-        if self._recv_window < self._init_recv_window / 2:
+        # If delivery of data has been deferred, don't let the peer send
+        # more until everything which was queued has been delivered
+        if self._recv_window < self._init_recv_window / 2 and \
+                not (self._recv_limited and self._recv_buf):
             adjust = self._init_recv_window - self._recv_window
 
             self.logger.debug2('Sending window adjust of %d bytes, '
@@ -438,7 +476,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
 
         self._recv_window -= len(data)
 
-        if self._recv_paused:
+        if self._recv_paused or self._recv_deferred:
             if self._recv_buf and not self._preserve_packets:
                 last_data, last_datatype = self._recv_buf[-1]
 

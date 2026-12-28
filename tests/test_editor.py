@@ -20,12 +20,13 @@
 
 """Unit tests for AsyncSSH line editor"""
 
-from typing import Any
+from typing import Any, List
+from unittest.mock import patch
 
 import asyncssh
 
 from .server import Server, ServerTestCase
-from .util import asynctest
+from .util import asynctest, track_calls, wait_for_condition
 
 
 async def _handle_session(stdin, stdout, stderr):
@@ -137,6 +138,13 @@ async def _handle_full_prompt(stdin, stdout, _stderr):
     stdout.write(79*'>')
     stdout.write(await stdin.readline())
     stdout.close()
+
+
+async def _handle_first_line(process):
+    """Exit after reading a single line of input"""
+
+    await process.stdin.readline()
+    process.exit(1)
 
 
 class _LineModeSession(asyncssh.SSHServerSession):
@@ -443,6 +451,154 @@ class _TestEditor(_CheckEditor):
         self.assertEqual(output_data, '>>>')
 
 
+    @asynctest
+    async def test_repeated_redraw(self):
+        """Test many keys which each draw the whole line"""
+
+        line = 1000*'*'
+
+        tests = (
+            ('Redraw', 8000*'\x12', line),
+            ('Insert and delete', '\x01' + 4000*'b\x08', line),
+            ('Erase and insert erased', 4000*'\x15\x19', line),
+            ('Move to start and end', 4000*'\x01\x05', line),
+            ('Move left and right', 4000*'\x02\x06', line),
+            ('Edit after redraw', 8000*'\x12' + '\x01\x04\x04\x05x',
+             line[2:] + 'x')
+        )
+
+        for term_type in ('ansi', 'dumb'):
+            for testname, keys, expected_line in tests:
+                with self.subTest(testname, term_type=term_type):
+                    async with self.connect() as conn:
+                        process = await conn.create_process(
+                            term_type=term_type)
+
+                        process.stdin.write(line + keys + '\n')
+                        process.stdin.write_eof()
+
+                        output_data = (await process.wait()).stdout
+
+                    self.assertTrue(output_data.endswith(
+                        '>>>' + expected_line + '\r\n'))
+                    self.assertLess(len(output_data), 100000)
+
+    @asynctest
+    async def test_split_input(self):
+        """Test input which is processed over many event loop passes"""
+
+        tests = (
+            ('Lines', 20*'abc\n', 20*'abc\r\n'),
+            ('Wide characters', 20*'\u4e2d\u6587\n', 20*'\u4e2d\u6587\r\n'),
+            ('History', 'abc\n' + 20*'\x10\n', 21*'abc\r\n'),
+            ('Escape sequences', 'abcd' + 4*'\x1b[D' + 3*'\x1b[C' +
+             '\x1b[3~\n', 'abc\r\n')
+        )
+
+        with patch('asyncssh.editor._MAX_INPUT_WORK', 5):
+            for testname, input_data, expected_result in tests:
+                with self.subTest(testname):
+                    await self.check_input(input_data, expected_result)
+
+                with self.subTest(testname, separate_packets=True):
+                    async with self.connect() as conn:
+                        process = await conn.create_process(term_type='ansi')
+
+                        for ch in input_data:
+                            process.stdin.write(ch)
+
+                        process.stdin.write_eof()
+
+                        output_data = (await process.wait()).stdout
+
+                    self.assertTrue(
+                        output_data.endswith('>>>' + expected_result))
+
+    @asynctest
+    async def test_close_with_input_left(self):
+        """Test the connection closing with input left to process"""
+
+        with patch('asyncssh.editor._MAX_INPUT_WORK', 5):
+            with track_calls('asyncssh.SSHServerChannel.'
+                             'process_connection_close') as closed:
+                async with self.connect() as conn:
+                    process = await conn.create_process(term_type='ansi')
+
+                    process.stdin.write(1000*'abc\n')
+                    await process.stderr.readexactly(1)
+                    conn.abort()
+
+                await wait_for_condition(lambda: closed)
+
+    @asynctest
+    async def test_repeated_change_width(self):
+        """Test changing the terminal width many times"""
+
+        with patch('asyncssh.editor._MAX_INPUT_WORK', 5), \
+                track_calls('asyncssh.editor.SSHLineEditor.'
+                            '_draw_input') as drawn:
+            async with self.connect() as conn:
+                process = await conn.create_process(term_type='ansi')
+
+                process.stdin.write(20*'*')
+
+                for width in range(200, 0, -1):
+                    process.change_terminal_size(width, 24)
+
+                process.stdin.write('\n')
+                process.stdin.write_eof()
+
+                output_data = (await process.wait()).stdout
+
+        self.assertTrue(output_data.endswith('>>>' + 20*'*' + '\r\n'))
+        self.assertLess(len(drawn), 200)
+
+
+class _TestEditorSmallWindow(_CheckEditor):
+    """Unit tests for AsyncSSH line editor with a small receive window"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server for the tests to use"""
+
+        return await cls.create_server(session_factory=_handle_session,
+                                       window=32768)
+
+    @asynctest
+    async def test_split_input_window(self):
+        """Test queued input is limited to the size of the receive window"""
+
+        # pylint: disable=protected-access
+
+        def _deliver_data(chan, data, datatype):
+            """Record the most data which could end up being queued"""
+
+            deliver_data(chan, data, datatype)
+
+            queued.append(chan._recv_window +
+                          sum(len(data) for data, _ in chan._recv_buf))
+
+        deliver_data = asyncssh.SSHServerChannel._deliver_data
+        queued: List[int] = []
+
+        with patch('asyncssh.editor._MAX_INPUT_WORK', 1000), \
+                patch('asyncssh.SSHServerChannel._deliver_data',
+                      _deliver_data):
+            async with self.connect() as conn:
+                process = await conn.create_process(term_type='ansi')
+
+                # Use separate packets which are too large to be merged
+                for _ in range(20):
+                    process.stdin.write(1000*'abc\n')
+
+                process.stdin.write_eof()
+
+                output_data = (await process.wait()).stdout
+
+        self.assertTrue(output_data.endswith('>>>' + 20000*'abc\r\n'))
+        self.assertLessEqual(max(queued), 32768)
+
+
 class _TestEditorDisabled(_CheckEditor):
     """Unit tests for AsyncSSH line editor being disabled"""
 
@@ -718,6 +874,30 @@ class _TestEditorFullPrompt(ServerTestCase):
 
         self.assertEqual(output_data, ' \u4e2d\x1b[1A\x1b[77C   '
                                       '\x1b[1A\x1b[77Cab\r\nab\r\n')
+
+
+class _TestEditorExitWithInputLeft(ServerTestCase):
+    """Unit tests for exiting before all of the input is processed"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server for the tests to use"""
+
+        return await cls.create_server(process_factory=_handle_first_line)
+
+    @asynctest
+    async def test_exit_with_input_left(self):
+        """Test a process exiting with input left to process"""
+
+        with patch('asyncssh.editor._MAX_INPUT_WORK', 5):
+            async with self.connect() as conn:
+                process = await conn.create_process(term_type='ansi')
+
+                process.stdin.write(1000*'abc\n')
+
+                result = await process.wait()
+
+        self.assertEqual(result.exit_status, 1)
 
 
 class _TestEditorLineModeCallback(ServerTestCase):
