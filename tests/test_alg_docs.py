@@ -26,6 +26,7 @@ from typing import List, Sequence, Tuple
 
 from asyncssh.compression import get_compression_algs
 from asyncssh.compression import get_default_compression_algs
+from asyncssh.connection import _prefer_pq_algs
 from asyncssh.encryption import get_encryption_algs
 from asyncssh.encryption import get_default_encryption_algs
 from asyncssh.kex import get_kex_algs, get_default_kex_algs
@@ -122,8 +123,8 @@ class _TestAlgDocs(unittest.TestCase):
         """Check documented signature algorithms"""
 
         self._check_algs('Signature algorithms',
-                         get_default_x509_certificate_algs() +
-                         get_default_public_key_algs(),
+                         _prefer_pq_algs(get_default_x509_certificate_algs() +
+                                         get_default_public_key_algs()),
                          get_x509_certificate_algs() + get_public_key_algs())
 
     def test_ca_signature_algs(self):
@@ -137,8 +138,8 @@ class _TestAlgDocs(unittest.TestCase):
         """Check documented public key and certificate algorithms"""
 
         self._check_algs('Public key & certificate algorithms',
-                         get_default_x509_certificate_algs() +
-                         get_default_certificate_algs() +
-                         get_default_public_key_algs(),
+                         _prefer_pq_algs(get_default_x509_certificate_algs() +
+                                         get_default_certificate_algs() +
+                                         get_default_public_key_algs()),
                          get_x509_certificate_algs() +
                          get_certificate_algs() + get_public_key_algs())

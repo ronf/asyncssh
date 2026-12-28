@@ -2474,6 +2474,8 @@ Signature algorithms
 The following are the default public key signature algorithms currently
 supported by AsyncSSH:
 
+  | ssh-mldsa44-ed25519
+  | ssh-mldsa87-p384
   | x509v3-ssh-ed25519
   | x509v3-ssh-ed448
   | x509v3-ecdsa-sha2-nistp521
@@ -2496,7 +2498,6 @@ supported by AsyncSSH:
   | ssh-rsa-sha256\@ssh.com
   | ssh-rsa-sha384\@ssh.com
   | ssh-rsa-sha512\@ssh.com
-  | ssh-mldsa44-ed25519
 
 The following public key signature algorithms are supported by AsyncSSH,
 but disabled by default:
@@ -2505,7 +2506,6 @@ but disabled by default:
   | x509v3-ssh-dss
   | ssh-rsa
   | ssh-dss
-  | ssh-mldsa87-p384
 
 The algorithms allowed for public key and host-based authentication
 are set separately, using the ``pubkey_signature_algs`` and
@@ -2547,6 +2547,8 @@ CA signature algorithms
 The following are the default signature algorithms a certificate
 authority is allowed to use when signing OpenSSH certificates:
 
+  | ssh-mldsa44-ed25519
+  | ssh-mldsa87-p384
   | sk-ssh-ed25519\@openssh.com
   | sk-ecdsa-sha2-nistp256\@openssh.com
   | webauthn-sk-ecdsa-sha2-nistp256\@openssh.com
@@ -2558,14 +2560,12 @@ authority is allowed to use when signing OpenSSH certificates:
   | ecdsa-sha2-1.3.132.0.10
   | rsa-sha2-256
   | rsa-sha2-512
-  | ssh-mldsa44-ed25519
 
 The following CA signature algorithms are supported by AsyncSSH, but
 disabled by default:
 
   | ssh-rsa
   | ssh-dss
-  | ssh-mldsa87-p384
 
 This setting can be configured using the OpenSSH CASignatureAlgorithms
 config option. When validating SSHSIG signatures made with
@@ -2601,6 +2601,10 @@ Public key & certificate algorithms
 The following are the default public key and certificate algorithms
 currently supported by AsyncSSH:
 
+  | ssh-mldsa44-ed25519-cert
+  | ssh-mldsa87-p384-cert
+  | ssh-mldsa44-ed25519
+  | ssh-mldsa87-p384
   | x509v3-ssh-ed25519
   | x509v3-ssh-ed448
   | x509v3-ecdsa-sha2-nistp521
@@ -2619,7 +2623,6 @@ currently supported by AsyncSSH:
   | ecdsa-sha2-1.3.132.0.10-cert-v01\@openssh.com
   | rsa-sha2-256-cert-v01\@openssh.com
   | rsa-sha2-512-cert-v01\@openssh.com
-  | ssh-mldsa44-ed25519-cert
   | sk-ssh-ed25519\@openssh.com
   | sk-ecdsa-sha2-nistp256\@openssh.com
   | webauthn-sk-ecdsa-sha2-nistp256\@openssh.com
@@ -2635,7 +2638,11 @@ currently supported by AsyncSSH:
   | ssh-rsa-sha256\@ssh.com
   | ssh-rsa-sha384\@ssh.com
   | ssh-rsa-sha512\@ssh.com
-  | ssh-mldsa44-ed25519
+
+When X.509 certificates aren't in use, all of the certificate algorithms
+are placed ahead of the plain public key algorithms. When selecting a
+server host key, the X.509 algorithms are placed first if known_hosts
+has no matching public keys or OpenSSH certificate authorities.
 
 The following public key and certificate algorithms are supported by
 AsyncSSH, but disabled by default:
@@ -2644,10 +2651,8 @@ AsyncSSH, but disabled by default:
   | x509v3-ssh-dss
   | ssh-rsa-cert-v01\@openssh.com
   | ssh-dss-cert-v01\@openssh.com
-  | ssh-mldsa87-p384-cert
   | ssh-rsa
   | ssh-dss
-  | ssh-mldsa87-p384
 
 SHA-1 RSA host key algorithms are only offered when explicitly listed in
 the client or server ``server_host_key_algs`` option, even when an RSA key

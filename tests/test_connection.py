@@ -44,8 +44,10 @@ from asyncssh.constants import MSG_CHANNEL_OPEN_FAILURE, MSG_CHANNEL_DATA
 from asyncssh.compression import get_compression_algs
 from asyncssh.connection import _SSHStartupLimiter, _expand_sig_algs
 from asyncssh.connection import _get_auth_alg, _get_server_sig_algs
+from asyncssh.connection import _prefer_pq_algs
 from asyncssh.connection import _parse_max_startups, _parse_net_block_size
 from asyncssh.connection import _parse_per_source_max_startups
+from asyncssh.crypto import mldsa_available
 from asyncssh.crypto.cipher import GCMCipher
 from asyncssh.encryption import get_encryption_algs
 from asyncssh.kex import get_kex_algs
@@ -686,9 +688,8 @@ class _TestConnection(ServerTestCase):
         """Test default signature algorithms"""
 
         default_algs = list(_expand_sig_algs(get_default_public_key_algs()))
-        x509_default_algs = list(_expand_sig_algs(
-            get_default_x509_certificate_algs() +
-            get_default_public_key_algs()))
+        x509_default_algs = _prefer_pq_algs(
+            get_default_x509_certificate_algs() + default_algs)
 
         def no_ssh_com(algs):
             return [alg for alg in algs if not alg.endswith(b'@ssh.com')]
@@ -1213,6 +1214,77 @@ class _TestConnection(ServerTestCase):
                                              [], [])) as conn:
             self.assertEqual(conn.get_server_host_key_algs(), rsa_algs)
 
+    @unittest.skipUnless(mldsa_available, 'mldsa not available')
+    @asynctest
+    async def test_known_hosts_prefer_post_quantum(self):
+        """Test known post-quantum host keys being preferred"""
+
+        keys = [asyncssh.generate_private_key(alg).convert_to_public()
+                for alg in ('ecdsa-sha2-nistp256', 'ssh-mldsa87-p384')]
+
+        async with self.connect(x509_trusted_certs=None,
+                                known_hosts=(['skey.pub', *keys],
+                                             [], [])) as conn:
+            algs = conn.get_server_host_key_algs()
+
+            self.assertEqual(algs[0], b'ssh-mldsa87-p384')
+            self.assertEqual(algs[-1], b'ecdsa-sha2-nistp256')
+
+    @unittest.skipUnless(mldsa_available and x509_available,
+                         'mldsa or X.509 not available')
+    @asynctest
+    async def test_post_quantum_and_x509_host_keys(self):
+        """Test selecting between post-quantum and X.509 host keys"""
+
+        ca_key = asyncssh.generate_private_key('ecdsa-sha2-nistp256')
+        ca_cert = ca_key.generate_x509_ca_certificate(
+            ca_key.convert_to_public(), 'CN=CA')
+
+        x509_key = asyncssh.generate_private_key('ecdsa-sha2-nistp256')
+        x509_cert = ca_key.generate_x509_host_certificate(
+            x509_key.convert_to_public(), 'CN=127.0.0.1', 'CN=CA',
+            principals=['127.0.0.1'])
+
+        hybrid_key = asyncssh.generate_private_key('ssh-mldsa87-p384')
+
+        x509 = b'x509v3-ecdsa-sha2-nistp256'
+        hybrid = b'ssh-mldsa87-p384'
+
+        host_keys = {x509: (x509_key, x509_cert), hybrid: hybrid_key}
+
+        for offered, trusted, expected in (
+                ((hybrid,), (hybrid,), hybrid),
+                ((hybrid,), (x509,), None),
+                ((hybrid,), (hybrid, x509), hybrid),
+                ((x509,), (hybrid,), None),
+                ((x509,), (x509,), x509),
+                ((x509,), (hybrid, x509), x509),
+                ((hybrid, x509), (hybrid,), hybrid),
+                ((hybrid, x509), (x509,), x509),
+                ((hybrid, x509), (hybrid, x509), hybrid)):
+            with self.subTest(offered=offered, trusted=trusted):
+                known_keys = [hybrid_key.convert_to_public()] \
+                    if hybrid in trusted else []
+                trusted_certs = [ca_cert] if x509 in trusted else []
+
+                async with asyncssh.listen(
+                        '127.0.0.1', 0, server_factory=Server, gss_host=None,
+                        server_host_keys=[host_keys[alg]
+                                          for alg in offered]) as server:
+                    connect = asyncssh.connect(
+                        '127.0.0.1', server.get_port(), username='guest',
+                        gss_host=None, known_hosts=(known_keys, [], []),
+                        x509_trusted_certs=trusted_certs)
+
+                    if expected:
+                        async with connect as conn:
+                            # pylint: disable-next=protected-access
+                            self.assertEqual(conn._server_host_key_alg,
+                                             expected)
+                    else:
+                        with self.assertRaises(asyncssh.DisconnectError):
+                            await connect
+
     @asynctest
     async def test_known_hosts_no_sha1(self):
         """Test SHA-1 RSA not offered by default for a known RSA key"""
@@ -1248,8 +1320,9 @@ class _TestConnection(ServerTestCase):
 
         async with self.connect(known_hosts=([], ['skey.pub'], [])) as conn:
             self.assertEqual(conn.get_server_host_key_algs(),
-                             get_default_x509_certificate_algs() +
-                             get_default_certificate_algs())
+                             _prefer_pq_algs(
+                                 get_default_x509_certificate_algs() +
+                                 get_default_certificate_algs()))
 
     @asynctest
     async def test_known_hosts_bytes(self):

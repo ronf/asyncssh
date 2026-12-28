@@ -351,8 +351,8 @@ def register_algorithms() -> None:
                                  SSHOpenSSHCertificateV01, True)
 
     if mldsa_available: # pragma: no branch
-        register_public_key_alg(b'ssh-mldsa87-p384', _MLDSA87P384Key, False)
+        register_public_key_alg(b'ssh-mldsa87-p384', _MLDSA87P384Key, True)
 
         register_certificate_alg(1, b'ssh-mldsa87-p384',
                                  b'ssh-mldsa87-p384-cert', _MLDSA87P384Key,
-                                 SSHOpenSSHCertificateV01, False)
+                                 SSHOpenSSHCertificateV01, True)

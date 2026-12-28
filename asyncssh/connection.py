@@ -997,6 +997,12 @@ _SHA1_RSA_HOST_KEY_ALGS = (b'ssh-rsa', b'ssh-rsa-cert-v01@openssh.com',
 _RSA_CERT_SIG_ALGS = (b'rsa-sha2-256', b'rsa-sha2-512', b'ssh-rsa')
 
 
+def _prefer_pq_algs(algs: Sequence[bytes]) -> List[bytes]:
+    """Move post-quantum algorithms first, otherwise keeping the order"""
+
+    return sorted(algs, key=lambda alg: b'-mldsa' not in alg)
+
+
 def _expand_sig_algs(sig_algs: Sequence[bytes]) -> Sequence[bytes]:
     """Return the full set of allowed public key auth algorithms
 
@@ -1176,8 +1182,8 @@ def _validate_algs(config: SSHConfig, kex_algs_arg: _AlgsArg,
     # ^ prefixes which list certificate algorithms are applied to them
 
     default_sig_algs = get_default_x509_certificate_algs() if allow_x509 else []
-    default_sig_algs = list(_expand_sig_algs(default_sig_algs +
-                                             get_default_public_key_algs()))
+    default_sig_algs = _prefer_pq_algs(
+        _expand_sig_algs(default_sig_algs + get_default_public_key_algs()))
 
     pubkey_sig_algs = _select_auth_sig_algs(
         'public key signature', pubkey_sig_algs_arg, sig_algs_arg,
@@ -4411,11 +4417,11 @@ class SSHClientConnection(SSHConnection):
         known_host_match = bool(trusted_host_key_algs)
 
         if known_host_match:
-            default_host_key_algs = \
+            default_host_key_algs = _prefer_pq_algs(
                 [alg for alg in trusted_host_key_algs
                  if alg in get_default_certificate_algs() or
                  (alg in self._trusted_host_key_algs and
-                  alg not in _SHA1_RSA_HOST_KEY_ALGS)]
+                  alg not in _SHA1_RSA_HOST_KEY_ALGS)])
         else:
             default_host_key_algs = \
                 get_default_certificate_algs() + get_default_public_key_algs()
@@ -4427,6 +4433,12 @@ class SSHClientConnection(SSHConnection):
                     get_x509_certificate_algs() + trusted_host_key_algs
                 default_host_key_algs = \
                     get_default_x509_certificate_algs() + default_host_key_algs
+
+                # Without a known_hosts match, only X.509 can be verified,
+                # so leave it ahead of the post-quantum algorithms
+                if known_host_match:
+                    default_host_key_algs = \
+                        _prefer_pq_algs(default_host_key_algs)
 
         host_key_algs = _select_host_key_algs(
             host_key_algs_arg, config_host_key_algs, default_host_key_algs)
