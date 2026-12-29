@@ -777,6 +777,15 @@ class _TestGSSAuth(ServerTestCase):
                                 username='user', gss_host='1'):
             pass
 
+    @asynctest
+    async def test_gss_kex_auth_wrong_user(self):
+        """Test GSS key exchange auth for a user not matching the principal"""
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            await self.connect(kex_algs=['gss-gex-sha256'],
+                               username='user1', gss_host='1',
+                               preferred_auth='gssapi-keyex')
+
     @unittest.skipUnless(mlkem_available or sntrup_available,
                          'post-quantum key exchange not available')
     @asynctest

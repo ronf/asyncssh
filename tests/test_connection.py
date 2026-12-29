@@ -2794,6 +2794,79 @@ class _TestConnection(ServerTestCase):
         counts = Counter(loop_pass for _, loop_pass in messages)
         self.assertLessEqual(max(counts.values()), 50)
 
+    async def _check_debug_messages(self, send_messages):
+        """Check debug messages sent to a server all arrive in order"""
+
+        done = asyncio.get_running_loop().create_future()
+        messages: List[str] = []
+        server_conns: List[Any] = []
+
+        class _DebugServer(Server):
+            """Server which records its connection and debug messages"""
+
+            def connection_made(self, conn):
+                """Record the server connection"""
+
+                super().connection_made(conn)
+                server_conns.append(conn)
+
+            def debug_msg_received(self, msg, lang, always_display):
+                """Record a debug message"""
+
+                messages.append(msg)
+
+                if len(messages) == 500:
+                    done.set_result(None)
+
+        async with self.listen(server_factory=_DebugServer) as server:
+            async with self.connect(port=server.get_port()) as conn:
+                send_messages(conn, server_conns[0])
+                await asyncio.wait_for(done, 10)
+
+        self.assertEqual(messages, [str(i) for i in range(500)])
+
+    @asynctest
+    async def test_data_received_while_yielded(self):
+        """Test receiving data while letting other tasks run"""
+
+        def send_messages(conn, server_conn):
+            """Deliver more data after the server stops to let tasks run"""
+
+            # pylint: disable=protected-access
+            data: List[bytes] = []
+
+            with patch.object(conn, '_send', data.append):
+                for i in range(500):
+                    conn.send_debug(str(i))
+
+            split = len(data) // 2
+
+            server_conn.data_received(b''.join(data[:split]))
+            self.assertTrue(server_conn._recv_yielded)
+            server_conn.data_received(b''.join(data[split:]))
+
+        await self._check_debug_messages(send_messages)
+
+    @asynctest
+    async def test_resume_writing_while_yielded(self):
+        """Test resuming writing again while letting other tasks run"""
+
+        def send_messages(conn, _server_conn):
+            """Pause and resume writing before queued packets are sent"""
+
+            # pylint: disable=protected-access
+            conn.pause_writing()
+
+            for i in range(500):
+                conn.send_debug(str(i))
+
+            conn.resume_writing()
+            self.assertTrue(conn._send_yielded)
+            conn.pause_writing()
+            conn.resume_writing()
+
+        await self._check_debug_messages(send_messages)
+
     @asynctest
     async def test_close_while_receiving(self):
         """Test closing a connection while many packets are received"""
