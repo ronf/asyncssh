@@ -32,6 +32,7 @@ from unittest.mock import patch
 
 import asyncssh
 
+from asyncssh.channel import SSHAgentChannel
 from asyncssh.constants import DEFAULT_LANG, MSG_USERAUTH_REQUEST
 from asyncssh.listener import create_unix_forward_listener
 from asyncssh.constants import MSG_CHANNEL_OPEN
@@ -340,7 +341,7 @@ class _ChannelServer(Server):
             chan = self._conn.create_agent_channel()
 
             try:
-                await chan.open(SSHUNIXStreamSession)
+                await chan.open(SSHUNIXStreamSession, b'agent-connect')
             except asyncssh.ChannelOpenError:
                 stdout.channel.exit(1)
         elif action == 'rejected_session':
@@ -1312,6 +1313,70 @@ class _TestChannel(ServerTestCase):
 
             result = ''.join(session.recv_buf[None])
             self.assertEqual(result, '3\n')
+
+    @asynctest
+    async def test_agent_forwarding_names(self):
+        """Test the names used for SSH agent forwarding"""
+
+        def _send_ext_info(conn):
+            """Send extension info with a specific agent forwarding version"""
+
+            # pylint: disable=protected-access
+
+            if version is None:
+                del conn._extensions_to_send[b'agent-forward']
+            else:
+                conn._extensions_to_send[b'agent-forward'] = version
+
+            send_ext_info(conn)
+
+        def _send_request(chan, request, *args, **kwargs):
+            """Record the agent forwarding requests which are sent"""
+
+            if b'agent' in request:
+                names.append(request)
+
+            send_request(chan, request, *args, **kwargs)
+
+        async def _open_forward(chan, session_factory, chantype, *args):
+            """Record the types of the channels which are opened"""
+
+            names.append(chantype)
+            return await open_forward(chan, session_factory, chantype, *args)
+
+        if not self.agent_available(): # pragma: no cover
+            self.skipTest('ssh-agent not available')
+
+        # pylint: disable=protected-access
+
+        send_ext_info = asyncssh.SSHServerConnection._send_ext_info
+        send_request = asyncssh.SSHClientChannel._send_request
+        open_forward = SSHAgentChannel._open_forward
+
+        standard = [b'agent-req', b'agent-connect']
+        openssh = [b'auth-agent-req@openssh.com', b'auth-agent@openssh.com']
+
+        for version, expected in ((b'0', standard), (b'1', openssh),
+                                  (None, openssh)):
+            with self.subTest(version=version):
+                names: List[bytes] = []
+
+                with patch.object(asyncssh.SSHServerConnection,
+                                  '_send_ext_info', _send_ext_info), \
+                        patch.object(asyncssh.SSHClientChannel,
+                                     '_send_request', _send_request), \
+                        patch.object(SSHAgentChannel, '_open_forward',
+                                     _open_forward):
+                    async with self.connect(username='ckey',
+                                            agent_forwarding=True) as conn:
+                        chan, session = await _create_session(conn, 'agent')
+
+                        await chan.wait_closed()
+
+                        result = ''.join(session.recv_buf[None])
+                        self.assertEqual(result, '3\n')
+
+                self.assertEqual(names, expected)
 
     @asynctest
     async def test_agent_forwarding_concurrent(self):

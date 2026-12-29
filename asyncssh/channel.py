@@ -1449,7 +1449,7 @@ class SSHClientChannel(SSHChannel[AnyStr]):
 
         if agent_forwarding:
             self.logger.debug1('  Agent forwarding enabled')
-            self._send_request(b'auth-agent-req@openssh.com')
+            self._send_request(self._conn.get_agent_request())
 
         if command:
             self.logger.info('  Command: %s', command)
@@ -1876,18 +1876,28 @@ class SSHServerChannel(SSHChannel[AnyStr]):
             self.logger.debug1('  X11 forwarding failed')
             self._report_response(False)
 
-    def _process_auth_agent_req_at_openssh_dot_com_request(
-            self, packet: SSHPacket) -> None:
+    def _process_agent_req_request(self, packet: SSHPacket) -> None:
         """Process a request to enable ssh-agent forwarding"""
 
         packet.check_end()
 
-        self._conn.create_task(self._finish_agent_req_request(), self.logger)
+        self._conn.create_task(
+            self._finish_agent_req_request(b'agent-connect'), self.logger)
 
-    async def _finish_agent_req_request(self) -> None:
+    def _process_auth_agent_req_at_openssh_dot_com_request(
+            self, packet: SSHPacket) -> None:
+        """Process an OpenSSH request to enable ssh-agent forwarding"""
+
+        packet.check_end()
+
+        self._conn.create_task(
+            self._finish_agent_req_request(b'auth-agent@openssh.com'),
+            self.logger)
+
+    async def _finish_agent_req_request(self, chantype: bytes) -> None:
         """Finish processing request to enable agent forwarding"""
 
-        if await self._conn.create_agent_listener():
+        if await self._conn.create_agent_listener(chantype):
             self.logger.debug1('  Agent forwarding enabled')
             self._report_response(True)
         else:
@@ -2463,10 +2473,9 @@ class SSHX11Channel(SSHForwardChannel[bytes]):
 class SSHAgentChannel(SSHForwardChannel[bytes]):
     """SSH agent channel"""
 
-    async def open(self, session_factory: SSHUNIXSessionFactory[bytes]) -> \
-            SSHUNIXSession[bytes]:
+    async def open(self, session_factory: SSHUNIXSessionFactory[bytes],
+                   chantype: bytes) -> SSHUNIXSession[bytes]:
         """Open an SSH agent channel"""
 
         return cast(SSHUNIXSession[bytes],
-                    await self._open_forward(session_factory,
-                                             b'auth-agent@openssh.com'))
+                    await self._open_forward(session_factory, chantype))

@@ -1578,6 +1578,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         self._server_sig_algs: Set[bytes] = set()
         self._server_pubkey_hostbound = False
+        self._server_agent_forward = False
         self._initial_host_key_data = b''
 
         self._next_service: Optional[bytes] = None
@@ -2941,6 +2942,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
             self._extensions_to_send[b'server-sig-algs'] = \
                 b','.join(_get_server_sig_algs(self._pubkey_sig_algs))
             self._extensions_to_send[b'publickey-hostbound@openssh.com'] = b'0'
+            self._extensions_to_send[b'agent-forward'] = b'0'
 
             self._send_encryption = next_enc_sc
             self._send_enchdrlen = 1 if etm_sc else 5
@@ -3328,6 +3330,8 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
             if not self._auth_complete:
                 self._server_pubkey_hostbound = \
                     extensions.get(b'publickey-hostbound@openssh.com') == b'0'
+                self._server_agent_forward = \
+                    extensions.get(b'agent-forward') == b'0'
 
     async def _process_kexinit(self, _pkttype: int, _pktid: int,
                                packet: SSHPacket) -> None:
@@ -4835,6 +4839,17 @@ class SSHClientConnection(SSHConnection):
         else:
             return None
 
+    def get_agent_request(self) -> bytes:
+        """Return the channel request to use to enable agent forwarding
+
+           The standard name from RFC 9987 is used only when the server
+           advertises support for it.
+
+        """
+
+        return b'agent-req' if self._server_agent_forward else \
+            b'auth-agent-req@openssh.com'
+
     async def _bind_agent(self, agent: SSHAgentClient) -> None:
         """Bind an ssh-agent connection to this session"""
 
@@ -5324,7 +5339,7 @@ class SSHClientConnection(SSHConnection):
             raise ChannelOpenError(OPEN_CONNECT_FAILED,
                                    'X11 forwarding disabled')
 
-    def _process_auth_agent_at_openssh_dot_com_open(
+    def _process_agent_connect_open(
             self, packet: SSHPacket) -> \
                 Tuple[SSHUNIXChannel, Awaitable[SSHForwarder]]:
         """Process an inbound auth agent channel open request"""
@@ -5339,6 +5354,8 @@ class SSHClientConnection(SSHConnection):
         else:
             raise ChannelOpenError(OPEN_CONNECT_FAILED,
                                    'Auth agent forwarding disabled')
+
+    _process_auth_agent_at_openssh_dot_com_open = _process_agent_connect_open
 
     def _process_hostkeys_00_at_openssh_dot_com_global_request(
             self, packet: SSHPacket) -> None:
@@ -7265,6 +7282,7 @@ class SSHServerConnection(SSHConnection):
 
         self._agent_listener: Optional[SSHAgentListener] = None
         self._agent_listener_lock = asyncio.Lock()
+        self._agent_chantype = b'auth-agent@openssh.com'
 
     def _cleanup(self, exc: Optional[Exception]) -> None:
         """Clean up this server connection"""
@@ -8445,8 +8463,13 @@ class SSHServerConnection(SSHConnection):
             if self._x11_listener.detach(chan):
                 self._x11_listener = None
 
-    async def create_agent_listener(self) -> bool:
-        """Create a listener for forwarding ssh-agent connections"""
+    async def create_agent_listener(self, chantype: bytes) -> bool:
+        """Create a listener for forwarding ssh-agent connections
+
+           Agent connections back to the client are opened with the
+           channel type which goes with the request the client sent.
+
+        """
 
         if (not self._agent_forwarding or
                 not self.check_key_permission('agent-forwarding') or
@@ -8455,6 +8478,8 @@ class SSHServerConnection(SSHConnection):
                              'forwarding not permitted')
 
             return False
+
+        self._agent_chantype = chantype
 
         async with self._agent_listener_lock:
             if self._agent_listener:
@@ -8950,7 +8975,7 @@ class SSHServerConnection(SSHConnection):
 
         chan = self.create_agent_channel(window, max_pktsize)
 
-        session = await chan.open(session_factory)
+        session = await chan.open(session_factory, self._agent_chantype)
 
         return chan, session
 
