@@ -786,9 +786,11 @@ class SSHClientConfig(SSHConfig):
     _case_insensitive_matches = {'host', 'originalhost'}
     _no_split = {'proxycommand', 'remotecommand'}
     _percent_expand = {'CertificateFile', 'ForwardAgent', 'IdentityAgent',
-                       'IdentityFile', 'ProxyCommand', 'RemoteCommand'}
+                       'IdentityFile', 'ProxyCommand', 'RemoteCommand',
+                       'UserKnownHostsFile'}
     _shell_expand = {'ProxyCommand', 'RemoteCommand'}
     _shell_unsafe = {'h': _unsafe_shell_host_pattern,
+                     'k': _unsafe_shell_host_pattern,
                      'n': _unsafe_shell_host_pattern,
                      'p': _unsafe_shell_port_pattern,
                      'r': _unsafe_shell_user_pattern,
@@ -934,6 +936,7 @@ class SSHClientConfig(SSHConfig):
                                                           self._orig_host)))
         port = str(self._options.get('Port', DEFAULT_PORT))
         user = cast(str, self._options.get('User') or self._local_user)
+        alias = cast(Optional[str], self._options.get('HostKeyAlias'))
         home = os.path.expanduser('~')
 
         conn_info = ''.join((local_host, host, port, user))
@@ -942,6 +945,7 @@ class SSHClientConfig(SSHConfig):
 
         self._tokens.update({'C': conn_hash,
                              'h': host,
+                             'k': alias.lower() if alias else self._orig_host,
                              'L': short_local_host,
                              'l': local_host,
                              'n': self._orig_host,
@@ -951,6 +955,10 @@ class SSHClientConfig(SSHConfig):
 
         if 'Hostname' in self._literals:
             self._trusted_tokens.add('h')
+
+        # HostKeyAlias is never expanded, so it's always a literal value
+        if alias:
+            self._trusted_tokens.add('k')
 
         # As in OpenSSH, the local username is trusted, but only when
         # it comes from the OS rather than from the environment

@@ -763,6 +763,35 @@ class _TestClientConfig(_TestConfig):
         self.assertEqual(config.get('RemoteCommand'),
                          conn_hash.get('RemoteCommand'))
 
+    def test_percent_expansion_host_key_alias(self):
+        """Test the host key alias defaulting to the original host"""
+
+        for config_data, result in (
+                ('', 'Host'),
+                ('Hostname newhost\n', 'Host'),
+                ('Hostname newhost\nHostKeyAlias Alias\n', 'alias'),
+                ('HostKeyAlias none\n', 'Host')):
+            with self.subTest(config_data=config_data):
+                config = self._parse_config(
+                    config_data + 'RemoteCommand %k', host='Host')
+
+                self.assertEqual(config.get('RemoteCommand'), result)
+
+    def test_known_hosts_expansion(self):
+        """Test expansion being done in only the user known hosts files"""
+
+        self._parse_config('Hostname newhost\n'
+                           'HostKeyAlias alias\n'
+                           'UserKnownHostsFile ~/%h ${HOME}/%k_%n_%p %%h\n'
+                           'GlobalKnownHostsFile global_%h')
+
+        options = asyncssh.SSHClientConnectionOptions(
+            config='config', host='host', port=2222)
+
+        self.assertEqual(options.known_hosts,
+                         ['~/newhost', './alias_host_2222', '%h',
+                          'global_%h'])
+
     @unittest.skipUnless(hasattr(os, 'getuid'), 'UID not available')
     def test_uid_percent_expansion(self):
         """Test UID token percent expansion where available"""
@@ -897,6 +926,8 @@ class _TestClientConfig(_TestConfig):
                 ('Shell metacharacter in host', 'echo %h', {'host': 'x;id'}),
                 ('Whitespace in host', 'echo %n', {'host': 'x y'}),
                 ('Leading dash in host', 'echo %n', {'host': '-oX'}),
+                ('Shell metacharacter in host without a host key alias',
+                 'echo %k', {'host': 'x;id'}),
                 ('Shell metacharacter in user', 'echo %r', {'user': 'u|id'}),
                 ('Newline in user', 'echo %r', {'user': 'u\nid'}),
                 ('Leading dash in user', 'echo %r@host', {'user': '-oX'}),
@@ -957,6 +988,11 @@ class _TestClientConfig(_TestConfig):
                          ['prog', 'h;1', 'DOMAIN\\user'])
         self.assertEqual(config.get('RemoteCommand'),
                          'echo h;1 DOMAIN\\user')
+
+        config = self._parse_config('HostKeyAlias a;1\n'
+                                    'RemoteCommand echo %k', host='x;id')
+
+        self.assertEqual(config.get('RemoteCommand'), 'echo a;1')
 
     def test_command_literal_names_still_checked(self):
         """Test names which are checked despite literal values in a config"""
