@@ -695,6 +695,18 @@ class _TestClientConfig(_TestConfig):
 
         self.assertEqual(config.get('User'), 'user')
 
+    def test_refuse_connection(self):
+        """Test refusing to connect to matching hosts"""
+
+        config_data = 'Host old\n  RefuseConnection "Use new instead"\n'
+
+        self._parse_config(config_data, host='new')
+
+        with self.assertRaises(asyncssh.ConfigParseError) as exc:
+            self._parse_config(config_data, host='old')
+
+        self.assertIn('Use new instead', str(exc.exception))
+
     def test_client_errors(self):
         """Test client config errors"""
 

@@ -1761,9 +1761,11 @@ The following OpenSSH client config options are currently supported:
   | ProxyJump
   | PubkeyAcceptedAlgorithms
   | PubkeyAuthentication
+  | RefuseConnection
   | RekeyLimit
   | RemoteCommand
   | RequestTTY
+  | RequiredRSASize
   | SendEnv
   | ServerAliveCountMax
   | ServerAliveInterval
@@ -1900,7 +1902,9 @@ The following OpenSSH server config options are currently supported:
   | ProxyCommand
   | PubkeyAcceptedAlgorithms
   | PubkeyAuthentication
+  | RefuseConnection
   | RekeyLimit
+  | RequiredRSASize
   | SetEnv
   | TCPKeepAlive
   | UseDNS

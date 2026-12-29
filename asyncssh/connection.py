@@ -156,6 +156,8 @@ from .public_key import load_public_keys, load_default_host_public_keys
 from .public_key import load_certificates
 from .public_key import load_identities, load_default_identities
 
+from .rsa import RSAKey
+
 from .saslprep import saslprep, SASLPrepError
 
 from .server import SSHServer
@@ -1148,6 +1150,35 @@ def _auth_alg_allowed(alg: bytes, allowed_algs: Sequence[bytes]) -> bool:
         return alg in allowed_algs
 
 
+def _rsa_size_allowed(key_data: bytes, required_size: int) -> bool:
+    """Return whether a key or certificate meets the required RSA size
+
+       Like OpenSSH, the CA key which signed an OpenSSH certificate must
+       also meet the required size. Keys of other types are allowed.
+
+    """
+
+    if not required_size:
+        return True
+
+    keys: List[SSHKey] = []
+
+    try:
+        cert = decode_ssh_certificate(key_data)
+        keys.append(cert.key)
+
+        if not cert.is_x509_chain:
+            keys.append(cast(SSHOpenSSHCertificate, cert).signing_key)
+    except KeyImportError:
+        try:
+            keys.append(decode_ssh_public_key(key_data))
+        except KeyImportError:
+            pass
+
+    return all(cast(RSAKey, key).key_size >= required_size
+               for key in keys if key.algorithm == b'ssh-rsa')
+
+
 def _verify_auth_sig(key: SSHKey, alg: bytes, allowed_algs: Sequence[bytes],
                      data: bytes, sig: bytes) -> bool:
     """Verify a signature in a public key or host-based auth request
@@ -1948,6 +1979,9 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
            presented with in addition to being checked for trust.
 
         """
+
+        if not _rsa_size_allowed(key_data, self._options.required_rsa_size):
+            raise ValueError('RSA host key is too small')
 
         try:
             cert = decode_ssh_certificate(key_data)
@@ -4705,6 +4739,10 @@ class SSHClientConnection(SSHConnection):
 
         for auth_alg in self._hostbased_sig_algs:
             for keypair in self._client_host_keys:
+                if not _rsa_size_allowed(keypair.public_data,
+                                         self._options.required_rsa_size):
+                    continue
+
                 sig_algs = [alg for alg in keypair.sig_algorithms
                             if not keypair.use_webauthn or
                             alg.startswith(b'webauthn-')]
@@ -5003,6 +5041,11 @@ class SSHClientConnection(SSHConnection):
                 self._client_keys = list(load_keypairs(result))
 
             key = copy.copy(self._client_keys.pop(0))
+
+            if not _rsa_size_allowed(key.public_data,
+                                     self._options.required_rsa_size):
+                self.logger.debug1('Skipping RSA key which is too small')
+                continue
 
             if self._choose_signature_alg(key):
                 self._check_legacy_rsa_cert(key)
@@ -7410,6 +7453,12 @@ class SSHServerConnection(SSHConnection):
         self._keepalive_count_max = options.keepalive_count_max
         self._keepalive_interval = options.keepalive_interval
 
+        if options.refuse_connection:
+            self.logger.info('Connection refused by RefuseConnection '
+                             'in server config')
+
+            raise PermissionDenied('Connection refused')
+
     def choose_server_host_key(self,
                                peer_host_key_algs: Sequence[bytes]) -> bool:
         """Choose the server host key to use
@@ -7743,6 +7792,10 @@ class SSHServerConnection(SSHConnection):
         """
 
         if not _auth_alg_allowed(alg, self._pubkey_sig_algs):
+            return False
+
+        if not _rsa_size_allowed(key_data, self._options.required_rsa_size):
+            self.logger.debug1('RSA key is too small')
             return False
 
         key = ((await self._validate_client_certificate(username, alg,
@@ -9011,6 +9064,7 @@ class SSHConnectionOptions(Options, Generic[_Options]):
     pubkey_signature_algs: Sequence[bytes]
     hostbased_signature_algs: Sequence[bytes]
     ca_signature_algs: Sequence[bytes]
+    required_rsa_size: int
     host_based_auth: bool
     public_key_auth: bool
     kbdint_auth: bool
@@ -9152,6 +9206,8 @@ class SSHConnectionOptions(Options, Generic[_Options]):
                            pubkey_signature_algs, hostbased_signature_algs,
                            ca_signature_algs, x509_trusted_certs is not None,
                            isinstance(config, SSHClientConfig))
+
+        self.required_rsa_size = cast(int, config.get('RequiredRSASize', 0))
 
         if kex_algs == ():
             kex_algs = cast(_AlgsArg, config.get('KexAlgorithms', ()))
@@ -10738,6 +10794,7 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
     startup_limiter: Optional[_SSHStartupLimiter]
     _derived_limiter: bool
     max_auth_tries: Optional[int]
+    refuse_connection: bool
     max_sessions: Optional[int]
 
     def __init__(self, options: Optional[_Options] = None, **kwargs: object):
@@ -10896,6 +10953,13 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
         self.all_server_host_keys = OrderedDict()
 
         for keypair in server_keys:
+            # Host keys are only selected when a listener is created, so
+            # they aren't checked when reloading config for a connection
+            if not reload and not _rsa_size_allowed(keypair.public_data,
+                                                    self.required_rsa_size):
+                logger.info('Skipping RSA server host key which is too small')
+                continue
+
             if allowed_host_key_algs is None:
                 host_key_algs = [alg for alg in keypair.host_key_algorithms
                                  if alg not in _SHA1_RSA_HOST_KEY_ALGS]
@@ -10904,7 +10968,8 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
                                  if alg in allowed_host_key_algs]
 
             for alg in host_key_algs:
-                if alg in self.server_host_keys and not send_server_host_keys:
+                if alg in self.server_host_keys and \
+                        not send_server_host_keys and not reload:
                     raise ValueError('Multiple keys of type '
                                      f'{alg.decode("ascii")} found: '
                                      'Enable send_server_host_keys to '
@@ -11055,6 +11120,9 @@ class SSHServerConnectionOptions(SSHConnectionOptions):
             raise ValueError(f'Invalid max sessions: {max_sessions}')
 
         self.max_sessions = max_sessions
+
+        self.refuse_connection = cast(bool, config.get('RefuseConnection',
+                                                       False))
 
 
 @async_context_manager

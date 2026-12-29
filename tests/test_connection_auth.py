@@ -34,7 +34,7 @@ from unittest.mock import patch
 from cryptography.exceptions import UnsupportedAlgorithm
 
 import asyncssh
-from asyncssh.connection import _verify_auth_sig
+from asyncssh.connection import _rsa_size_allowed, _verify_auth_sig
 from asyncssh.constants import MSG_CHANNEL_OPEN
 from asyncssh.crypto import mlkem_available, sntrup_available
 from asyncssh.misc import async_context_manager, write_file
@@ -3531,6 +3531,161 @@ class _TestMaxAuthTries(ServerTestCase):
         with self.assertRaises(ValueError):
             asyncssh.SSHServerConnectionOptions(
                 server_host_keys=['skey'], gss_host=None, max_auth_tries=0)
+
+
+class _TestServerConfigLimits(ServerTestCase):
+    """Unit tests for refusing users and small RSA keys in server config"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which limits some of its users"""
+
+        write_file('sshd_config', 'Match user refused\n'
+                   '  RefuseConnection yes\n'
+                   'Match user ckey\n'
+                   '  RequiredRSASize 3072\n', 'w')
+
+        return await cls.create_server(
+            _PublicKeyServer, config='sshd_config',
+            authorized_client_keys='authorized_keys')
+
+    @asynctest
+    async def test_refuse_connection(self):
+        """Test refusing a connection based on the user"""
+
+        with self.assertRaises(asyncssh.PermissionDenied) as exc:
+            await self.connect(username='refused', client_keys='ckey_ecdsa')
+
+        self.assertEqual(exc.exception.reason, 'Connection refused')
+
+    @asynctest
+    async def test_required_rsa_size(self):
+        """Test the server rejecting RSA keys which are too small"""
+
+        for key in ('ckey', [('ckey', 'ckey-cert.pub')]):
+            with self.subTest(key=key):
+                with self.assertRaises(asyncssh.PermissionDenied):
+                    await self.connect(username='ckey', client_keys=key,
+                                       agent_path=None)
+
+        async with self.connect(username='ckey', client_keys='ckey_ecdsa'):
+            pass
+
+    @asynctest
+    async def test_required_rsa_size_ca(self):
+        """Test the server rejecting a small RSA CA key"""
+
+        key = asyncssh.generate_private_key('ecdsa-sha2-nistp256')
+        cert = make_certificate('ecdsa-sha2-nistp256-cert-v01@openssh.com',
+                                CERT_TYPE_USER, key,
+                                asyncssh.read_private_key('ckey'), ['ckey'])
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            await self.connect(username='ckey', client_keys=[(key, cert)],
+                               agent_path=None)
+
+
+class _TestRequiredRSASize(ServerTestCase):
+    """Unit tests for limiting the size of RSA keys used by a client"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which supports multiple host key types"""
+
+        return await cls.create_server(
+            _HostBasedServer, server_host_keys=['skey', 'skey_ecdsa'],
+            known_client_hosts='known_hosts', trust_client_host=True,
+            authorized_client_keys='authorized_keys')
+
+    async def _connect(self, size, **kwargs):
+        """Connect to the server with a required RSA key size"""
+
+        write_file('ssh_config', f'RequiredRSASize {size}\n', 'w')
+        kwargs.setdefault('username', 'ckey')
+
+        async with self.connect(config='ssh_config', agent_path=None,
+                                **kwargs):
+            pass
+
+    @asynctest
+    async def test_client_host_key(self):
+        """Test the client rejecting a small RSA server host key"""
+
+        trusted: Any = (['skey.pub'], [], [])
+
+        for known_hosts in (trusted, None):
+            with self.subTest(known_hosts=known_hosts):
+                args = {'known_hosts': known_hosts, 'client_keys': 'ckey',
+                        'server_host_key_algs': ['rsa-sha2-256']}
+
+                await self._connect(2048, **args)
+
+                with self.assertRaises(asyncssh.HostKeyNotVerifiable):
+                    await self._connect(3072, **args)
+
+    @asynctest
+    async def test_client_key(self):
+        """Test the client skipping small RSA client keys"""
+
+        args: Any = {'known_hosts': (['skey_ecdsa.pub'], [], [])}
+
+        await self._connect(2048, client_keys='ckey', **args)
+        await self._connect(3072, client_keys=['ckey', 'ckey_ecdsa'], **args)
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            await self._connect(3072, client_keys='ckey', **args)
+
+    @asynctest
+    async def test_client_host_based(self):
+        """Test the client skipping small RSA keys in host-based auth"""
+
+        args: Any = {'known_hosts': (['skey_ecdsa.pub'], [], []),
+                     'username': 'user', 'client_keys': None,
+                     'client_host_keys': 'skey', 'client_host': '127.0.0.1',
+                     'client_username': 'user'}
+
+        await self._connect(2048, **args)
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            await self._connect(3072, **args)
+
+    @unittest.skipUnless(x509_available, 'X.509 not available')
+    def test_x509(self):
+        """Test checking the RSA key size in an X.509 certificate"""
+
+        key = asyncssh.read_private_key('ckey')
+        cert = key.generate_x509_user_certificate(key, 'OU=name')
+
+        keypair = asyncssh.load_keypairs([(key, cert)])[0]
+
+        self.assertEqual(keypair.algorithm, b'x509v3-ssh-rsa')
+        self.assertTrue(_rsa_size_allowed(keypair.public_data, 2048))
+        self.assertFalse(_rsa_size_allowed(keypair.public_data, 3072))
+
+    def test_unknown_key(self):
+        """Test that keys of an unknown type are left to other checks"""
+
+        self.assertTrue(_rsa_size_allowed(String('xxx'), 3072))
+
+    @asynctest
+    async def test_server_host_key(self):
+        """Test the server skipping its own small RSA host keys"""
+
+        write_file('sshd_config', 'RequiredRSASize 3072\n', 'w')
+
+        def get_options(keys):
+            """Return server options with a required RSA key size"""
+
+            return asyncssh.SSHServerConnectionOptions(
+                server_host_keys=keys, gss_host=None, config='sshd_config')
+
+        options = get_options(['skey', 'skey_ecdsa'])
+
+        self.assertIn(b'ecdsa-sha2-nistp256', options.server_host_keys)
+        self.assertNotIn(b'rsa-sha2-256', options.server_host_keys)
+
+        with self.assertRaises(ValueError):
+            get_options(['skey'])
 
 
 class _TestPasswordAuth(ServerTestCase):

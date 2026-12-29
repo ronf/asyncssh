@@ -862,6 +862,11 @@ class SSHClientConfig(SSHConfig):
             if not _expand_pattern.search(value):
                 self._literals.add(option)
 
+    def _refuse_connection(self, option: str, args: List[str]) -> None:
+        """Refuse to connect, reporting the reason given in the config"""
+
+        self._error(f'{option}: {args[0]}')
+
     def _set_request_tty(self, option: str, args: List[str]) -> None:
         """Set a pseudo-terminal request config option"""
 
@@ -1009,9 +1014,11 @@ class SSHClientConfig(SSHConfig):
         ('ProxyJump',                       SSHConfig._set_string),
         ('PubkeyAcceptedAlgorithms',        SSHConfig._set_string),
         ('PubkeyAuthentication',            _set_pubkey_auth),
+        ('RefuseConnection',                _refuse_connection),
         ('RekeyLimit',                      SSHConfig._set_rekey_limits),
         ('RemoteCommand',                   SSHConfig._set_string),
         ('RequestTTY',                      _set_request_tty),
+        ('RequiredRSASize',                 SSHConfig._set_int),
         ('SendEnv',                         SSHConfig._append_env_patterns),
         ('ServerAliveCountMax',             SSHConfig._set_int),
         ('ServerAliveInterval',             SSHConfig._set_time_interval),
@@ -1138,7 +1145,9 @@ class SSHServerConfig(SSHConfig):
         ('Port',                            SSHConfig._set_int),
         ('PubkeyAcceptedAlgorithms',        SSHConfig._set_string),
         ('PubkeyAuthentication',            SSHConfig._set_bool),
+        ('RefuseConnection',                SSHConfig._set_bool),
         ('RekeyLimit',                      SSHConfig._set_rekey_limits),
+        ('RequiredRSASize',                 SSHConfig._set_int),
         ('SetEnv',                          SSHConfig._set_env),
         ('TCPKeepAlive',                    SSHConfig._set_bool),
         ('UseDNS',                          SSHConfig._set_bool)
