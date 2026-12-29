@@ -450,6 +450,44 @@ class _TestClientConfig(_TestConfig):
             'Match exec "test %h = other"\nPort 2222')
         self.assertIsNone(config.get('Port'))
 
+    def test_match_exec_env_unchanged(self):
+        """Test that environment variables are left for the shell"""
+
+        with patch.dict(os.environ, {'AKTEST_SET': 'val'}):
+            os.environ.pop('AKTEST_UNSET', None)
+
+            config = self._parse_config(
+                'Match exec "test \\"$AKTEST_SET\\" = val -a '
+                '\\"${AKTEST_SET}\\" = val"\nPort 2222')
+            self.assertEqual(config.get('Port'), 2222)
+
+            config = self._parse_config(
+                'Match exec "test -z \\"${AKTEST_UNSET}\\""\nPort 2222')
+            self.assertEqual(config.get('Port'), 2222)
+
+    def test_match_exec_literal_percent(self):
+        """Test a literal percent in a match exec command"""
+
+        config = self._parse_config(
+            'Match exec "test %%h = %%h"\nPort 2222')
+        self.assertEqual(config.get('Port'), 2222)
+
+    def test_match_exec_unsafe_tokens(self):
+        """Test unsafe names are rejected in a match exec command"""
+
+        for command, kwargs in (('%h', {'host': 'x;id'}),
+                                ('%n', {'host': '-oX'}),
+                                ('%r', {'user': 'u|id'})):
+            with self.assertRaises(asyncssh.ConfigParseError):
+                self._parse_config(f'Match exec "echo {command}"\n'
+                                   'Port 2222', **kwargs)
+
+    def test_match_exec_restores_tokens(self):
+        """Test tokens not valid in later options after a match exec"""
+
+        with self.assertRaises(asyncssh.ConfigParseError):
+            self._parse_config('Match exec "true %h"\nHostname %p')
+
     def test_set_string_none(self):
         """Test string config option"""
 
@@ -1302,6 +1340,17 @@ class _TestServerConfig(_TestConfig):
 
         with self.assertRaises(asyncssh.ConfigParseError):
             self._parse_config('SetEnv A=1 B')
+
+    def test_match_exec_no_token_expansion(self):
+        """Test that tokens aren't expanded in a server match exec"""
+
+        config = self._parse_config('Match exec "test %u = bob"\n'
+                                    'LoginGraceTime 5', user='bob')
+        self.assertIsNone(config.get('LoginGraceTime'))
+
+        config = self._parse_config('Match exec "test %u != %u"\n'
+                                    'LoginGraceTime 5', user='x;id')
+        self.assertIsNone(config.get('LoginGraceTime'))
 
     def test_unsafe_user(self):
         """Test unsafe characters in username"""
