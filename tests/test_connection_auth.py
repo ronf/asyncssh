@@ -36,6 +36,7 @@ from cryptography.exceptions import UnsupportedAlgorithm
 import asyncssh
 from asyncssh.connection import _verify_auth_sig
 from asyncssh.constants import MSG_CHANNEL_OPEN
+from asyncssh.crypto import mlkem_available, sntrup_available
 from asyncssh.misc import async_context_manager, write_file
 from asyncssh.packet import String, UInt32
 from asyncssh.public_key import CERT_TYPE_USER, CERT_TYPE_HOST
@@ -775,6 +776,46 @@ class _TestGSSAuth(ServerTestCase):
         async with self.connect(kex_algs=['gss-gex-sha256'],
                                 username='user', gss_host='1'):
             pass
+
+    @unittest.skipUnless(mlkem_available or sntrup_available,
+                         'post-quantum key exchange not available')
+    @asynctest
+    async def test_gss_kex_order(self):
+        """Test when GSS key exchange is preferred over post-quantum"""
+
+        no_hosts: Any = ([], [], [])
+
+        for testname, kwargs, gss_first in (
+                ('Trusted host key', {}, False),
+                ('Host key checking disabled', {'known_hosts': None}, False),
+                ('No trusted host key', {'known_hosts': no_hosts}, True),
+                ('No trusted host key, default order',
+                 {'known_hosts': no_hosts, 'kex_algs': 'default'}, True),
+                ('No trusted host key, algorithm removed',
+                 {'known_hosts': no_hosts,
+                  'kex_algs': '-diffie-hellman-group14-sha1'}, True)):
+            with self.subTest(testname):
+                # This auth method only works after a GSS key exchange
+                connect = self.connect(username='user', gss_host='1',
+                                       preferred_auth='gssapi-keyex', **kwargs)
+
+                if gss_first:
+                    async with connect:
+                        pass
+                else:
+                    with self.assertRaises(asyncssh.PermissionDenied):
+                        await connect
+
+    @unittest.skipUnless(mlkem_available or sntrup_available,
+                         'post-quantum key exchange not available')
+    @asynctest
+    async def test_gss_kex_explicit_order(self):
+        """Test an explicit key exchange order isn't changed"""
+
+        with self.assertRaises(asyncssh.HostKeyNotVerifiable):
+            await self.connect(username='user', gss_host='1',
+                               known_hosts=([], [], []),
+                               kex_algs='mlkem*,sntrup*,gss-*')
 
     @asynctest
     async def test_gss_kex_auth_multiple_rounds(self):

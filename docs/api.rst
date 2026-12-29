@@ -2320,6 +2320,11 @@ Key exchange algorithms
 The following are the default key exchange algorithms currently supported
 by AsyncSSH:
 
+  | mlkem768x25519-sha256
+  | mlkem1024nistp384-sha384
+  | mlkem768nistp256-sha256
+  | sntrup761x25519-sha512
+  | sntrup761x25519-sha512\@openssh.com
   | gss-curve25519-sha256
   | gss-curve448-sha512
   | gss-nistp521-sha512
@@ -2333,11 +2338,6 @@ by AsyncSSH:
   | gss-group17-sha512
   | gss-group18-sha512
   | gss-group14-sha1
-  | mlkem768x25519-sha256
-  | mlkem1024nistp384-sha384
-  | mlkem768nistp256-sha256
-  | sntrup761x25519-sha512
-  | sntrup761x25519-sha512\@openssh.com
   | curve25519-sha256
   | curve25519-sha256\@libssh.org
   | curve448-sha512
@@ -2353,6 +2353,10 @@ by AsyncSSH:
   | diffie-hellman-group18-sha512
   | diffie-hellman-group14-sha256\@ssh.com
   | diffie-hellman-group14-sha1
+
+Clients with no trusted host keys or certificate authorities in known_hosts
+for the server they're connecting to try the default GSS algorithms before
+the post-quantum ones, since GSS may be the only way to verify the server.
 
 The following key exchange algorithms are supported by AsyncSSH, but
 disabled by default:

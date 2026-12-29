@@ -123,7 +123,15 @@ def get_kex_algs() -> List[bytes]:
 def get_default_kex_algs() -> List[bytes]:
     """Return default key exchange algorithms"""
 
-    return _default_gss_kex_algs + _default_kex_algs
+    # Prefer post-quantum algorithms, followed by GSS and then the others
+    return sorted(_default_gss_kex_algs + _default_kex_algs,
+                  key=lambda alg: not alg.startswith((b'mlkem', b'sntrup')))
+
+
+def prefer_gss_kex_algs(kex_algs: Sequence[bytes]) -> List[bytes]:
+    """Move GSS key exchange algorithms first, otherwise keeping the order"""
+
+    return sorted(kex_algs, key=lambda alg: not alg.startswith(b'gss-'))
 
 
 def expand_kex_algs(kex_algs: Sequence[bytes], mechs: Sequence[bytes],

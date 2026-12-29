@@ -96,7 +96,7 @@ from .forward import forward_tracked_remote_path, forward_tracked_remote_port
 from .gss import GSSBase, GSSClient, GSSServer, GSSError
 
 from .kex import Kex, get_kex_algs, get_default_kex_algs
-from .kex import expand_kex_algs, get_kex
+from .kex import expand_kex_algs, get_kex, prefer_gss_kex_algs
 
 from .keysign import KeySignPath, SSHKeySignKeyPair
 from .keysign import find_keysign, get_keysign_keys
@@ -4448,6 +4448,13 @@ class SSHClientConnection(SSHConnection):
                              if alg in trusted_host_key_algs]
 
         self._server_host_key_algs = host_key_algs
+
+        # Without a trusted host key, a GSS key exchange may be the only way
+        # to verify the server, so prefer it unless told what order to use
+        if self._options.kex_default_order and \
+                self._known_hosts is not None and \
+                not (self._trusted_host_keys or self._trusted_ca_keys):
+            self._kex_algs = prefer_gss_kex_algs(self._kex_algs)
 
         self.logger.info('Connected to SSH server at %s',
                          (self._host, self._port))
@@ -8826,6 +8833,7 @@ class SSHConnectionOptions(Options, Generic[_Options]):
     canonicalize_max_dots: int
     canonicalize_permitted_cnames: Sequence[Tuple[str, str]]
     kex_algs: Sequence[bytes]
+    kex_default_order: bool
     encryption_algs: Sequence[bytes]
     mac_algs: Sequence[bytes]
     compression_algs: Sequence[bytes]
@@ -8973,6 +8981,13 @@ class SSHConnectionOptions(Options, Generic[_Options]):
                            pubkey_signature_algs, hostbased_signature_algs,
                            ca_signature_algs, x509_trusted_certs is not None,
                            isinstance(config, SSHClientConfig))
+
+        if kex_algs == ():
+            kex_algs = cast(_AlgsArg, config.get('KexAlgorithms', ()))
+
+        self.kex_default_order = \
+            kex_algs in ((), 'default') or \
+            (isinstance(kex_algs, str) and kex_algs[:1] in ('+', '-'))
 
         self.host_based_auth = \
             cast(bool, host_based_auth if host_based_auth != () else
