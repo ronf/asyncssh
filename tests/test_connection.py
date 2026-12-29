@@ -2607,6 +2607,62 @@ class _TestConnection(ServerTestCase):
 
         self.assertEqual(closed.result().reason, 'Too much unsent data')
 
+    @asynctest
+    async def test_receive_limit(self):
+        """Test limiting data received while an async callback is running"""
+
+        class _WaitingServer(Server):
+            """Server which waits before allowing a client to log in"""
+
+            def connection_made(self, conn):
+                """Record the server connection"""
+
+                super().connection_made(conn)
+                server_conns.append(conn)
+
+            async def begin_auth(self, username):
+                """Wait for the client to send more data"""
+
+                waiting.set()
+                await release.wait()
+                return False
+
+        class _SendingClient(asyncssh.SSHClient):
+            """Client which records its connection"""
+
+            def connection_made(self, conn):
+                """Record the client connection"""
+
+                client_conns.append(conn)
+
+        server_conns: List[Any] = []
+        client_conns: List[Any] = []
+        waiting = asyncio.Event()
+        release = asyncio.Event()
+
+        async with self.listen(server_factory=_WaitingServer) as server:
+            task = asyncio.ensure_future(
+                self.connect(port=server.get_port(), username='user',
+                             client_factory=_SendingClient))
+
+            await waiting.wait()
+
+            for _ in range(500):
+                client_conns[0].send_packet(MSG_IGNORE, String(32768*b'x'))
+
+            # pylint: disable=protected-access
+            await wait_for_condition(lambda: server_conns[0]._recv_held)
+            await asyncio.sleep(0.1)
+
+            self.assertLess(len(server_conns[0]._inpbuf), 1048576)
+
+            release.set()
+
+            async with await task as conn:
+                await sync_with_server(conn)
+
+            self.assertFalse(server_conns[0]._recv_held)
+
     async def _check_unsent_limit_client(self, **kwargs):
         """Check a client connection closes with too much unsent data"""
 

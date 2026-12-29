@@ -295,6 +295,9 @@ _MAX_UNSENT_BYTES = 128*1024*1024   # 128 MiB
 # Limit on unsent data queued before authentication completes
 _MAX_PREAUTH_UNSENT_BYTES = 1024*1024   # 1 MiB
 
+# Limit on data received while waiting for an earlier packet to be processed
+_MAX_WAITING_RECV_BYTES = 256*1024  # 256 KiB
+
 # Approximate memory used by Python objects for each deferred packet
 _DEFERRED_PACKET_OVERHEAD = 256
 
@@ -1488,6 +1491,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         self._recv_handler = self._recv_version
         self._recv_yielded = False
+        self._recv_held = False
         self._recv_lost_exc: Optional[Exception] = None
         self._recv_seq = 0
         self._recv_encryption: Optional[Encryption] = None
@@ -2103,6 +2107,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         if not self._recv_yielded:
             self._recv_data()
+            self._limit_recv()
 
     def eof_received(self) -> None:
         """Handle an incoming end of file on the connection"""
@@ -2280,7 +2285,36 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
             if self._recv_lost_exc:
                 self._force_close(self._recv_lost_exc)
             else:
+                self._recv_held = False
                 self._transport.resume_reading()
+                self._limit_recv()
+
+    def _limit_recv(self) -> None:
+        """Stop reading when too much data is waiting to be processed
+
+           Reading only stops when an earlier packet is still being
+           processed, such as when waiting for an async callback. A small
+           amount of data is still read, so that a peer disconnecting
+           during this time is normally noticed right away.
+
+        """
+
+        if self._transport and not self._recv_yielded:
+            hold = self._recv_handler == self._recv_wait and \
+                len(self._inpbuf) > _MAX_WAITING_RECV_BYTES
+
+            if hold != self._recv_held:
+                self._recv_held = hold
+
+                if hold:
+                    self._transport.pause_reading()
+                else:
+                    self._transport.resume_reading()
+
+    def _recv_wait(self) -> bool:
+        """Leave received data buffered until a packet is processed"""
+
+        return False
 
     def _recv_version(self) -> bool:
         """Receive and parse the remote SSH version"""
@@ -2519,7 +2553,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
             if inspect.isawaitable(result):
                 # Buffer received data until current packet is processed
-                self._recv_handler = lambda: False
+                self._recv_handler = self._recv_wait
 
                 task = self.create_task(result)
                 task.add_done_callback(functools.partial(
@@ -2591,6 +2625,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         if is_async and self._inpbuf:
             self._recv_data()
+            self._limit_recv()
 
     def _check_preauth_limits(self) -> None:
         """Close the connection if rekey limits are reached before auth
