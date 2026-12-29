@@ -154,6 +154,28 @@ async def _handle_lines(process):
     process.exit(0)
 
 
+async def _handle_flood(process):
+    """Send output until a break is received"""
+
+    async def _read_input():
+        """Wait for a break"""
+
+        while True:
+            try:
+                await process.stdin.readline()
+            except asyncssh.BreakReceived:
+                break
+
+    reader = asyncio.ensure_future(_read_input())
+
+    while not reader.done():
+        process.stdout.write(1000*'*' + '\n')
+        await process.stdout.drain()
+
+    process.stdout.write('break\n')
+    process.exit(0)
+
+
 async def _handle_first_line(process):
     """Exit after reading a single line of input"""
 
@@ -1024,3 +1046,115 @@ class _TestEditorOutput(ServerTestCase):
                 result = await process.wait()
 
         self.assertEqual(result.exit_status, 0)
+
+
+class _TestEditorWindow(ServerTestCase):
+    """Unit tests for AsyncSSH line editor when output isn't being read"""
+
+    _channels: List[Any] = []
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server for the tests to use"""
+
+        async def _handle_client(process):
+            """Keep track of the channel and run the requested handler"""
+
+            cls._channels.append(process.channel)
+
+            if process.command == 'flood':
+                await _handle_flood(process)
+            else:
+                await _handle_lines(process)
+
+        return await cls.create_server(process_factory=_handle_client)
+
+    async def _wait_paused(self):
+        """Wait for output to be paused and return the server channel"""
+
+        await wait_for_condition(
+            lambda: self._channels and self._channels[-1].is_writing_paused())
+
+        return self._channels[-1]
+
+    async def _check_limit(self, split):
+        """Check that output is limited until the client reads it"""
+
+        self._channels.clear()
+
+        async with self.connect() as conn:
+            process = await conn.create_process(term_type='ansi', window=1024)
+
+            process.stdin.write(1000*'*' + '\r')
+
+            if split:
+                for _ in range(1000):
+                    process.stdin.write('\x10')
+                    process.stdin.write('\r')
+            else:
+                process.stdin.write(1000*'\x10\r')
+
+            process.stdin.write_eof()
+
+            chan = await self._wait_paused()
+            await asyncio.sleep(0.2)
+
+            self.assertLess(chan.get_write_buffer_size(), 100000)
+
+            result = await asyncio.wait_for(process.wait(), 30)
+
+        self.assertEqual(result.stdout.count('ok'), 1001)
+
+    @asynctest
+    async def test_output_limit(self):
+        """Test output from a lot of input being limited"""
+
+        await self._check_limit(False)
+
+    @asynctest
+    async def test_output_limit_split(self):
+        """Test output being limited with each key in its own packet"""
+
+        await self._check_limit(True)
+
+    @asynctest
+    async def test_break_with_output_paused(self):
+        """Test sending a break while a lot of output is being sent"""
+
+        self._channels.clear()
+
+        async with self.connect() as conn:
+            process = await conn.create_process('flood', term_type='ansi',
+                                                window=1024)
+
+            await self._wait_paused()
+
+            for key in ('a', 'b', 'c', '\x03'):
+                process.stdin.write(key)
+
+            result = await asyncio.wait_for(process.wait(), 30)
+
+        self.assertIn('break', result.stdout)
+
+    @asynctest
+    async def test_close_with_output_paused(self):
+        """Test closing a channel while input is waiting for output"""
+
+        for close_conn in (False, True):
+            with self.subTest(close_conn=close_conn):
+                self._channels.clear()
+
+                async with self.connect() as conn:
+                    process = await conn.create_process(term_type='ansi',
+                                                        window=1024)
+
+                    process.stdin.write(1000*'*' + '\r' + 1000*'\x10\r')
+
+                    chan = await self._wait_paused()
+
+                    if close_conn:
+                        conn.abort()
+                    else:
+                        process.channel.abort()
+
+                    await asyncio.wait_for(chan.wait_closed(), 10)

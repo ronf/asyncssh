@@ -770,7 +770,11 @@ class SSHLineEditor:
 
             self._draw_limit = self._work + _MAX_INPUT_DRAW
 
-            while idx < data_len and self._line_mode and self._check_work():
+            # Stop when the peer isn't reading the output this generates, but
+            # always process some input so keys like Ctrl-C can get through
+            while idx < data_len and self._line_mode and \
+                    self._check_work() and \
+                    not (idx and self._chan.is_writing_paused()):
                 self._work += 1
                 self._reset_pending()
 
@@ -809,8 +813,10 @@ class SSHLineEditor:
 
             data = data[idx:]
 
-            # Let other tasks run before processing the rest of the input
-            if data and self._line_mode:
+            # Let other tasks run, and wait for the peer to read some of the
+            # output if writing is paused, before processing more input
+            if self._line_mode and \
+                    (data or (data_len and self._chan.is_writing_paused())):
                 self._chan.defer_reading(partial(self._resume_input,
                                                  data, datatype))
                 return

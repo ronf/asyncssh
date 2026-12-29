@@ -144,6 +144,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         self._send_buf: Deque[Tuple[bytearray, DataType]] = deque()
         self._send_buf_len = 0
         self._send_deferred = False
+        self._send_waiter: Optional[asyncio.Future[None]] = None
 
         self._recv_state = 'closed'
         self._init_recv_window = window
@@ -300,6 +301,14 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
             self._send_chan = None
             self._send_state = 'closed'
 
+        self._wake_send_waiter()
+
+    def _wake_send_waiter(self) -> None:
+        """Wake up a task waiting for unsent data to be sent or discarded"""
+
+        if self._send_waiter and not self._send_waiter.done():
+            self._send_waiter.set_result(None)
+
     def _discard_recv(self) -> None:
         """Discard unreceived data and clean up if close received"""
 
@@ -327,8 +336,9 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         """Hold incoming data until other tasks have had a chance to run
 
            The handler is called on the next pass of the event loop to
-           finish processing data which was already delivered. It can call
-           this method again if it still has more to do.
+           finish processing data which was already delivered. If writing
+           is paused, this doesn't happen until it is resumed. The handler
+           can call this method again if it still has more to do.
 
         """
 
@@ -342,6 +352,11 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
     async def _finish_deferred(self, handler: Callable[[], None]) -> None:
         """Finish processing deferred data and resume delivery of new data"""
 
+        if self._send_paused and self._send_state != 'closed':
+            self._send_waiter = self._loop.create_future()
+            await self._send_waiter
+            self._send_waiter = None
+
         self._recv_deferred = False
 
         if self._session is None:
@@ -352,6 +367,11 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
 
         self._flush_recv_buf()
 
+    def is_writing_paused(self) -> bool:
+        """Return whether there's too much unsent data to write more"""
+
+        return self._send_paused
+
     def _pause_resume_writing(self) -> None:
         """Pause or resume writing based on send buffer low/high water marks"""
 
@@ -360,6 +380,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
                 self.logger.debug2('Writing from session resumed')
 
                 self._send_paused = False
+                self._wake_send_waiter()
                 assert self._session is not None
                 self._session.resume_writing()
         else:
