@@ -2798,10 +2798,16 @@ class _TestConnection(ServerTestCase):
                 process.stderr.write(f'{i}\n')
 
             process.exit(0)
+            close_when_sent(process.get_extra_info('connection'))
+
+        def close_when_sent(conn):
+            """Close the connection once everything has been sent"""
 
             # pylint: disable=protected-access
-            conn = process.get_extra_info('connection')
-            conn._loop.call_later(0.1, conn._transport.close)
+            if conn._deferred_packets:
+                conn._loop.call_later(0.01, close_when_sent, conn)
+            else:
+                conn._loop.call_later(0.1, conn._transport.close)
 
         expected = ''.join(f'{i}\n' for i in range(2000))
 
