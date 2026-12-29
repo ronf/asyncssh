@@ -1481,7 +1481,8 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         self._compress_after_auth = False
         self._deferred_packets: Deque[_DeferredPacket] = deque()
         self._deferred_bytes = 0
-        self._send_paused = self._send_yielded = False
+        self._send_paused = False
+        self._send_yielded = False
 
         self._recv_handler = self._recv_version
         self._recv_yielded = False
