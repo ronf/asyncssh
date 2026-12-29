@@ -1526,6 +1526,7 @@ class SSHCertificate:
         self.host_key_algorithms = host_key_algorithms
         self.key = key
         self.public_data = public_data
+        self.expire_time: Optional[int] = None
 
         self.set_comment(comment)
 
@@ -1736,6 +1737,9 @@ class SSHOpenSSHCertificate(SSHCertificate):
         self._key_id = key_id
         self._valid_after = valid_after
         self._valid_before = valid_before
+
+        if valid_before != 0xffffffffffffffff:
+            self.expire_time = valid_before
 
     @classmethod
     def generate(cls, signing_key: 'SSHKey', algorithm: bytes, key: 'SSHKey',
@@ -2051,6 +2055,7 @@ class SSHX509Certificate(SSHCertificate):
         self.subject = x509_cert.subject
         self.issuer = x509_cert.issuer
         self.user_principals = x509_cert.user_principals
+        self.expire_time = x509_cert.expire_time
         self.x509_cert = x509_cert
 
     @classmethod
@@ -2134,6 +2139,7 @@ class SSHX509CertificateChain(SSHCertificate):
         self.subject = first_cert.subject
         self.issuer = last_cert.issuer
         self.user_principals = first_cert.user_principals
+        self.expire_time = first_cert.expire_time
 
         self._certs = x509_certs
         self._ocsp_responses = ocsp_responses
@@ -2277,6 +2283,12 @@ class SSHKeyPair:
         """ Return if this key pair has an associated X.509 cert chain"""
 
         return self._cert.is_x509_chain if self._cert else False
+
+    @property
+    def cert_expire_time(self) -> Optional[int]:
+        """ Return when the associated cert expires, if it does"""
+
+        return self._cert.expire_time if self._cert else None
 
     def get_algorithm(self) -> str:
         """Return the algorithm associated with this key pair"""

@@ -23,6 +23,7 @@
 import asyncio
 import os
 import sys
+import time
 from types import TracebackType
 from typing import TYPE_CHECKING, List, Optional, Protocol, Sequence, Tuple
 from typing import Type, Union, cast
@@ -40,6 +41,13 @@ from .public_key import load_default_keypairs, load_keypairs
 
 if TYPE_CHECKING:
     from tempfile import TemporaryDirectory
+
+
+# How long to keep certificates in an agent after they expire, in seconds
+_CERT_EXPIRE_GRACE = 300
+
+# The longest lifetime to set on a certificate, to match OpenSSH
+_MAX_CERT_LIFETIME = 0x7fffffff
 
 
 class AgentReader(Protocol):
@@ -242,6 +250,17 @@ class SSHAgentClient:
 
         return result
 
+    @staticmethod
+    def _get_cert_lifetime(expire_time: int, lifetime: Optional[int]) -> int:
+        """Return the lifetime to use when adding a certificate"""
+
+        cert_lifetime = expire_time + _CERT_EXPIRE_GRACE - int(time.time())
+
+        if cert_lifetime <= 0:
+            raise ValueError('Certificate expired')
+
+        return min(cert_lifetime, lifetime or _MAX_CERT_LIFETIME)
+
     async def connect(self) -> None:
         """Connect to the SSH agent"""
 
@@ -365,11 +384,19 @@ class SSHAgentClient:
     async def add_keys(self, keylist: KeyPairListArg = (),
                        passphrase: Optional[str] = None,
                        lifetime: Optional[int] = None,
-                       confirm: bool = False) -> None:
+                       confirm: bool = False,
+                       expire_certs: bool = True) -> None:
         """Add keys to the agent
 
            This method adds a list of local private keys and optional
            matching certificates to the agent.
+
+           By default, the agent is asked to delete certificates five
+           minutes after they expire, or after `lifetime` if that's
+           shorter. Certificates which expired longer ago than that
+           are not added. When they are in the list of keys to add, an
+           error is raised and no keys are added. The lifetime requested
+           for private keys without a certificate is not changed.
 
            :param keylist: (optional)
                The list of keys to add. If not specified, an attempt will
@@ -401,10 +428,14 @@ class SSHAgentClient:
            :param confirm: (optional)
                Whether or not to require confirmation for each private
                key operation which uses these keys, defaulting to `False`.
+           :param expire_certs: (optional)
+               Whether or not to have the agent delete certificates after
+               they expire, defaulting to `True`.
            :type keylist: *see* :ref:`SpecifyingPrivateKeys`
            :type passphrase: `str`
            :type lifetime: `int` or `None`
            :type confirm: `bool`
+           :type expire_certs: `bool`
 
            :raises: :exc:`ValueError` if the keys cannot be added
 
@@ -421,7 +452,22 @@ class SSHAgentClient:
         # identity when the plain key it contains is added afterward
         keypairs = sorted(keypairs, key=lambda keypair: keypair.has_x509_chain)
 
-        base_constraints = self.encode_constraints(lifetime, confirm)
+        key_lifetimes: List[Tuple[SSHKeyPair, Optional[int]]] = []
+
+        for keypair in keypairs:
+            key_lifetime = lifetime
+
+            if expire_certs and keypair.cert_expire_time is not None:
+                try:
+                    key_lifetime = self._get_cert_lifetime(
+                        keypair.cert_expire_time, lifetime)
+                except ValueError:
+                    if ignore_failures:
+                        continue
+
+                    raise
+
+            key_lifetimes.append((keypair, key_lifetime))
 
         provider = os.environ.get('SSH_SK_PROVIDER') or 'internal'
 
@@ -429,8 +475,8 @@ class SSHAgentClient:
                          String('sk-provider@openssh.com') + \
                          String(provider)
 
-        for keypair in keypairs:
-            constraints = base_constraints
+        for keypair, key_lifetime in key_lifetimes:
+            constraints = self.encode_constraints(key_lifetime, confirm)
 
             if keypair.algorithm.startswith(b'sk-'):
                 constraints += sk_constraints

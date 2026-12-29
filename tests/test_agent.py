@@ -24,7 +24,8 @@ import asyncio
 import functools
 import os
 from pathlib import Path
-from typing import Any, Dict, cast
+import time
+from typing import Any, Dict, Optional, cast
 import unittest
 from unittest.mock import patch
 
@@ -32,7 +33,9 @@ import asyncssh
 
 from asyncssh.agent import SSHAgentBindForwarder, encode_session_bind
 from asyncssh.agent import SSH_AGENTC_ADD_IDENTITY, SSH_AGENTC_EXTENSION
+from asyncssh.agent import SSH_AGENTC_ADD_ID_CONSTRAINED
 from asyncssh.agent import SSH_AGENTC_REMOVE_IDENTITY
+from asyncssh.agent import SSH_AGENT_CONSTRAIN_LIFETIME
 from asyncssh.agent import SSH_AGENT_SUCCESS, SSH_AGENT_FAILURE
 from asyncssh.agent import SSH_AGENT_IDENTITIES_ANSWER
 from asyncssh.agent import SSH_AGENT_EXTENSION_FAILURE
@@ -403,6 +406,166 @@ class _TestAgent(AsyncTestCase):
             await mock_agent.stop()
             os.remove(os.path.join('.ssh', 'id_rsa'))
             os.rmdir('.ssh')
+
+    async def _get_lifetimes(self, *args, **kwargs):
+        """Return the algorithms and lifetimes of keys added to an agent"""
+
+        mock_agent = _RecordingAgent()
+        await mock_agent.start('mock_agent')
+
+        try:
+            async with asyncssh.connect_agent('mock_agent') as agent:
+                await agent.add_keys(*args, **kwargs)
+        finally:
+            await mock_agent.stop()
+
+        result: Dict[bytes, Optional[int]] = {}
+
+        for request in mock_agent.requests:
+            packet = SSHPacket(request)
+            msgtype = packet.get_byte()
+            algorithm = packet.get_string()
+
+            if msgtype == SSH_AGENTC_ADD_ID_CONSTRAINED:
+                self.assertEqual(request[-5], SSH_AGENT_CONSTRAIN_LIFETIME)
+                result[algorithm] = int.from_bytes(request[-4:], 'big')
+            else:
+                self.assertEqual(msgtype, SSH_AGENTC_ADD_IDENTITY)
+                result[algorithm] = None
+
+        return result
+
+    @asynctest
+    async def test_add_expiring_certs(self):
+        """Test the lifetime set when adding certificates to an agent"""
+
+        def _openssh_cert(**kwargs):
+            """Generate an OpenSSH certificate"""
+
+            return key.generate_user_certificate(key, 'name', **kwargs)
+
+        def _x509_cert(**kwargs):
+            """Generate an X.509 certificate"""
+
+            return key.generate_x509_user_certificate(key, 'OU=name', **kwargs)
+
+        key = get_test_key('ecdsa-sha2-nistp256')
+        now = int(time.time())
+
+        cert_types = [_openssh_cert]
+
+        if x509_available: # pragma: no branch
+            cert_types.append(_x509_cert)
+
+        for generate in cert_types:
+            for offset, lifetime, expire_certs, plain, expected in (
+                    (3600, None, True, None, 3900),
+                    (3600, 0, True, None, 3900),
+                    (3600, 60, True, 60, 60),
+                    (3600, 7200, True, 7200, 3900),
+                    (3600, None, False, None, None),
+                    (3600, 7200, False, 7200, 7200),
+                    (-60, None, True, None, 240),
+                    (-299, None, True, None, 1),
+                    (-300, None, False, None, None),
+                    (2**32, None, True, None, 2**31 - 1),
+                    (None, None, True, None, None),
+                    (None, 60, True, 60, 60)):
+                with self.subTest(cert_type=generate.__name__, offset=offset,
+                                  lifetime=lifetime,
+                                  expire_certs=expire_certs):
+                    cert = generate() if offset is None else \
+                        generate(valid_before=now + offset)
+
+                    with patch('time.time', return_value=now):
+                        result = await self._get_lifetimes(
+                            [(key, cert)], lifetime=lifetime,
+                            expire_certs=expire_certs)
+
+                    cert_alg = asyncssh.load_keypairs([(key, cert)])[0]
+
+                    self.assertEqual(result, {key.algorithm: plain,
+                                              cert_alg.algorithm: expected})
+
+    @asynctest
+    async def test_add_x509_chain_expiry(self):
+        """Test only the first certificate in a chain setting the lifetime"""
+
+        if not x509_available: # pragma: no cover
+            self.skipTest('X.509 not available')
+
+        key = get_test_key('ecdsa-sha2-nistp256')
+        ca_key = get_test_key('ecdsa-sha2-nistp256', 1)
+        now = int(time.time())
+
+        ca_cert = ca_key.generate_x509_ca_certificate(
+            ca_key, 'OU=ca', valid_before=now + 60)
+        cert = ca_key.generate_x509_user_certificate(
+            key, 'OU=name', 'OU=ca', valid_before=now + 3600)
+
+        with patch('time.time', return_value=now):
+            result = await self._get_lifetimes([(key, [cert, ca_cert])])
+
+        self.assertEqual(result, {key.algorithm: None,
+                                  b'x509v3-' + key.algorithm: 3900})
+
+    @asynctest
+    async def test_add_expired_certs(self):
+        """Test adding certificates which have already expired"""
+
+        key = get_test_key('ecdsa-sha2-nistp256')
+        cert = key.generate_user_certificate(
+            key, 'name', valid_before=int(time.time()) - 3600)
+
+        mock_agent = _RecordingAgent()
+        await mock_agent.start('mock_agent')
+
+        try:
+            async with asyncssh.connect_agent('mock_agent') as agent:
+                with self.assertRaises(ValueError):
+                    await agent.add_keys([(key, cert)])
+        finally:
+            await mock_agent.stop()
+
+        self.assertEqual(mock_agent.requests, [])
+
+        os.mkdir('.ssh', 0o700)
+
+        try:
+            key.write_private_key(Path('.ssh', 'id_ecdsa'))
+            cert.write_certificate(Path('.ssh', 'id_ecdsa-cert.pub'))
+
+            self.assertEqual(await self._get_lifetimes(),
+                             {key.algorithm: None})
+
+            self.assertEqual(await self._get_lifetimes(expire_certs=False),
+                             {key.algorithm: None, cert.algorithm: None})
+        finally:
+            os.remove(os.path.join('.ssh', 'id_ecdsa'))
+            os.remove(os.path.join('.ssh', 'id_ecdsa-cert.pub'))
+            os.rmdir('.ssh')
+
+    @agent_test
+    async def test_cert_expiry(self, agent):
+        """Test an agent deleting a certificate after it expires"""
+
+        key = get_test_key('ecdsa-sha2-nistp256')
+        cert = key.generate_user_certificate(
+            key, 'name', valid_before=int(time.time()) - 298)
+
+        await agent.add_keys([(key, cert)])
+
+        async def _wait_for_expiry():
+            """Wait for the agent to remove the certificate"""
+
+            while len(await agent.get_keys()) > 1:
+                await asyncio.sleep(0.05)
+
+        await asyncio.wait_for(_wait_for_expiry(), 5)
+
+        agent_keys = await agent.get_keys()
+        self.assertEqual([agent_key.algorithm for agent_key in agent_keys],
+                         [key.algorithm])
 
     @unittest.skipUnless(sk_available, 'security key support not available')
     @patch_sk([2])
