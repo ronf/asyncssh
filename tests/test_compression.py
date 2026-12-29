@@ -60,3 +60,21 @@ class TestCompression(unittest.TestCase):
                 with self.subTest(alg=alg):
                     cmpdata = compressor.compress(bytes(65537))
                     self.assertIsNone(decompressor.decompress(cmpdata, 65536))
+
+    def test_repeated_data(self):
+        """Unit test that repeating earlier data doesn't reduce its size"""
+
+        secret = b'password=hunter2'
+        other = b'2retnuh=drowssap'
+
+        for alg in get_compression_algs():
+            if get_compressor(alg):
+                with self.subTest(alg=alg):
+                    sizes = []
+
+                    for guess in (secret, other):
+                        compressor: Any = get_compressor(alg)
+                        compressor.compress(secret)
+                        sizes.append(len(compressor.compress(guess)))
+
+                    self.assertEqual(sizes[0], sizes[1])

@@ -2466,6 +2466,10 @@ by default:
 
   | zlib
 
+To avoid revealing data sent on one channel to someone able to send data
+on another, AsyncSSH doesn't compress repeated strings in what it sends,
+which makes this compression less effective.
+
 .. index:: Signature algorithms
 .. _SignatureAlgs:
 

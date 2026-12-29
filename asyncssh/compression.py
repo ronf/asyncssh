@@ -59,7 +59,9 @@ class _ZLibCompress(Compressor):
     """Wrapper class to force a sync flush and handle exceptions"""
 
     def __init__(self) -> None:
-        self._comp = zlib.compressobj()
+        # Like OpenSSH, only use Huffman coding, as matching repeated strings
+        # can reveal data in one channel to someone sending data in another
+        self._comp = zlib.compressobj(strategy=zlib.Z_HUFFMAN_ONLY)
 
     def compress(self, data: bytes) -> Optional[bytes]:
         """Compress data using zlib compression with sync flush"""
