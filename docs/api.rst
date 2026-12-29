@@ -1774,6 +1774,10 @@ The following OpenSSH client config options are currently supported:
   | User
   | UserKnownHostsFile
 
+As in OpenSSH, files listed in UserKnownHostsFile and GlobalKnownHostsFile
+which don't exist are skipped. If none of them exist, no host keys are
+trusted based on known hosts.
+
 For the "Match" conditional, the following criteria are currently supported:
 
   | All

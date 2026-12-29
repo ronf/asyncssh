@@ -1194,6 +1194,61 @@ class _TestConnection(ServerTestCase):
             pass
 
     @asynctest
+    async def test_known_hosts_missing_in_config(self):
+        """Test skipping missing known hosts files listed in config file"""
+
+        known_hosts = os.path.join('.ssh', 'known_hosts').replace('\\', '/')
+
+        for config in (f'UserKnownHostsFile missing {known_hosts}\n',
+                       f'UserKnownHostsFile {known_hosts} missing\n',
+                       f'UserKnownHostsFile {known_hosts}\n'
+                       'GlobalKnownHostsFile missing\n',
+                       'UserKnownHostsFile missing\n'
+                       f'GlobalKnownHostsFile {known_hosts}\n'):
+            with self.subTest(config=config):
+                with open('config', 'w') as f:
+                    f.write(config)
+
+                async with self.connect(config='config'):
+                    pass
+
+    @asynctest
+    async def test_known_hosts_all_missing_in_config(self):
+        """Test host key check with only missing files in config file"""
+
+        with open('config', 'w') as f:
+            f.write('UserKnownHostsFile missing1 missing2\n')
+
+        with self.assertRaises(asyncssh.HostKeyNotVerifiable):
+            await self.connect(config='config')
+
+    @unittest.skipIf(sys.platform == 'win32', 'skip chmod tests on Windows')
+    @asynctest
+    async def test_known_hosts_not_readable_in_config(self):
+        """Test unreadable known hosts file listed in config file"""
+
+        with open('config', 'w') as f:
+            f.write('UserKnownHostsFile unreadable\n')
+
+        Path('unreadable').touch(mode=0)
+
+        try:
+            with self.assertRaises(PermissionError):
+                await self.connect(config='config')
+        finally:
+            os.remove('unreadable')
+
+    @asynctest
+    async def test_known_hosts_missing_argument(self):
+        """Test missing known hosts files passed as an argument"""
+
+        for known_hosts in ('missing', ['missing'],
+                            [os.path.join('.ssh', 'known_hosts'), 'missing']):
+            with self.subTest(known_hosts=known_hosts):
+                with self.assertRaises(FileNotFoundError):
+                    await self.connect(known_hosts=known_hosts)
+
+    @asynctest
     async def test_known_hosts_none_without_x509(self):
         """Test connecting with known hosts checking and X.509 disabled"""
 

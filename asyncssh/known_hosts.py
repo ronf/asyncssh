@@ -322,6 +322,10 @@ def import_known_hosts(data: str) -> SSHKnownHosts:
     return SSHKnownHosts(data)
 
 
+class ConfigKnownHosts(List[str]):
+    """Known hosts files listed in a config, skipped if they don't exist"""
+
+
 def read_known_hosts(filelist: Union[str, Sequence[str]]) -> SSHKnownHosts:
     """Read SSH known hosts from a file or list of files
 
@@ -342,7 +346,15 @@ def read_known_hosts(filelist: Union[str, Sequence[str]]) -> SSHKnownHosts:
         filelist = [filelist]
 
     for filename in filelist:
-        known_hosts.load(read_file(filename, 'r'))
+        try:
+            data = read_file(filename, 'r')
+        except FileNotFoundError:
+            if isinstance(filelist, ConfigKnownHosts):
+                continue
+
+            raise
+
+        known_hosts.load(data)
 
     return known_hosts
 

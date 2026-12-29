@@ -103,7 +103,7 @@ from .kex import expand_kex_algs, get_kex, prefer_gss_kex_algs
 from .keysign import KeySignPath, SSHKeySignKeyPair
 from .keysign import find_keysign, get_keysign_keys
 
-from .known_hosts import KnownHostsArg, match_known_hosts
+from .known_hosts import ConfigKnownHosts, KnownHostsArg, match_known_hosts
 
 from .listener import ListenKey, SSHListener
 from .listener import SSHTCPClientListener, SSHUNIXClientListener
@@ -10072,8 +10072,9 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
             if user_known_hosts == []:
                 self.known_hosts = None
             else:
-                self.known_hosts = list(user_known_hosts) + \
-                    cast(List[str], config.get('GlobalKnownHostsFile', []))
+                self.known_hosts = ConfigKnownHosts(
+                    list(user_known_hosts) +
+                    cast(List[str], config.get('GlobalKnownHostsFile', [])))
 
         alias = cast(Optional[str], host_key_alias
             if host_key_alias != () else config.get('HostKeyAlias'))
