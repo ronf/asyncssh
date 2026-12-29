@@ -21,6 +21,7 @@
 """Unit tests for AsyncSSH connection API"""
 
 import asyncio
+from collections import Counter
 from copy import copy
 import os
 from pathlib import Path
@@ -2379,6 +2380,139 @@ class _TestConnection(ServerTestCase):
                                    encryptions=encryptions:
                             sender._recv_encryption is not encryptions[0] and
                             receiver._recv_encryption is not encryptions[1])
+
+    @asynctest
+    async def test_yield_receiving(self):
+        """Test other tasks can run while many packets are received"""
+
+        loop = asyncio.get_running_loop()
+        done = loop.create_future()
+        loop_passes = 0
+        messages: List[Any] = []
+
+        class _DebugServer(Server):
+            """Server which records when it receives debug messages"""
+
+            def debug_msg_received(self, msg, lang, always_display):
+                """Record which event loop pass a message arrived in"""
+
+                messages.append((msg, loop_passes))
+
+                if len(messages) == 500:
+                    done.set_result(None)
+
+        def count_passes():
+            """Count passes of the event loop"""
+
+            nonlocal loop_passes
+
+            loop_passes += 1
+
+            if not done.done():
+                loop.call_soon(count_passes)
+
+        async with self.listen(server_factory=_DebugServer) as server:
+            async with self.connect(port=server.get_port()) as conn:
+                data: List[bytes] = []
+
+                with patch.object(conn, '_send', data.append):
+                    for i in range(500):
+                        conn.send_debug(str(i))
+
+                loop.call_soon(count_passes)
+                conn._send(b''.join(data)) # pylint: disable=protected-access
+
+                await asyncio.wait_for(done, 10)
+
+        self.assertEqual([msg for msg, _ in messages],
+                         [str(i) for i in range(500)])
+
+        counts = Counter(loop_pass for _, loop_pass in messages)
+        self.assertLessEqual(max(counts.values()), 50)
+
+    @asynctest
+    async def test_close_while_receiving(self):
+        """Test closing a connection while many packets are received"""
+
+        class _ClosingServer(Server):
+            """Server which closes after receiving some debug messages"""
+
+            def debug_msg_received(self, msg, lang, always_display):
+                """Close the connection after other messages are received"""
+
+                messages.append(msg)
+
+                if len(messages) == 10:
+                    loop.call_soon(self._conn.abort)
+
+        loop = asyncio.get_running_loop()
+        messages: List[str] = []
+
+        async with self.listen(server_factory=_ClosingServer) as server:
+            async with self.connect(port=server.get_port()) as conn:
+                data: List[bytes] = []
+
+                with patch.object(conn, '_send', data.append):
+                    for i in range(500):
+                        conn.send_debug(str(i))
+
+                conn._send(b''.join(data)) # pylint: disable=protected-access
+
+                await asyncio.wait_for(conn.wait_closed(), 10)
+
+        self.assertGreaterEqual(len(messages), 10)
+        self.assertLessEqual(len(messages), 50)
+
+    async def _check_receive_before_close(self, **kwargs):
+        """Check all data is received when a peer sends it and closes"""
+
+        def handle_client(process):
+            """Send many small packets and close the connection"""
+
+            for i in range(2000):
+                process.stdout.write(f'{i}\n')
+                process.stderr.write(f'{i}\n')
+
+            process.exit(0)
+
+            # pylint: disable=protected-access
+            conn = process.get_extra_info('connection')
+            conn._loop.call_later(0.1, conn._transport.close)
+
+        expected = ''.join(f'{i}\n' for i in range(2000))
+
+        async with self.listen(process_factory=handle_client) as server:
+            port = server.get_port()
+
+            if 'proxy_command' in kwargs:
+                kwargs['proxy_command'] = ('nc', self._server_addr, str(port))
+
+            async with self.connect(port=port, **kwargs) as conn:
+                result = await asyncio.wait_for(conn.run(), 10)
+
+                self.assertEqual(result.stdout, expected)
+                self.assertEqual(result.stderr, expected)
+                self.assertEqual(result.exit_status, 0)
+
+    @asynctest
+    async def test_receive_before_close(self):
+        """Test receiving many packets before a connection closes"""
+
+        await self._check_receive_before_close()
+
+    @asynctest
+    async def test_receive_before_close_tunnel(self):
+        """Test receiving many packets before a tunnel closes"""
+
+        async with self.connect() as conn:
+            await self._check_receive_before_close(tunnel=conn)
+
+    @unittest.skipUnless(nc_available, 'Netcat not available')
+    @asynctest
+    async def test_receive_before_close_proxy(self):
+        """Test receiving many packets before a proxy command exits"""
+
+        await self._check_receive_before_close(proxy_command=True)
 
     @asynctest
     async def test_rekey_small_block_cipher(self):

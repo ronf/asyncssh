@@ -278,6 +278,9 @@ _MAX_QUEUED_GLOBAL_REQUESTS = 256
 # Limit on requests held until an async auth_completed callback finishes
 _MAX_HELD_REQUESTS = 256
 
+# Limit on packets processed before letting other tasks run
+_MAX_CONSECUTIVE_PACKETS = 50
+
 # Max banner and version line length and count
 _MAX_BANNER_LINES = 1024
 _MAX_BANNER_LINE_LEN = 8192
@@ -623,6 +626,7 @@ async def _open_proxy(
 
             self._transport: Optional[asyncio.SubprocessTransport] = None
             self._stdin: Optional[asyncio.WriteTransport] = None
+            self._stdout: Optional[asyncio.ReadTransport] = None
             self._conn = conn_factory()
             self._close_event = asyncio.Event()
 
@@ -643,6 +647,8 @@ async def _open_proxy(
             self._transport = cast(asyncio.SubprocessTransport, transport)
             self._stdin = cast(asyncio.WriteTransport,
                                self._transport.get_pipe_transport(0))
+            self._stdout = cast(asyncio.ReadTransport,
+                                self._transport.get_pipe_transport(1))
             self._conn.connection_made(cast(asyncio.BaseTransport, self))
 
         def pipe_data_received(self, fd: int, data: bytes) -> None:
@@ -654,7 +660,9 @@ async def _open_proxy(
                                  exc: Optional[Exception]) -> None:
             """Handle when this tunnel is closed"""
 
-            self._conn.connection_lost(exc)
+            # Other pipes can close before all of the output is read
+            if fd == 1:
+                self._conn.connection_lost(exc)
 
         def process_exited(self) -> None:
             """Called when the child process has exited"""
@@ -666,6 +674,18 @@ async def _open_proxy(
 
             assert self._stdin is not None
             self._stdin.write(data)
+
+        def pause_reading(self) -> None:
+            """Pause reading data from this tunnel"""
+
+            assert self._stdout is not None
+            self._stdout.pause_reading()
+
+        def resume_reading(self) -> None:
+            """Resume reading data from this tunnel"""
+
+            assert self._stdout is not None
+            self._stdout.resume_reading()
 
         def abort(self) -> None:
             """Forcibly close this tunnel"""
@@ -1388,6 +1408,8 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         self._deferred_packets: List[Tuple[int, Sequence[bytes]]] = []
 
         self._recv_handler = self._recv_version
+        self._recv_yielded = False
+        self._recv_lost_exc: Optional[Exception] = None
         self._recv_seq = 0
         self._recv_encryption: Optional[Encryption] = None
         self._recv_blocksize = 8
@@ -1965,7 +1987,11 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         if exc is None and self._transport:
             exc = ConnectionLost('Connection lost')
 
-        self._force_close(exc)
+        if self._recv_yielded:
+            # Finish processing data which was already received
+            self._recv_lost_exc = self._recv_lost_exc or exc
+        else:
+            self._force_close(exc)
 
     def internal_error(self, exc_info: Optional[OptExcInfo] = None,
                        error_logger: Optional[SSHLogger] = None) -> None:
@@ -1990,7 +2016,8 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         self._inpbuf += data
 
-        self._recv_data()
+        if not self._recv_yielded:
+            self._recv_data()
 
     def eof_received(self) -> None:
         """Handle an incoming end of file on the connection"""
@@ -2134,14 +2161,40 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         # pylint: disable=broad-exception-caught
         try:
-            while self._inpbuf and self._transport and \
-                    self._recv_handler():
-                pass
+            # The header and body of a packet are processed separately
+            for _ in range(2*_MAX_CONSECUTIVE_PACKETS):
+                if not (self._inpbuf and self._transport and
+                        self._recv_handler()):
+                    break
+            else:
+                self._yield_recv()
         except DisconnectError as exc:
             self._send_disconnect(exc.code, exc.reason, exc.lang)
             self._force_close(exc)
         except Exception:
             self.internal_error()
+
+    def _yield_recv(self) -> None:
+        """Let other tasks run before processing more received data"""
+
+        if self._inpbuf and self._transport:
+            self._recv_yielded = True
+            self._transport.pause_reading()
+            self._loop.call_soon(self._resume_recv)
+
+    def _resume_recv(self) -> None:
+        """Resume processing of received data after letting other tasks run"""
+
+        self._recv_yielded = False
+
+        if self._transport:
+            self._recv_data()
+
+        if self._transport and not self._recv_yielded:
+            if self._recv_lost_exc:
+                self._force_close(self._recv_lost_exc)
+            else:
+                self._transport.resume_reading()
 
     def _recv_version(self) -> bool:
         """Receive and parse the remote SSH version"""
