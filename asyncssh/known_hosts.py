@@ -260,9 +260,9 @@ class SSHKnownHosts:
         """Match a host, IP address, and port against known_hosts patterns
 
            If the port is not the default port and no trusted keys or
-           certificates are found for it, the lookup is attempted again
-           without a port number. Any revocations found for the port
-           are kept and combined with the results of the second lookup.
+           certificates are found for it, those found for the host
+           without a port number are used instead. Revocations found
+           with and without the port number always both apply.
 
            :param host:
                The hostname of the target host
@@ -282,18 +282,24 @@ class SSHKnownHosts:
         host_keys, ca_keys, revoked_keys, x509_certs, revoked_certs, \
             x509_subjects, revoked_subjects = self._match(host, addr, port)
 
-        if port and not (host_keys or ca_keys or x509_certs or x509_subjects):
-            port_revoked_keys = revoked_keys
-            port_revoked_certs = revoked_certs
-            port_revoked_subjects = revoked_subjects
+        if port:
+            host_result = self._match(host, addr)
 
-            host_keys, ca_keys, revoked_keys, x509_certs, revoked_certs, \
-                x509_subjects, revoked_subjects = self._match(host, addr)
+            if not (host_keys or ca_keys or x509_certs or x509_subjects):
+                host_keys, ca_keys, _, x509_certs, _, x509_subjects, _ = \
+                    host_result
 
-            # Keep any revocations which were specific to this port
-            revoked_keys = [*port_revoked_keys, *revoked_keys]
-            revoked_certs = [*port_revoked_certs, *revoked_certs]
-            revoked_subjects = [*port_revoked_subjects, *revoked_subjects]
+            # Like OpenSSH, apply revocations without a port to all ports,
+            # skipping any wildcard entries which already matched above
+            revoked_keys = [*revoked_keys,
+                            *(key for key in host_result[2]
+                              if key not in revoked_keys)]
+            revoked_certs = [*revoked_certs,
+                             *(cert for cert in host_result[4]
+                               if cert not in revoked_certs)]
+            revoked_subjects = [*revoked_subjects,
+                                *(subject for subject in host_result[6]
+                                  if subject not in revoked_subjects)]
 
         return (host_keys, ca_keys, revoked_keys, x509_certs, revoked_certs,
                 x509_subjects, revoked_subjects)

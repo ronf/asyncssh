@@ -2008,6 +2008,7 @@ supported in plain entries. AsyncSSH also supports the ``@cert-authority``
 marker to indicate keys and certificates which should be trusted as
 certificate authorities and the ``@revoked`` marker to indicate keys and
 certificates which should be explicitly reported as no longer trusted.
+Revocations for a host without a port number apply to all of its ports.
 
 .. index:: Specifying known hosts
 .. _SpecifyingKnownHosts:

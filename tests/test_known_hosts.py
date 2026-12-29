@@ -204,7 +204,7 @@ class _TestKnownHosts(TempDirTestCase):
                          ([], [], [], [], [], [], []), port=None)
 
     def test_port_revoked(self):
-        """Test revocations specific to a non-default port"""
+        """Test revocations when connecting to a non-default port"""
 
         matches: Tuple[Any, ...] = (
             ('Port revoked, host trusted',
@@ -221,7 +221,16 @@ class _TestKnownHosts(TempDirTestCase):
              ([0], [], [0, 1], [], [], [], [])),
             ('Host revoked, port trusted',
              (['[host]:2222'], [], ['host'], [], [], [], []),
-             ([0], [], [], [], [], [], []))
+             ([0], [], [0], [], [], [], [])),
+            ('Host revoked, port CA trusted',
+             ([], ['[host]:2222'], ['host'], [], [], [], []),
+             ([], [0], [0], [], [], [], [])),
+            ('Host trusted, port trusted',
+             (['[host]:2222', 'host'], [], [], [], [], [], []),
+             ([0], [], [], [], [], [], [])),
+            ('Wildcard revoked, port trusted',
+             (['[host]:2222'], [], ['*'], [], [], [], []),
+             ([0], [], [0], [], [], [], []))
         )
 
         if x509_available: # pragma: no branch
@@ -231,6 +240,12 @@ class _TestKnownHosts(TempDirTestCase):
                  ([], [], [], [0], [0], [], [])),
                 ('Port subject revoked, host trusted',
                  ([], [], [], [], [], ['host'], ['[host]:2222']),
+                 ([], [], [], [], [], [0], [0])),
+                ('Host X.509 revoked, port trusted',
+                 ([], [], [], ['[host]:2222'], ['host'], [], []),
+                 ([], [], [], [0], [0], [], [])),
+                ('Host subject revoked, port trusted',
+                 ([], [], [], [], [], ['[host]:2222'], ['host']),
                  ([], [], [], [], [], [0], [0])),
             )
 
