@@ -1764,6 +1764,8 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
     def _reset_keepalive_timer(self) -> None:
         """Reset the keepalive timer"""
 
+        self._keepalive_count = 0
+
         if self._auth_complete:
             self._cancel_keepalive_timer()
             self._set_keepalive_timer()
@@ -1777,8 +1779,6 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         if self._keepalive_timer:
             self.logger.debug1('Got keepalive response')
-
-        self._keepalive_count = 0
 
     def _keepalive_timer_callback(self) -> None:
         """Handle keepalive check"""
@@ -2241,8 +2241,6 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
     def _recv_data(self) -> None:
         """Parse received data"""
 
-        self._reset_keepalive_timer()
-
         # pylint: disable=broad-exception-caught
         try:
             # The header and body of a packet are processed separately
@@ -2429,6 +2427,9 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
             packet_data = self._packet[4:] + rest
 
         self._packet = b''
+
+        # Only complete packets show that the peer is still responding
+        self._reset_keepalive_timer()
 
         if self._kex_complete:
             self._rekey_bytes_recv += self._pktlen

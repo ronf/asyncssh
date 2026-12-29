@@ -2269,6 +2269,46 @@ class _TestConnection(ServerTestCase):
             conn = await self.connect(keepalive_interval=0.1)
             await conn.wait_closed()
 
+    @asynctest
+    async def test_keepalive_partial_packet(self):
+        """Test that a partial packet doesn't delay a keepalive failure"""
+
+        conn = await self.connect(keepalive_interval=0.1,
+                                  keepalive_count_max=1)
+
+        # Slowly receive a packet which is never completed
+        # pylint: disable=protected-access
+        conn._inpbuf += conn._recv_blocksize * b'\0'
+        conn._pktlen = 32768
+        conn._recv_handler = conn._recv_packet
+
+        for _ in range(100):
+            if conn.is_closed():
+                break
+
+            conn.data_received(b'\0')
+            await asyncio.sleep(0.02)
+
+        closed = conn.is_closed()
+        conn.abort()
+
+        self.assertTrue(closed)
+
+    @asynctest
+    async def test_keepalive_other_packets(self):
+        """Test that any packet from the peer counts as a response"""
+
+        async with self.listen(keepalive_interval=0.2,
+                               keepalive_count_max=1) as server:
+            with patch('asyncssh.connection.SSHClientConnection',
+                       _KeepaliveClientConnectionFailure):
+                async with self.connect(port=server.get_port()) as conn:
+                    for _ in range(5):
+                        await asyncio.sleep(0.3)
+                        conn.send_debug('test')
+
+                    self.assertFalse(conn.is_closed())
+
     async def _check_rekey(self, **kwargs):
         """Check that sending data triggers re-keying"""
 
