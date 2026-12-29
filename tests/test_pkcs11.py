@@ -46,7 +46,8 @@ class _CheckPKCS11Auth(ServerTestCase):
         ('Token 1', b'1234', [('ssh-rsa',             'RSA key'),
                               ('ecdsa-sha2-nistp256', 'EC key 1')]),
         ('Token 2', b'5678', [('ecdsa-sha2-nistp384', 'EC key 2'),
-                              ('ssh-ed25519',         'ED key (unsupported)')])
+                              ('ssh-ed25519',         'Ed25519 key'),
+                              ('ssh-ed448',           'Ed448 key')])
     ]
 
     @classmethod
@@ -105,21 +106,21 @@ class _TestPKCS11Auth(_CheckPKCS11Auth):
         """Test loading keys and certs from PKCS#11 tokens"""
 
         keys = asyncssh.load_pkcs11_keys('xxx')
-        self.assertEqual(len(keys), 6 if self._certs_available else 3)
+        self.assertEqual(len(keys), 10 if self._certs_available else 5)
 
     @asynctest
     async def test_load_keys_without_certs(self):
         """Test loading keys without certs from PKCS#11 tokens"""
 
         keys = asyncssh.load_pkcs11_keys('xxx', load_certs=False)
-        self.assertEqual(len(keys), 3)
+        self.assertEqual(len(keys), 5)
 
     @asynctest
     async def test_match_token_label(self):
         """Test matching on PKCS#11 token label"""
 
         keys = asyncssh.load_pkcs11_keys('xxx', token_label='Token 2')
-        self.assertEqual(len(keys), 2 if self._certs_available else 1)
+        self.assertEqual(len(keys), 6 if self._certs_available else 3)
 
     @asynctest
     async def test_match_token_serial(self):
@@ -147,14 +148,14 @@ class _TestPKCS11Auth(_CheckPKCS11Auth):
         """Test matching on PKCS#11 key id"""
 
         keys = asyncssh.load_pkcs11_keys('xxx', key_id='02')
-        self.assertEqual(len(keys), 2 if self._certs_available else 1)
+        self.assertEqual(len(keys), 4 if self._certs_available else 2)
 
     @asynctest
     async def test_match_key_id_bytes(self):
         """Test matching on PKCS#11 key id as bytes"""
 
         keys = asyncssh.load_pkcs11_keys('xxx', key_id=b'\x02')
-        self.assertEqual(len(keys), 2 if self._certs_available else 1)
+        self.assertEqual(len(keys), 4 if self._certs_available else 2)
 
     def test_copy_keys(self):
         """Test that copied keys hold their own session reference"""
@@ -213,7 +214,8 @@ class _TestPKCS11Auth(_CheckPKCS11Auth):
 class _TestPKCS11PublicKey(_CheckPKCS11Auth):
     """Unit tests for getting public keys from PKCS#11 tokens"""
 
-    _key_names = ['RSA key', 'EC key 1', 'EC key 2']
+    _key_names = ['RSA key', 'EC key 1', 'EC key 2',
+                  'Ed25519 key', 'Ed448 key']
     _other_names = [name for name in _key_names if name != 'EC key 1']
 
     def setUp(self):
@@ -300,3 +302,27 @@ class _TestPKCS11PublicKey(_CheckPKCS11Auth):
         PKCS11Lib.tokens[0].get_key('EC key 1').key_type = KeyType.DSA
 
         self._check_keys(self._other_names)
+
+    def test_eddsa_public_key_formats(self):
+        """Test the forms of EdDSA curves and public keys used by tokens"""
+
+        expected = [key.public_data for key in
+                    self._check_keys(self._key_names)]
+
+        for name, params in (('Ed25519 key', b'\x13\x0cedwards25519'),
+                             ('Ed448 key', b'\x13\x0aedwards448')):
+            key = PKCS11Lib.tokens[1].get_key(name)
+            key.set_public_attr(Attribute.EC_PARAMS, params)
+            key.set_public_attr(Attribute.EC_POINT,
+                                key[Attribute.EC_POINT][2:])
+
+        self.assertEqual([key.public_data for key in
+                          self._check_keys(self._key_names)], expected)
+
+    def test_unknown_eddsa_curve(self):
+        """Test skipping an EdDSA key with an unknown curve"""
+
+        key = PKCS11Lib.tokens[1].get_key('Ed448 key')
+        key.set_public_attr(Attribute.EC_PARAMS, b'\x13\x01x')
+
+        self._check_keys(self._key_names[:-1])

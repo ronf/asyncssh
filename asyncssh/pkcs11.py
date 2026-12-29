@@ -37,6 +37,7 @@ try:
 except (ImportError, ModuleNotFoundError): # pragma: no cover
     pkcs11_available = False
 
+from .asn1 import BitString, ObjectIdentifier, der_encode
 from .misc import BytesOrStr
 from .packet import MPInt, String
 from .public_key import KeyImportError, SSHCertificate, SSHKey, SSHKeyPair
@@ -49,9 +50,34 @@ _TokenID = Tuple[str, bytes]
 _SessionMap = Dict[_TokenID, 'SSHPKCS11Session']
 
 
+# Edwards curves can be identified by either a curve name or an OID
+_ed_curves = {b'\x13\x0cedwards25519': ('1.3.101.112', 32),
+              b'\x06\x03\x2b\x65\x70': ('1.3.101.112', 32),
+              b'\x13\x0aedwards448':   ('1.3.101.113', 57),
+              b'\x06\x03\x2b\x65\x71': ('1.3.101.113', 57)}
+
+
 if pkcs11_available:
-    encoders = {KeyType.RSA: encode_rsa_public_key,
-                KeyType.EC:  encode_ec_public_key}
+    def _encode_ed_public_key(key: PublicKey) -> bytes:
+        """Encode an EdDSA public key in PKCS#8 DER format"""
+
+        try:
+            oid, size = _ed_curves[key[Attribute.EC_PARAMS]]
+        except KeyError:
+            raise KeyImportError('Unknown EdDSA curve') from None
+
+        # Tokens can return either a raw key or a DER-encoded octet string
+        point = key[Attribute.EC_POINT]
+
+        if len(point) == size + 2 and point.startswith(bytes((0x04, size))):
+            point = point[2:]
+
+        return der_encode(((ObjectIdentifier(oid),), BitString(point)))
+
+
+    encoders = {KeyType.RSA:        encode_rsa_public_key,
+                KeyType.EC:         encode_ec_public_key,
+                KeyType.EC_EDWARDS: _encode_ed_public_key}
 
     mechanisms = {b'ssh-rsa':                Mechanism.SHA1_RSA_PKCS,
                   b'rsa-sha2-256':           Mechanism.SHA256_RSA_PKCS,
@@ -64,7 +90,12 @@ if pkcs11_available:
                   b'rsa2048-sha256':         Mechanism.SHA256_RSA_PKCS,
                   b'ecdsa-sha2-nistp256':    Mechanism.ECDSA_SHA256,
                   b'ecdsa-sha2-nistp384':    Mechanism.ECDSA_SHA384,
-                  b'ecdsa-sha2-nistp521':    Mechanism.ECDSA_SHA512}
+                  b'ecdsa-sha2-nistp521':    Mechanism.ECDSA_SHA512,
+                  b'ssh-ed25519':            Mechanism.EDDSA,
+                  b'ssh-ed448':              Mechanism.EDDSA}
+
+    # PKCS#11 requires parameters for Ed448: no pre-hashing or context
+    mechanism_params = {b'ssh-ed448': (False, None)}
 
 
     class SSHPKCS11KeyPair(SSHKeyPair):
@@ -105,7 +136,9 @@ if pkcs11_available:
                 sig_algorithm = sig_algorithm[7:]
 
             privkey = cast(SignMixin, self._privkey)
-            sig = privkey.sign(data, mechanism=mechanisms[sig_algorithm])
+            sig = privkey.sign(data, mechanism=mechanisms[sig_algorithm],
+                               mechanism_param=
+                                   mechanism_params.get(sig_algorithm))
 
             if self._privkey.key_type == KeyType.EC:
                 length = len(sig) // 2
@@ -275,6 +308,11 @@ if pkcs11_available:
            certificates from attached PKCS#11 security tokens. The PKCS#11
            provider must be specified, along with a user PIN if the
            tokens are set to require one.
+
+           RSA, ECDSA (NIST P-256, P-384, and P-521), Ed25519, and Ed448
+           keys are supported, when the token and provider support them.
+           Using Ed448 keys requires a version of python-pkcs11 newer than
+           0.7.0.
 
            By default, this function loads both private key handles
            and the X.509 certificates associated with them, allowing for

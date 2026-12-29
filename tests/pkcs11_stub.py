@@ -35,7 +35,8 @@ if pkcs11_available: # pragma: no branch
     _key_types = {'ssh-rsa':             KeyType.RSA,
                   'ecdsa-sha2-nistp256': KeyType.EC,
                   'ecdsa-sha2-nistp384': KeyType.EC,
-                  'ssh-ed25519':         KeyType.EC_EDWARDS}
+                  'ssh-ed25519':         KeyType.EC_EDWARDS,
+                  'ssh-ed448':           KeyType.EC_EDWARDS}
 
     _hash_algs = {Mechanism.SHA1_RSA_PKCS:   'sha1',
                   Mechanism.SHA224_RSA_PKCS: 'sha224',
@@ -44,7 +45,8 @@ if pkcs11_available: # pragma: no branch
                   Mechanism.SHA512_RSA_PKCS: 'sha512',
                   Mechanism.ECDSA_SHA256:    'sha256',
                   Mechanism.ECDSA_SHA384:    'sha384',
-                  Mechanism.ECDSA_SHA512:    'sha512'}
+                  Mechanism.ECDSA_SHA512:    'sha512',
+                  Mechanism.EDDSA:           ''}
 
 
 def _get_public_attrs(key, key_type):
@@ -87,6 +89,8 @@ class _PKCS11Key(_PKCS11PublicKey):
     def __init__(self, alg_name, key_type, key_label, key_id):
         self._priv = get_test_key(alg_name, key_id, comment=key_label)
 
+        self._is_ed448 = alg_name == 'ssh-ed448'
+
         super().__init__(key_type, key_label, key_id,
                          _get_public_attrs(self._priv, key_type))
 
@@ -115,8 +119,10 @@ class _PKCS11Key(_PKCS11PublicKey):
 
         return self._priv.convert_to_public()
 
-    def sign(self, data, mechanism):
+    def sign(self, data, mechanism, mechanism_param=None):
         """Sign a block of data with this key"""
+
+        assert mechanism_param == ((False, None) if self._is_ed448 else None)
 
         # pylint: disable-next=possibly-used-before-assignment
         sig = self._priv.sign_raw(data, _hash_algs[mechanism])
