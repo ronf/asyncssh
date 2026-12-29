@@ -192,7 +192,7 @@ if pkcs11_available:
                 key_attrs[Attribute.LABEL] = key_label
 
             if key_id is not None:
-                key_attrs[Attribute.OBJECT_ID] = key_id
+                key_attrs[Attribute.ID] = key_id
 
             cert_attrs: _AttrDict = {Attribute.CLASS: ObjectClass.CERTIFICATE}
 

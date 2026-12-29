@@ -121,7 +121,7 @@ class _PKCS11Session:
         """Return a list of PKCS#11 key or certificate objects"""
 
         label = attrs.get(Attribute.LABEL)
-        obj_id = attrs.get(Attribute.OBJECT_ID)
+        obj_id = attrs.get(Attribute.ID)
 
         # pylint: disable-next=possibly-used-before-assignment
         is_key = attrs[Attribute.CLASS] == ObjectClass.PRIVATE_KEY
