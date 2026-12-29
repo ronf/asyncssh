@@ -941,7 +941,7 @@ class SSHClientConfig(SSHConfig):
 
         try:
             self._set_tokens()
-            return self._expand_val(cmd, shell=True, env=False)
+            return self._expand_val(cmd, True, False)
         finally:
             self._tokens = tokens
             self._trusted_tokens = trusted_tokens
