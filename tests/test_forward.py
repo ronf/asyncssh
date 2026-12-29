@@ -855,6 +855,24 @@ class _TestTCPForwarding(_CheckForwarding):
             os.remove('.ssh/config')
 
     @asynctest
+    async def test_proxy_jump_nested(self):
+        """Test ProxyJump to a host which also uses ProxyJump"""
+
+        write_file('.ssh/config', 'Host target jump1 jump2\n'
+                   '  Hostname localhost\n'
+                   f'  Port {self._server_port}\n'
+                   'Host target\n'
+                   '  ProxyJump jump1\n'
+                   'Host jump1\n'
+                   '  ProxyJump jump2\n', 'w')
+
+        try:
+            async with self.connect(host='target', username='ckey'):
+                pass
+        finally:
+            os.remove('.ssh/config')
+
+    @asynctest
     async def test_ssh_connect_reverse_tunnel(self):
         """Test creating a tunneled reverse direction SSH connection"""
 

@@ -773,7 +773,9 @@ async def _open_tunnel(tunnels: _Tunnel, options: _Options,
 
                 raise
 
-            conn.set_tunnel(last_conn)
+            # The first hop may have already opened a tunnel of its own
+            if last_conn:
+                conn.set_tunnel(last_conn)
 
             if options.canonicalize_hostname != 'always':
                 options.canonicalize_hostname = False
