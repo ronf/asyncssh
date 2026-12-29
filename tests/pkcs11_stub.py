@@ -31,6 +31,7 @@ if pkcs11_available: # pragma: no branch
     import pkcs11
     from pkcs11 import Attribute, KeyType, Mechanism, ObjectClass
     from pkcs11.exceptions import AttributeTypeInvalid
+    from pkcs11.exceptions import PinIncorrect, UserNotLoggedIn
 
     _key_types = {'ssh-rsa':             KeyType.RSA,
                   'ecdsa-sha2-nistp256': KeyType.EC,
@@ -90,6 +91,8 @@ class _PKCS11Key(_PKCS11PublicKey):
         self._priv = get_test_key(alg_name, key_id, comment=key_label)
 
         self._is_ed448 = alg_name == 'ssh-ed448'
+        self._pin = None
+        self.pin_failures = 0
 
         super().__init__(key_type, key_label, key_id,
                          _get_public_attrs(self._priv, key_type))
@@ -102,6 +105,12 @@ class _PKCS11Key(_PKCS11PublicKey):
         self._attrs = {}
 
         return pubkey
+
+    def set_always_auth(self, pin):
+        """Require a PIN to be provided for every signature"""
+
+        self._attrs[Attribute.ALWAYS_AUTHENTICATE] = True
+        self._pin = pin
 
     def set_public_attr(self, attr, value):
         """Replace the value of a public key attribute"""
@@ -119,12 +128,21 @@ class _PKCS11Key(_PKCS11PublicKey):
 
         return self._priv.convert_to_public()
 
-    def sign(self, data, mechanism, mechanism_param=None):
+    def sign(self, data, mechanism, mechanism_param=None, **kwargs):
         """Sign a block of data with this key"""
+
+        # pylint: disable=possibly-used-before-assignment
+
+        if self._pin is None:
+            assert 'pin' not in kwargs
+        elif 'pin' not in kwargs:
+            raise UserNotLoggedIn
+        elif kwargs['pin'] != self._pin:
+            self.pin_failures += 1
+            raise PinIncorrect
 
         assert mechanism_param == ((False, None) if self._is_ed448 else None)
 
-        # pylint: disable-next=possibly-used-before-assignment
         sig = self._priv.sign_raw(data, _hash_algs[mechanism])
 
         if self.key_type == KeyType.EC:

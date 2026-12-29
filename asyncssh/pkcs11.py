@@ -30,6 +30,7 @@ try:
     from pkcs11 import Attribute, KeyType, Mechanism, ObjectClass
     from pkcs11 import PrivateKey, PublicKey, Token
     from pkcs11.exceptions import AttributeSensitive, AttributeTypeInvalid
+    from pkcs11.exceptions import PinIncorrect
     from pkcs11.types import SignMixin
     from pkcs11.util.rsa import encode_rsa_public_key
     from pkcs11.util.ec import encode_ec_public_key
@@ -113,6 +114,12 @@ if pkcs11_available:
             self._session = session
             self._privkey = privkey
 
+            try:
+                self._always_auth = \
+                    bool(privkey[Attribute.ALWAYS_AUTHENTICATE])
+            except (AttributeSensitive, AttributeTypeInvalid):
+                self._always_auth = False
+
             session.add_ref()
 
         def __copy__(self) -> 'SSHPKCS11KeyPair':
@@ -136,9 +143,21 @@ if pkcs11_available:
                 sig_algorithm = sig_algorithm[7:]
 
             privkey = cast(SignMixin, self._privkey)
-            sig = privkey.sign(data, mechanism=mechanisms[sig_algorithm],
-                               mechanism_param=
-                                   mechanism_params.get(sig_algorithm))
+            kwargs: Dict[str, object] = {}
+
+            # Some keys need the PIN to be provided for every signature
+            if self._always_auth and self._session.pin is not None:
+                kwargs['pin'] = self._session.pin
+
+            try:
+                sig = privkey.sign(data, mechanism=mechanisms[sig_algorithm],
+                                   mechanism_param=
+                                       mechanism_params.get(sig_algorithm),
+                                   **kwargs)
+            except PinIncorrect:
+                # Avoid locking the token if the PIN has been changed
+                self._session.pin = None
+                raise
 
             if self._privkey.key_type == KeyType.EC:
                 length = len(sig) // 2
@@ -160,6 +179,9 @@ if pkcs11_available:
             self._token_id = token_id
             self._session = token.open(user_pin=pin)
             self._refcount = 0
+
+            # Keep the PIN the token accepted, for keys which always need it
+            self.pin = pin
 
         def __enter__(self) -> 'SSHPKCS11Session':
             """Allow SSHPKCS11Session to be used as a context manager"""
@@ -311,8 +333,11 @@ if pkcs11_available:
 
            RSA, ECDSA (NIST P-256, P-384, and P-521), Ed25519, and Ed448
            keys are supported, when the token and provider support them.
-           Using Ed448 keys requires a version of python-pkcs11 newer than
-           0.7.0.
+           Using Ed448 keys and keys which need the PIN to be provided for
+           every signature, such as those in the digital signature slot of
+           a YubiKey, requires a version of python-pkcs11 newer than 0.7.0.
+           When a PIN is specified, it is kept in memory for as long as
+           keys from the token are in use.
 
            By default, this function loads both private key handles
            and the X.509 certificates associated with them, allowing for

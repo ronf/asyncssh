@@ -35,6 +35,7 @@ from .util import asynctest
 
 if pkcs11_available: # pragma: no branch
     from pkcs11 import Attribute, KeyType
+    from pkcs11.exceptions import PinIncorrect, UserNotLoggedIn
 
 
 class _CheckPKCS11Auth(ServerTestCase):
@@ -326,3 +327,45 @@ class _TestPKCS11PublicKey(_CheckPKCS11Auth):
         key.set_public_attr(Attribute.EC_PARAMS, b'\x13\x01x')
 
         self._check_keys(self._key_names[:-1])
+
+    @asynctest
+    async def test_always_authenticate(self):
+        """Test a key which needs the PIN for every signature"""
+
+        PKCS11Lib.tokens[0].get_key('EC key 1').set_always_auth('1234')
+
+        for _ in range(2):
+            async with self.connect(username='ckey', pkcs11_provider='xxx',
+                                    pkcs11_pin='1234',
+                                    signature_algs=['ecdsa-sha2-nistp256']):
+                pass
+
+    def test_always_authenticate_without_pin(self):
+        """Test a key which needs the PIN when no PIN was provided"""
+
+        PKCS11Lib.tokens[0].get_key('EC key 1').set_always_auth('1234')
+
+        key, = asyncssh.load_pkcs11_keys('xxx', key_label='EC key 1',
+                                         load_certs=False)
+
+        # pylint: disable-next=possibly-used-before-assignment
+        with self.assertRaises(UserNotLoggedIn):
+            key.sign(b'data')
+
+    def test_always_authenticate_pin_changed(self):
+        """Test that a PIN which is no longer valid is only tried once"""
+
+        priv = PKCS11Lib.tokens[0].get_key('EC key 1')
+        priv.set_always_auth('5678')
+
+        key, = asyncssh.load_pkcs11_keys('xxx', '1234', key_label='EC key 1',
+                                         load_certs=False)
+
+        # pylint: disable-next=possibly-used-before-assignment
+        with self.assertRaises(PinIncorrect):
+            key.sign(b'data')
+
+        with self.assertRaises(UserNotLoggedIn):
+            key.sign(b'data')
+
+        self.assertEqual(priv.pin_failures, 1)
