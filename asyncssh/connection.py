@@ -757,48 +757,40 @@ async def _open_tunnel(tunnels: _Tunnel, options: _Options,
     port: DefTuple[int]
 
     if isinstance(tunnels, str):
-        conn: Optional[SSHClientConnection] = None
         depth = _tunnel_depth.get()
 
         if depth >= _MAX_TUNNEL_DEPTH:
             raise ConfigParseError('Too many nested ProxyJump connections, '
                                    f'possible loop via {tunnels}')
 
-        for tunnel in tunnels.split(','):
-            if '@' in tunnel:
-                username, host = tunnel.rsplit('@', 1)
-            else:
-                username, host = (), tunnel
+        # Hops are listed in the order they're connected to, so connect to
+        # the last one, tunneling over any hops listed before it
+        prev_hops, sep, tunnel = tunnels.rpartition(',')
+        tunnel = tunnel.strip()
 
-            if ':' in host:
-                host, port_str = host.rsplit(':', 1)
-                port = int(port_str)
-            else:
-                port = ()
+        if '@' in tunnel:
+            username, host = tunnel.rsplit('@', 1)
+        else:
+            username, host = (), tunnel
 
-            last_conn = conn
-            token = _tunnel_depth.set(depth + 1)
+        if ':' in host:
+            host, port_str = host.rsplit(':', 1)
+            port = int(port_str)
+        else:
+            port = ()
 
-            try:
-                conn = await connect(host, port, username=username,
-                                     passphrase=options.passphrase,
-                                     tunnel=conn or (), config=config)
-            except BaseException:
-                # Closing the last hop also closes the hops before it
-                if last_conn:
-                    last_conn.close()
-                    await last_conn.wait_closed()
+        token = _tunnel_depth.set(depth + 1)
 
-                raise
-            finally:
-                _tunnel_depth.reset(token)
+        try:
+            conn = await connect(host, port, username=username,
+                                 passphrase=options.passphrase,
+                                 tunnel=prev_hops if sep else (),
+                                 config=config)
+        finally:
+            _tunnel_depth.reset(token)
 
-            # The first hop may have already opened a tunnel of its own
-            if last_conn:
-                conn.set_tunnel(last_conn)
-
-            if options.canonicalize_hostname != 'always':
-                options.canonicalize_hostname = False
+        if options.canonicalize_hostname != 'always':
+            options.canonicalize_hostname = False
 
         return conn
     else:

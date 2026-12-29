@@ -738,6 +738,77 @@ class _TestTCPForwarding(_CheckForwarding):
             asyncssh.ChannelOpenError)
 
     @asynctest
+    async def test_ssh_tunnel_later_hop_invalid_port(self):
+        """Test an invalid port in a later hop before connecting to any hops"""
+
+        hop = f'{self._server_addr}:{self._server_port}'
+
+        with patch.object(asyncssh.SSHClientConnection, '__init__',
+                          return_value=None) as init:
+            with self.assertRaises(ValueError):
+                await asyncssh.connect(self._server_addr, self._server_port,
+                                       tunnel=f'{hop},localhost:xxx')
+
+            init.assert_not_called()
+
+    @asynctest
+    async def test_ssh_tunnel_hop_order(self):
+        """Test tunnel hops being connected to in the order they're listed"""
+
+        hops = []
+        orig_create_connection = asyncssh.SSHClientConnection.create_connection
+
+        async def _record_hop(self, session_factory, host, port,
+                              *args, **kwargs):
+            hops.append((self.get_extra_info('username'),
+                         self.get_extra_info('port'), port))
+
+            return await orig_create_connection(self, session_factory,
+                                                host, port, *args, **kwargs)
+
+        servers = [await self.create_server(
+            _TCPConnectionServer, authorized_client_keys='authorized_keys')
+                for _ in range(3)]
+
+        port1, port2, port3 = (server.get_port() for server in servers)
+        target_port = self._server_port
+
+        chain = [('user1', port1, port2), ('ckey', port2, port3),
+                 ('user3', port3, target_port)]
+
+        try:
+            for config, sep, expected in (
+                    ('', ',', chain),
+                    ('', ' , ', chain),
+                    (f'  ProxyJump user2@localhost:{port2},'
+                     f'user3@localhost:{port3}\n', ',',
+                     [('user2', port2, port3), ('user3', port3, port1)] +
+                     chain)):
+                with self.subTest(config=config, sep=sep):
+                    write_file('.ssh/config', 'Host *\n'
+                               '  User ckey\n'
+                               'Host jump1\n'
+                               '  Hostname localhost\n' + config, 'w')
+
+                    tunnel = sep.join((f'user1@jump1:{port1}',
+                                       f'localhost:{port2}',
+                                       f'user3@localhost:{port3}'))
+
+                    hops.clear()
+
+                    with patch.object(asyncssh.SSHClientConnection,
+                                      'create_connection', _record_hop):
+                        async with self.connect(tunnel=tunnel):
+                            pass
+
+                    self.assertEqual(hops, expected)
+        finally:
+            for server in servers:
+                server.close()
+
+            os.remove('.ssh/config')
+
+    @asynctest
     async def test_ssh_tunnel_cancelled(self):
         """Test tunnel hops being closed when a connect is cancelled"""
 
