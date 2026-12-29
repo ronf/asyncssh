@@ -36,12 +36,12 @@ import tempfile
 import threading
 import time
 
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from functools import partial
 from pathlib import Path
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, AnyStr, Awaitable, Callable, Dict
-from typing import Generic, List, Mapping, Optional, Protocol, Sequence
+from typing import TYPE_CHECKING, Any, AnyStr, Awaitable, Callable, Deque
+from typing import Dict, Generic, List, Mapping, Optional, Protocol, Sequence
 from typing import Set, Tuple, Type, TypeVar, Union, cast, overload
 from typing_extensions import Self
 
@@ -243,6 +243,7 @@ _ClientHostKey = Union[SSHKeyPair, SSHKeySignKeyPair]
 _ClientKeysArg = Union[KeyListArg, KeyPairListArg]
 _CNAMEArg = DefTuple[Union[Sequence[str], Sequence[Tuple[str, str]]]]
 
+_DeferredPacket = Tuple[int, Sequence[bytes], Optional[SSHPacketLogger]]
 _GlobalRequest = Tuple[Optional[_PacketHandler], SSHPacket, bool]
 _GlobalRequestResult = Tuple[int, SSHPacket]
 _KeyOrCertOptions = Mapping[str, object]
@@ -278,8 +279,14 @@ _MAX_QUEUED_GLOBAL_REQUESTS = 256
 # Limit on requests held until an async auth_completed callback finishes
 _MAX_HELD_REQUESTS = 256
 
-# Limit on packets processed before letting other tasks run
+# Limit on packets processed or sent before letting other tasks run
 _MAX_CONSECUTIVE_PACKETS = 50
+
+# Limit on unsent data queued for a peer, matching OpenSSH
+_MAX_UNSENT_BYTES = 128*1024*1024   # 128 MiB
+
+# Approximate memory used by Python objects for each deferred packet
+_DEFERRED_PACKET_OVERHEAD = 256
 
 # Max banner and version line length and count
 _MAX_BANNER_LINES = 1024
@@ -531,6 +538,12 @@ class _SSHStartupLimiter:
                     del self._sources[source]
 
 
+def _get_deferred_size(args: Sequence[bytes]) -> int:
+    """Return the approximate memory used by a deferred packet"""
+
+    return sum(map(len, args)) + _DEFERRED_PACKET_OVERHEAD
+
+
 def _get_max_rekey_bytes(blocksize: int) -> Optional[int]:
     """Return the most bytes to encrypt with one key for a block size
 
@@ -686,6 +699,16 @@ async def _open_proxy(
 
             assert self._stdout is not None
             self._stdout.resume_reading()
+
+        def pause_writing(self) -> None:
+            """Pause writing data to this tunnel"""
+
+            self._conn.pause_writing()
+
+        def resume_writing(self) -> None:
+            """Resume writing data to this tunnel"""
+
+            self._conn.resume_writing()
 
         def abort(self) -> None:
             """Forcibly close this tunnel"""
@@ -1405,7 +1428,9 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         self._send_blocksize = 8
         self._compressor: Optional[Compressor] = None
         self._compress_after_auth = False
-        self._deferred_packets: List[Tuple[int, Sequence[bytes]]] = []
+        self._deferred_packets: Deque[_DeferredPacket] = deque()
+        self._deferred_bytes = 0
+        self._send_paused = self._send_yielded = False
 
         self._recv_handler = self._recv_version
         self._recv_yielded = False
@@ -1641,6 +1666,8 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         self._close_event.set()
 
         self._inpbuf = bytearray()
+        self._deferred_packets.clear()
+        self._deferred_bytes = 0
 
     def _claim_startup_slot(self) -> bool:
         """Claim a slot for a new unauthenticated connection"""
@@ -2027,12 +2054,15 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
     def pause_writing(self) -> None:
         """Handle a request from the transport to pause writing data"""
 
-        # Do nothing with this for now
+        self._send_paused = True
 
     def resume_writing(self) -> None:
         """Handle a request from the transport to resume writing data"""
 
-        # Do nothing with this for now
+        self._send_paused = False
+
+        if self._deferred_packets:
+            self._yield_send()
 
     def add_channel(self, chan: SSHChannel[AnyStr]) -> int:
         """Add a new channel, returning its channel number"""
@@ -2558,14 +2588,33 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
               pkttype > MSG_KEX_LAST) and not self._kex_complete) or
                 (pkttype == MSG_USERAUTH_BANNER and
                  not (self._auth_in_progress or self._auth_complete)) or
-                (pkttype > MSG_USERAUTH_LAST and not self._auth_complete)):
-            self._deferred_packets.append((pkttype, args))
-            return
+                (pkttype > MSG_USERAUTH_LAST and not self._auth_complete) or
+                ((pkttype in {MSG_UNIMPLEMENTED, MSG_DEBUG} or
+                  pkttype > MSG_USERAUTH_LAST) and
+                 (self._send_paused or self._send_yielded))):
+            self._defer_packet(pkttype, args, handler)
+        else:
+            self._send_packet(pkttype, args, handler)
+
+    def _defer_packet(self, pkttype: int, args: Sequence[bytes],
+                      handler: Optional[SSHPacketLogger]) -> None:
+        """Queue a packet which can't be sent yet"""
+
+        if self._transport:
+            self._deferred_packets.append((pkttype, args, handler))
+            self._deferred_bytes += _get_deferred_size(args)
+
+            if self._deferred_bytes > _MAX_UNSENT_BYTES:
+                self._force_close(ConnectionLost('Too much unsent data'))
+
+    def _send_packet(self, pkttype: int, args: Sequence[bytes],
+                     handler: Optional[SSHPacketLogger] = None) -> None:
+        """Encrypt and send an SSH packet"""
 
         # If we're encrypting and we have no data outstanding, insert an
         # ignore packet into the stream
         if self._send_encryption and pkttype > MSG_KEX_LAST:
-            self.send_packet(MSG_IGNORE, String(b''))
+            self._send_packet(MSG_IGNORE, (String(b''),))
 
         orig_payload = Byte(pkttype) + b''.join(args)
 
@@ -2614,13 +2663,55 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         handler.log_sent_packet(pkttype, seq, orig_payload)
 
     def _send_deferred_packets(self) -> None:
-        """Send packets deferred due to key exchange or auth"""
+        """Send deferred packets which can now be sent"""
 
-        deferred_packets = self._deferred_packets
-        self._deferred_packets = []
+        not_ready: List[_DeferredPacket] = []
+        count = 0
 
-        for pkttype, args in deferred_packets:
-            self.send_packet(pkttype, *args)
+        while self._deferred_packets and self._transport and \
+                not self._send_paused and not self._send_yielded:
+            # This can begin a new key exchange, leaving the rest deferred
+            self._check_rekey()
+
+            if not self._kex_complete:
+                break
+
+            if count == _MAX_CONSECUTIVE_PACKETS:
+                self._yield_send()
+                break
+
+            packet = self._deferred_packets.popleft()
+            pkttype, args, handler = packet
+
+            if not self._auth_complete and \
+                    (pkttype > MSG_USERAUTH_LAST or
+                     (pkttype == MSG_USERAUTH_BANNER and
+                      not self._auth_in_progress)):
+                not_ready.append(packet)
+            else:
+                self._deferred_bytes -= _get_deferred_size(args)
+                self._send_packet(pkttype, args, handler)
+                count += 1
+
+        self._deferred_packets.extendleft(reversed(not_ready))
+
+    def _yield_send(self) -> None:
+        """Let other tasks run before sending more deferred packets"""
+
+        if not self._send_yielded:
+            self._send_yielded = True
+            self._loop.call_soon(self._resume_send)
+
+    def _resume_send(self) -> None:
+        """Resume sending deferred packets after letting other tasks run"""
+
+        self._send_yielded = False
+
+        # pylint: disable=broad-exception-caught
+        try:
+            self._send_deferred_packets()
+        except Exception:
+            self.internal_error()
 
     def _send_disconnect(self, code: int, reason: str, lang: str) -> None:
         """Send a disconnect packet"""

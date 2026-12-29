@@ -2382,6 +2382,329 @@ class _TestConnection(ServerTestCase):
                             sender._recv_encryption is not encryptions[0] and
                             receiver._recv_encryption is not encryptions[1])
 
+    async def _check_unsent_limit(self, start_rekey):
+        """Check a connection closes with too much unsent data"""
+
+        server_conns = []
+        closed = asyncio.get_running_loop().create_future()
+
+        class _RecordingServer(Server):
+            """Server which records its connection and why it closed"""
+
+            def connection_made(self, conn):
+                """Record the server connection"""
+
+                super().connection_made(conn)
+                server_conns.append(conn)
+
+            def connection_lost(self, exc):
+                """Record why the connection closed"""
+
+                super().connection_lost(exc)
+                closed.set_result(exc)
+
+        async def send_messages(conn):
+            """Send messages until the connection is closed"""
+
+            while not closed.done():
+                for _ in range(10):
+                    conn.send_debug(32768*'x')
+
+                await asyncio.sleep(0)
+
+        async with self.listen(server_factory=_RecordingServer) as server:
+            async with self.connect(port=server.get_port()) as conn:
+                # pylint: disable=protected-access
+                conn._transport.pause_reading()
+
+                if start_rekey:
+                    server_conns[0]._send_kexinit()
+                    server_conns[0]._kexinit_sent = True
+
+                with patch('asyncssh.connection._MAX_UNSENT_BYTES', 1048576):
+                    await asyncio.wait_for(send_messages(server_conns[0]), 10)
+
+                conn.abort()
+
+        exc = closed.result()
+        self.assertIsInstance(exc, asyncssh.ConnectionLost)
+        self.assertEqual(exc.reason, 'Too much unsent data')
+
+    @asynctest
+    async def test_unsent_limit(self):
+        """Test closing a connection when a peer stops reading"""
+
+        await self._check_unsent_limit(False)
+
+    @asynctest
+    async def test_unsent_limit_rekey(self):
+        """Test closing a connection when a peer stalls a re-key"""
+
+        await self._check_unsent_limit(True)
+
+    async def _check_unsent_limit_client(self, **kwargs):
+        """Check a client connection closes with too much unsent data"""
+
+        class _RecordingServer(Server):
+            """Server which records its connection"""
+
+            def connection_made(self, conn):
+                """Record the server connection"""
+
+                super().connection_made(conn)
+                server_conns.append(conn)
+
+        class _RecordingClient(asyncssh.SSHClient):
+            """Client which records why its connection closed"""
+
+            def connection_lost(self, exc):
+                """Record why the connection closed"""
+
+                closed.set_result(exc)
+
+        async def send_messages(conn):
+            """Send messages until the connection is closed"""
+
+            while not closed.done():
+                for _ in range(10):
+                    conn.send_debug(32768*'x')
+
+                await asyncio.sleep(0)
+
+        server_conns: List[Any] = []
+        closed = asyncio.get_running_loop().create_future()
+
+        async with self.listen(server_factory=_RecordingServer) as server:
+            port = server.get_port()
+
+            if 'proxy_command' in kwargs:
+                kwargs['proxy_command'] = ('nc', self._server_addr, str(port))
+
+            async with self.connect(port=port, client_factory=_RecordingClient,
+                                    **kwargs) as conn:
+                # pylint: disable=protected-access
+                server_conns[0]._transport.pause_reading()
+
+                with patch('asyncssh.connection._MAX_UNSENT_BYTES', 1048576):
+                    await asyncio.wait_for(send_messages(conn), 10)
+
+            server_conns[0].abort()
+
+        exc = closed.result()
+        self.assertIsInstance(exc, asyncssh.ConnectionLost)
+        self.assertEqual(exc.reason, 'Too much unsent data')
+
+    @asynctest
+    async def test_unsent_limit_tunnel(self):
+        """Test closing a tunneled connection when a peer stops reading"""
+
+        async with self.connect() as conn:
+            await self._check_unsent_limit_client(tunnel=conn)
+
+    @unittest.skipUnless(nc_available, 'Netcat not available')
+    @asynctest
+    async def test_unsent_limit_proxy(self):
+        """Test closing a proxied connection when a peer stops reading"""
+
+        await self._check_unsent_limit_client(proxy_command=True)
+
+    @asynctest
+    async def test_unsent_limit_unimplemented(self):
+        """Test the unsent data limit applies to unimplemented replies"""
+
+        server_conns = []
+
+        class _RecordingServer(Server):
+            """Server which records its connection"""
+
+            def connection_made(self, conn):
+                """Record the server connection"""
+
+                super().connection_made(conn)
+                server_conns.append(conn)
+
+        async with self.listen(server_factory=_RecordingServer) as server:
+            async with self.connect(port=server.get_port()) as conn:
+                # pylint: disable=protected-access
+                server_conn = server_conns[0]
+                server_conn.pause_writing()
+
+                with patch('asyncssh.connection._MAX_UNSENT_BYTES', 65536):
+                    for _ in range(500):
+                        conn.send_packet(MSG_USERAUTH_FIRST + 142)
+
+                    await asyncio.wait_for(server_conn.wait_closed(), 10)
+
+    async def _check_deferred_order(self, rekey_bytes):
+        """Check deferred packets are sent in order and in batches"""
+
+        loop = asyncio.get_running_loop()
+        done = loop.create_future()
+        loop_passes = 0
+        messages: List[str] = []
+        sent: List[int] = []
+        kexinits: List[int] = []
+
+        class _DebugServer(Server):
+            """Server which records debug messages"""
+
+            def debug_msg_received(self, msg, lang, always_display):
+                """Record a debug message"""
+
+                messages.append(msg)
+
+                if len(messages) == 501:
+                    done.set_result(None)
+
+        def send_packet(pkttype, *args):
+            """Record which event loop pass messages were sent in"""
+
+            if pkttype == MSG_DEBUG:
+                sent.append(loop_passes)
+            elif pkttype == MSG_KEXINIT:
+                kexinits.append(len(sent))
+
+            orig_send_packet(pkttype, *args)
+
+        def count_passes():
+            """Count passes of the event loop"""
+
+            nonlocal loop_passes
+
+            loop_passes += 1
+
+            if not done.done():
+                loop.call_soon(count_passes)
+
+        async with self.listen(server_factory=_DebugServer) as server:
+            async with self.connect(port=server.get_port(),
+                                    rekey_bytes=rekey_bytes) as conn:
+                # pylint: disable=protected-access
+                orig_send_packet = conn._send_packet
+
+                with patch.object(conn, '_send_packet', send_packet):
+                    # Queue messages as if a key exchange was in progress
+                    conn._kex_complete = False
+
+                    for i in range(500):
+                        conn.send_debug(str(i))
+
+                    self.assertEqual(sent, [])
+
+                    loop.call_soon(count_passes)
+
+                    conn._kex_complete = True
+                    conn._send_deferred_packets()
+
+                    # This needs to wait for the messages already queued
+                    conn.send_debug('500')
+
+                    await asyncio.wait_for(done, 10)
+
+                self.assertEqual(conn._deferred_bytes, 0)
+
+        self.assertEqual(messages, [str(i) for i in range(501)])
+        self.assertLessEqual(max(Counter(sent).values()), 50)
+
+        return kexinits
+
+    @asynctest
+    async def test_deferred_order(self):
+        """Test sending packets deferred by a key exchange"""
+
+        kexinits = await self._check_deferred_order(1024*1024*1024)
+        self.assertEqual(kexinits, [])
+
+    @asynctest
+    async def test_deferred_order_rekey(self):
+        """Test key exchanges starting while deferred packets are sent"""
+
+        kexinits = await self._check_deferred_order(4096)
+        self.assertGreater(len(kexinits), 1)
+
+    @asynctest
+    async def test_deferred_error(self):
+        """Test an error when sending deferred packets"""
+
+        async with self.connect() as conn:
+            # pylint: disable=protected-access
+            conn.pause_writing()
+            conn.send_debug('deferred')
+
+            with patch.object(conn, '_send_packet',
+                              side_effect=asyncssh.ProtocolError('error')):
+                conn.resume_writing()
+                await asyncio.wait_for(conn.wait_closed(), 10)
+
+    @asynctest
+    async def test_auth_while_deferred(self):
+        """Test auth isn't blocked by deferred packets"""
+
+        class _PausedServer(Server):
+            """Server which can't send all of its data during auth"""
+
+            def begin_auth(self, username):
+                """Pause writing and queue a message"""
+
+                server_conns.append(self._conn)
+                self._conn.pause_writing()
+                self._conn.send_debug('deferred')
+                return super().begin_auth(username)
+
+        class _DebugClient(asyncssh.SSHClient):
+            """Client which records debug messages"""
+
+            def debug_msg_received(self, msg, lang, always_display):
+                """Record a debug message"""
+
+                received.set_result(msg)
+
+        server_conns: List[Any] = []
+        received = asyncio.get_running_loop().create_future()
+
+        async with self.listen(server_factory=_PausedServer) as server:
+            async with self.connect(port=server.get_port(),
+                                    client_factory=_DebugClient):
+                self.assertFalse(received.done())
+
+                server_conns[0].resume_writing()
+
+                self.assertEqual(await asyncio.wait_for(received, 10),
+                                 'deferred')
+
+    @asynctest
+    async def test_resume_writing(self):
+        """Test data held while a peer isn't reading is sent in order"""
+
+        async def handle_client(process):
+            """Send small and large writes after the peer stops reading"""
+
+            await process.stdin.readline()
+
+            for i in range(2000):
+                process.stdout.write(b'%d\n' % i)
+
+            process.stdout.write(large)
+            process.exit(0)
+
+        large = os.urandom(1024*1024)
+        expected = b''.join(b'%d\n' % i for i in range(2000)) + large
+
+        async with self.listen(process_factory=handle_client,
+                               encoding=None) as server:
+            async with self.connect(port=server.get_port()) as conn:
+                # pylint: disable=protected-access
+                async with conn.create_process(encoding=None) as process:
+                    process.stdin.write(b'\n')
+                    conn._transport.pause_reading()
+                    await asyncio.sleep(0.2)
+                    conn._transport.resume_reading()
+
+                    result = await process.wait()
+
+        self.assertEqual(result.stdout, expected)
+        self.assertEqual(result.exit_status, 0)
+
     @asynctest
     async def test_yield_receiving(self):
         """Test other tasks can run while many packets are received"""
