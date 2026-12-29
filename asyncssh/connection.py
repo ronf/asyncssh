@@ -21,6 +21,7 @@
 """SSH connection handlers"""
 
 import asyncio
+import contextvars
 import copy
 import functools
 import getpass
@@ -65,7 +66,8 @@ from .compression import Compressor, Decompressor, get_compression_algs
 from .compression import get_default_compression_algs, get_compression_params
 from .compression import get_compressor, get_decompressor
 
-from .config import ConfigPaths, SSHConfig, SSHClientConfig, SSHServerConfig
+from .config import ConfigParseError, ConfigPaths
+from .config import SSHConfig, SSHClientConfig, SSHServerConfig
 
 from .constants import DEFAULT_LANG, DEFAULT_PORT
 from .constants import DISC_BY_APPLICATION
@@ -275,6 +277,9 @@ _NOT_ALLOWED_DURING_KEX = {MSG_SERVICE_REQUEST, MSG_SERVICE_ACCEPT,
 
 # Limit on global requests queued while an earlier request completes
 _MAX_QUEUED_GLOBAL_REQUESTS = 256
+
+# Limit on nested ProxyJump connections, matching OpenSSH
+_MAX_TUNNEL_DEPTH = 32
 
 # Limit on requests held until an async auth_completed callback finishes
 _MAX_HELD_REQUESTS = 256
@@ -736,6 +741,11 @@ async def _open_proxy(
     return conn
 
 
+# Number of ProxyJump connections the current one is nested in
+_tunnel_depth: 'contextvars.ContextVar[int]' = \
+    contextvars.ContextVar('_tunnel_depth', default=0)
+
+
 async def _open_tunnel(tunnels: _Tunnel, options: _Options,
                        config: DefTuple[ConfigPaths]) -> \
         Optional['SSHClientConnection']:
@@ -746,6 +756,11 @@ async def _open_tunnel(tunnels: _Tunnel, options: _Options,
 
     if isinstance(tunnels, str):
         conn: Optional[SSHClientConnection] = None
+        depth = _tunnel_depth.get()
+
+        if depth >= _MAX_TUNNEL_DEPTH:
+            raise ConfigParseError('Too many nested ProxyJump connections, '
+                                   f'possible loop via {tunnels}')
 
         for tunnel in tunnels.split(','):
             if '@' in tunnel:
@@ -760,6 +775,7 @@ async def _open_tunnel(tunnels: _Tunnel, options: _Options,
                 port = ()
 
             last_conn = conn
+            token = _tunnel_depth.set(depth + 1)
 
             try:
                 conn = await connect(host, port, username=username,
@@ -772,6 +788,8 @@ async def _open_tunnel(tunnels: _Tunnel, options: _Options,
                     await last_conn.wait_closed()
 
                 raise
+            finally:
+                _tunnel_depth.reset(token)
 
             # The first hop may have already opened a tunnel of its own
             if last_conn:

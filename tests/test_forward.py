@@ -869,8 +869,28 @@ class _TestTCPForwarding(_CheckForwarding):
         try:
             async with self.connect(host='target', username='ckey'):
                 pass
+
+            with patch('asyncssh.connection._MAX_TUNNEL_DEPTH', 1):
+                with self.assertRaises(asyncssh.ConfigParseError):
+                    await self.connect(host='target', username='ckey')
         finally:
             os.remove('.ssh/config')
+
+    @asynctest
+    async def test_proxy_jump_loop(self):
+        """Test hosts which use ProxyJump to connect through each other"""
+
+        for config in ('Host *\n  ProxyJump jump\n',
+                       'Host target\n  ProxyJump jump\n'
+                       'Host jump\n  ProxyJump target\n'):
+            with self.subTest(config=config):
+                write_file('.ssh/config', config, 'w')
+
+                try:
+                    with self.assertRaises(asyncssh.ConfigParseError):
+                        await self.connect(host='target', username='ckey')
+                finally:
+                    os.remove('.ssh/config')
 
     @asynctest
     async def test_ssh_connect_reverse_tunnel(self):
