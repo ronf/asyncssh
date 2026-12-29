@@ -284,18 +284,22 @@ class SSHConfig:
             raise ConfigParseError('Invalid environment expansion: ' +
                                    var) from None
 
-    def _expand_val(self, value: str, shell: bool = False) -> str:
+    def _expand_val(self, value: str, check_shell_unsafe: bool = False,
+                    expand_env: bool = True) -> str:
         """Perform percent token and environment expansion on a string
 
            Both kinds of expansion are done in a single pass, so values
            which are substituted in are never expanded again.
 
-           If shell is set, the result is a command which might be
-           parsed by a shell, so host and user names which begin with
-           '-' or contain unsafe characters are rejected, as are ports
+           If check_shell_unsafe is set, the result is a command which
+           might be parsed by a shell, so host and user names which begin
+           with '-' or contain unsafe characters are rejected, as are ports
            which aren't numeric. As in OpenSSH, the local username and
            names which are set literally in a config file are trusted
            and not checked.
+
+           If expand_env is cleared, environment variable references are
+           left unchanged for a shell to expand.
 
         """
 
@@ -305,7 +309,8 @@ class SSHConfig:
             if token is not None:
                 result = self._expand_token(token)
 
-                if shell and token not in self._trusted_tokens:
+                if check_shell_unsafe and \
+                        token not in self._trusted_tokens:
                     pattern = self._shell_unsafe.get(token)
 
                     if pattern and (pattern.search(result) or
@@ -314,10 +319,17 @@ class SSHConfig:
                             f'Unsafe %{token} substitution in command')
 
                 return result
-            else:
+            elif expand_env:
                 return self._expand_env(var)
+            else:
+                return match.group(0)
 
         return _expand_pattern.sub(_expand, value)
+
+    def _expand_exec(self, cmd: str) -> str:
+        """Return a match exec command with tokens expanded, if supported"""
+
+        return cmd
 
     def _include(self, option: str, args: List[str]) -> None:
         """Read config from a list of other config files"""
@@ -406,7 +418,7 @@ class SSHConfig:
 
                 if matching:
                     if match == 'exec':
-                        result = _exec(arg)
+                        result = _exec(self._expand_exec(arg))
                     elif match in ('address', 'localaddress'):
                         ip = ip_address(cast(str, match_val)) \
                             if match_val else None
@@ -921,6 +933,20 @@ class SSHClientConfig(SSHConfig):
 
         if option not in self._options:
             self._options[option] = value
+
+    def _expand_exec(self, cmd: str) -> str:
+        """Expand percent tokens in a match exec command"""
+
+        tokens = self._tokens.copy()
+        trusted_tokens = self._trusted_tokens.copy()
+
+        try:
+            self._set_tokens()
+            return self._expand_val(cmd, check_shell_unsafe=True,
+                                    expand_env=False)
+        finally:
+            self._tokens = tokens
+            self._trusted_tokens = trusted_tokens
 
     def _set_tokens(self) -> None:
         """Set the tokens available for percent expansion"""

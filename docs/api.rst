@@ -1833,8 +1833,13 @@ These expansions are available in the values of the following config options:
   | ProxyCommand
   | RemoteCommand
 
-In ProxyCommand and RemoteCommand, the values substituted for some of
-these tokens are checked, and an error is raised if they are unsafe:
+Tokens are also expanded in the commands of "Match exec" criteria in
+client configs, but environment variables are left for the shell to
+expand. A literal '%' in such a command must be written as '%%'. Tokens
+in "Match exec" are not expanded in server configs.
+
+In ProxyCommand, RemoteCommand, and Match exec, the values substituted for
+some of these tokens are checked, and an error is raised if they are unsafe:
 
   * The values of %h and %n can contain only letters, digits, and the
     characters '.', '_', '-', ':', '%', '/', '+', '@', and '='. They can't

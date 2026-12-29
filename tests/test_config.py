@@ -432,6 +432,62 @@ class _TestClientConfig(_TestConfig):
         self._test_time_interval('ConnectTimeout')
         self._test_time_interval('ServerAliveInterval')
 
+    def _match_exec(self, command, result=True, **kwargs):
+        """Parse a match exec config and return the command that was run"""
+
+        with patch('asyncssh.config._exec', return_value=result) as mock_exec:
+            config = self._parse_config(f'Match exec "{command}"\n'
+                                        'Port 2222', **kwargs)
+
+        return config, mock_exec
+
+    def test_match_exec_tokens(self):
+        """Test that tokens are expanded in a match exec command"""
+
+        config, mock_exec = self._match_exec('echo %h %n %p %r', host='host')
+        mock_exec.assert_called_once_with('echo host host 22 user')
+        self.assertEqual(config.get('Port'), 2222)
+
+        with patch('asyncssh.config._exec', return_value=False) as mock_exec:
+            config = self._parse_config(
+                'Hostname example.com\nUser bob\n'
+                'Match exec "echo %h %n %p %r"\nPort 2222', host='host')
+
+        mock_exec.assert_called_once_with('echo example.com host 22 bob')
+        self.assertIsNone(config.get('Port'))
+
+    def test_match_exec_env_unchanged(self):
+        """Test that environment variables are left for the shell"""
+
+        _, mock_exec = self._match_exec('echo $AKTEST_VAR ${AKTEST_VAR}')
+        mock_exec.assert_called_once_with('echo $AKTEST_VAR ${AKTEST_VAR}')
+
+    def test_match_exec_literal_percent(self):
+        """Test a literal percent in a match exec command"""
+
+        _, mock_exec = self._match_exec('echo %%h')
+        mock_exec.assert_called_once_with('echo %h')
+
+    def test_match_exec_unsafe_tokens(self):
+        """Test unsafe names are rejected in a match exec command"""
+
+        for command, kwargs in (('%h', {'host': 'x;id'}),
+                                ('%n', {'host': '-oX'}),
+                                ('%r', {'user': 'u|id'})):
+            with patch('asyncssh.config._exec') as mock_exec:
+                with self.assertRaises(asyncssh.ConfigParseError):
+                    self._parse_config(f'Match exec "echo {command}"\n'
+                                       'Port 2222', **kwargs)
+
+            mock_exec.assert_not_called()
+
+    def test_match_exec_restores_tokens(self):
+        """Test tokens not valid in later options after a match exec"""
+
+        with patch('asyncssh.config._exec', return_value=True):
+            with self.assertRaises(asyncssh.ConfigParseError):
+                self._parse_config('Match exec "true %h"\nHostname %p')
+
     def test_set_string_none(self):
         """Test string config option"""
 
@@ -1284,6 +1340,16 @@ class _TestServerConfig(_TestConfig):
 
         with self.assertRaises(asyncssh.ConfigParseError):
             self._parse_config('SetEnv A=1 B')
+
+    def test_match_exec_no_token_expansion(self):
+        """Test that tokens aren't expanded in a server match exec"""
+
+        with patch('asyncssh.config._exec', return_value=True) as mock_exec:
+            config = self._parse_config('Match exec "echo %u"\n'
+                                        'LoginGraceTime 5', user='bob')
+
+        mock_exec.assert_called_once_with('echo %u')
+        self.assertEqual(config.get('LoginGraceTime'), 5)
 
     def test_unsafe_user(self):
         """Test unsafe characters in username"""
