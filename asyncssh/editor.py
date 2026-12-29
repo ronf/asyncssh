@@ -401,10 +401,24 @@ class SSHLineEditor:
         self._work = 0
         self._work_reset_pending = False
 
+        if self._chan.is_closing():
+            return
+
+        self._finish_draw()
+
         if self._new_width is not None:
             width = self._new_width
             self._new_width = None
             self.set_width(width)
+
+        self._flush_output()
+
+    def _flush_output(self) -> None:
+        """Send any output which was generated"""
+
+        if self._outbuf:
+            self._chan.write(''.join(self._outbuf))
+            self._outbuf.clear()
 
     def _resume_input(self, data: str, datatype: DataType) -> None:
         """Process input left over from a previous event loop pass"""
@@ -439,6 +453,8 @@ class SSHLineEditor:
                 self._output(self._line[pos:new_pos], pos)
                 column = self._cursor
                 self._output(self._line[new_pos:], new_pos)
+
+                self._work += len(self._early_wrap)
 
                 line_len = len(self._line)
                 self._early_wrap = {wrap_pos for wrap_pos in self._early_wrap
@@ -734,6 +750,7 @@ class SSHLineEditor:
             self._new_width = width
             return
 
+        self._finish_draw()
         self._reset_pending()
 
         self._width = width or _DEFAULT_WIDTH
@@ -788,9 +805,7 @@ class SSHLineEditor:
             self._finish_draw()
             self._bell_rung = False
 
-            if self._outbuf:
-                self._chan.write(''.join(self._outbuf))
-                self._outbuf.clear()
+            self._flush_output()
 
             data = data[idx:]
 
@@ -827,7 +842,12 @@ class SSHLineEditor:
 
         self._start_column = self._cursor
         self._end_column = self._cursor
-        self._draw_input()
+
+        # If there's a lot of output, wait to draw the input until after it
+        if self._check_work():
+            self._draw_input()
+        else:
+            self._draw_pending = True
 
         self._chan.write(''.join(self._outbuf))
         self._outbuf.clear()

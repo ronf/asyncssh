@@ -20,6 +20,7 @@
 
 """Unit tests for AsyncSSH line editor"""
 
+import asyncio
 from typing import Any, List
 from unittest.mock import patch
 
@@ -138,6 +139,19 @@ async def _handle_full_prompt(stdin, stdout, _stderr):
     stdout.write(79*'>')
     stdout.write(await stdin.readline())
     stdout.close()
+
+
+async def _handle_lines(process):
+    """Send output for each line of input"""
+
+    while not process.stdin.at_eof():
+        try:
+            if await process.stdin.readline():
+                process.stdout.write('ok\n')
+        except asyncssh.TerminalSizeChanged:
+            pass
+
+    process.exit(0)
 
 
 async def _handle_first_line(process):
@@ -482,6 +496,24 @@ class _TestEditor(_CheckEditor):
                     self.assertTrue(output_data.endswith(
                         '>>>' + expected_line + '\r\n'))
                     self.assertLess(len(output_data), 100000)
+
+    @asynctest
+    async def test_repeated_erase_wide(self):
+        """Test erasing many times with wide characters which wrap early"""
+
+        with track_calls('asyncssh.editor.SSHLineEditor.'
+                         '_clear_to_end') as cleared:
+            async with self.connect() as conn:
+                process = await conn.create_process(term_type='ansi',
+                                                    term_size=(3, 24))
+
+                process.stdin.write(1000*'\u4e2d' + 8000*'\x0b' + '\n')
+                process.stdin.write_eof()
+
+                output_data = (await process.wait()).stdout
+
+        self.assertTrue(output_data.endswith('>>>' + 1000*'\u4e2d' + '\r\n'))
+        self.assertLess(len(cleared), 200)
 
     @asynctest
     async def test_split_input(self):
@@ -922,3 +954,73 @@ class _TestEditorLineModeCallback(ServerTestCase):
             result = await process.wait()
 
         self.assertEqual(result.stderr, "'abc\\n'\n'def\\x08'\n")
+
+
+class _TestEditorOutput(ServerTestCase):
+    """Unit tests for AsyncSSH line editor with a lot of output"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server for the tests to use"""
+
+        return await cls.create_server(process_factory=_handle_lines)
+
+    async def _check_output(self, change_width):
+        """Check an unfinished line is drawn after output is sent"""
+
+        line = 1000*'*'
+
+        for term_type in ('ansi', 'dumb'):
+            with self.subTest(term_type=term_type):
+                async with self.connect() as conn:
+                    process = await conn.create_process(term_type=term_type)
+
+                    process.stdin.write(2000*'\n' + line)
+
+                    if change_width:
+                        process.change_terminal_size(40, 24)
+
+                    output = ''
+                    expected = 'ok\r\n' + (line if term_type == 'ansi' else
+                                           ('*' * 39 if change_width
+                                            else '*' * 79))
+
+                    while output.count('ok') < 2000 or \
+                            expected not in output[output.rfind('ok'):]:
+                        output += await asyncio.wait_for(
+                            process.stdout.read(65536), 10)
+
+                    self.assertLess(len(output), 200000)
+
+                    process.stdin.write('\n')
+                    process.stdin.write_eof()
+
+                    result = await process.wait()
+                    self.assertTrue(result.stdout.endswith('ok\r\n'))
+
+    @asynctest
+    async def test_repeated_output(self):
+        """Test a lot of output with an unfinished input line"""
+
+        await self._check_output(False)
+
+    @asynctest
+    async def test_repeated_output_change_width(self):
+        """Test changing the width with a lot of output"""
+
+        await self._check_output(True)
+
+    @asynctest
+    async def test_close_with_draw_pending(self):
+        """Test a channel closing before the input line is drawn again"""
+
+        with patch('asyncssh.editor._MAX_INPUT_WORK', 5):
+            async with self.connect() as conn:
+                process = await conn.create_process(term_type='ansi')
+
+                process.stdin.write('abc\nabcdef')
+                process.stdin.write_eof()
+
+                result = await process.wait()
+
+        self.assertEqual(result.exit_status, 0)
