@@ -40,6 +40,7 @@ from asyncssh.forward import SSHForwarder, SSHLocalForwarder
 from asyncssh.forward import SSHLocalPathForwarder, SSHLocalPortForwarder
 from asyncssh.forward import forward_tracked_remote_port
 from asyncssh.listener import _bind_tcp_local_listeners
+from asyncssh.listener import create_unix_forward_listener
 from asyncssh.misc import maybe_wait_closed, write_file
 from asyncssh.packet import String, UInt32
 from asyncssh.public_key import CERT_TYPE_USER
@@ -2277,6 +2278,74 @@ class _TestUNIXForwarding(_CheckForwarding):
         async with self.connect() as conn:
             async with conn.forward_local_path('local', '/echo'):
                 await self._check_local_unix_connection('local')
+
+        try_remove('local')
+
+    async def _check_replace_listener(self, path, count, coro_func):
+        """Check listeners are closed when their path is used again"""
+
+        async def create_listener(*args):
+            """Record the listeners which are created"""
+
+            listener = await create_unix_forward_listener(*args)
+            listeners.append(listener)
+            return listener
+
+        def get_serving():
+            """Return which listeners are still open"""
+
+            # pylint: disable=protected-access
+            return [any(server.is_serving() for server in listener._servers)
+                    for listener in listeners]
+
+        listeners: List[Any] = []
+
+        with patch('asyncssh.connection.create_unix_forward_listener',
+                   create_listener):
+            async with self.connect() as conn:
+                await coro_func(conn)
+
+                self.assertEqual(get_serving(), (count-1)*[False] + [True])
+                await self._check_local_unix_connection(path)
+
+            await wait_for_condition(lambda: not any(get_serving()))
+
+        try_remove(path)
+
+    @asynctest
+    async def test_replace_local_path(self):
+        """Test forwarding the same local path more than once"""
+
+        async def forward_paths(conn):
+            """Forward the same path one at a time and then all at once"""
+
+            prev = await conn.forward_local_path('local', '/echo')
+            await conn.forward_local_path('local', '/echo')
+
+            # Closing a replaced listener shouldn't affect the current one
+            prev.close()
+
+            await asyncio.gather(*(conn.forward_local_path('local', '/echo')
+                                   for _ in range(3)))
+
+        await self._check_replace_listener('local', 5, forward_paths)
+
+    @asynctest
+    async def test_replace_remote_path(self):
+        """Test forwarding the same remote path more than once"""
+
+        async def forward_paths(conn):
+            """Request forwarding of the same path"""
+
+            for _ in range(3):
+                await conn.forward_remote_path('echo', 'local')
+
+        server = await cast(Any, asyncio).start_unix_server(echo, 'local')
+
+        await self._check_replace_listener('echo', 3, forward_paths)
+
+        server.close()
+        await server.wait_closed()
 
         try_remove('local')
 

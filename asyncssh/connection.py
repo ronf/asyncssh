@@ -4372,6 +4372,13 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
             listener.close()
             raise ConnectionLost('SSH connection closed')
 
+        # Opening a listener on a UNIX path which is already in use on this
+        # connection replaces the previous one, so make sure it's closed
+        prev_listener = self._local_listeners.pop(listen_key, None)
+
+        if prev_listener and prev_listener is not listener:
+            prev_listener.close()
+
         self._local_listeners[listen_key] = listener
 
     def close_forward_listener(self, listen_key: ListenKey) -> None:
@@ -8040,7 +8047,7 @@ class SSHServerConnection(SSHConnection):
         self.logger.info('Created TCP listener on %s',
                          (listen_host, listen_port))
 
-        self._local_listeners[listen_host, listen_port] = listener
+        self._add_local_listener((listen_host, listen_port), listener)
         self._report_global_response(result)
 
     def _process_cancel_tcpip_forward_global_request(
@@ -8185,7 +8192,7 @@ class SSHServerConnection(SSHConnection):
 
         self.logger.info('Created UNIX listener on %s', listen_path)
 
-        self._local_listeners[listen_path] = listener
+        self._add_local_listener(listen_path, listener)
         self._report_global_response(True)
 
     def _process_cancel_streamlocal_forward_at_openssh_dot_com_global_request(
