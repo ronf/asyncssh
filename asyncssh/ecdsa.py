@@ -331,10 +331,10 @@ for _curve_id, _oid_str in _curves:
     _alg_oid_map[_oid] = _curve_id
 
 
-def register_algorithms() -> None:
-    """Register ECDSA public key and certificate algorithms"""
+def register_algorithms(*curves: bytes) -> None:
+    """Register ECDSA public key and certificate algorithms for some curves"""
 
-    for curve_id, _ in _curves:
+    for curve_id in curves:
         algorithm = b'ecdsa-sha2-' + curve_id
         cert_algorithm = algorithm + b'-cert-v01@openssh.com'
         x509_algorithm = b'x509v3-' + algorithm

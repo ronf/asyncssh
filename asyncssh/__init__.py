@@ -124,7 +124,11 @@ from .subprocess import SSHSubprocessProtocol, SSHSubprocessTransport
 # Register public key and key exchange algorithms, in order of preference
 for _module_name, *_args in (('hybrid',), ('sk_ecdsa', 'nistp384'),
                              ('sk_eddsa',), ('sk_ecdsa', 'nistp256'),
-                             ('eddsa',), ('ecdsa',), ('rsa',), ('dsa',),
+                             ('eddsa', 'ed448'),
+                             ('ecdsa', b'nistp384', b'nistp521'),
+                             ('eddsa', 'ed25519'),
+                             ('ecdsa', b'nistp256', b'1.3.132.0.10'),
+                             ('rsa',), ('dsa',),
                              ('kex_dh',), ('kex_rsa',)):
     _module = importlib.import_module('.' + _module_name, __name__)
     _module.register_algorithms(*_args)

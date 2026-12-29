@@ -20,7 +20,7 @@
 
 """EdDSA public key encryption handler"""
 
-from typing import Optional, Tuple, cast
+from typing import Optional, Tuple, Type, cast
 
 from .asn1 import ASN1DecodeError, ObjectIdentifier, der_encode, der_decode
 from .crypto import EdDSAPrivateKey, EdDSAPublicKey
@@ -122,25 +122,24 @@ class _Ed448Key(_EdKey):
     all_sig_algorithms = set(sig_algorithms)
 
 
-def register_algorithms() -> None:
-    """Register EdDSA public key and certificate algorithms"""
+def register_algorithms(curve: str) -> None:
+    """Register EdDSA public key and certificate algorithms for a curve"""
 
-    if ed25519_available: # pragma: no branch
-        register_public_key_alg(b'ssh-ed25519', _Ed25519Key, True)
+    handler: Type[_EdKey]
 
-        register_certificate_alg(1, b'ssh-ed25519',
-                                 b'ssh-ed25519-cert-v01@openssh.com',
-                                 _Ed25519Key, SSHOpenSSHCertificateV01, True)
+    if curve == 'ed448':
+        available, handler = ed448_available, _Ed448Key
+    else:
+        available, handler = ed25519_available, _Ed25519Key
 
-        for alg in _Ed25519Key.x509_algorithms:
-            register_x509_certificate_alg(alg, True)
+    if available: # pragma: no branch
+        algorithm = handler.algorithm
 
-    if ed448_available: # pragma: no branch
-        register_public_key_alg(b'ssh-ed448', _Ed448Key, True)
+        register_public_key_alg(algorithm, handler, True)
 
-        register_certificate_alg(1, b'ssh-ed448',
-                                 b'ssh-ed448-cert-v01@openssh.com',
-                                 _Ed448Key, SSHOpenSSHCertificateV01, True)
+        register_certificate_alg(1, algorithm,
+                                 algorithm + b'-cert-v01@openssh.com',
+                                 handler, SSHOpenSSHCertificateV01, True)
 
-        for alg in _Ed448Key.x509_algorithms:
+        for alg in handler.x509_algorithms:
             register_x509_certificate_alg(alg, True)

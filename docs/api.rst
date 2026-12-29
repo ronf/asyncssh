@@ -2325,10 +2325,10 @@ by AsyncSSH:
   | mlkem768nistp256-sha256
   | sntrup761x25519-sha512
   | sntrup761x25519-sha512\@openssh.com
-  | gss-curve25519-sha256
   | gss-curve448-sha512
-  | gss-nistp521-sha512
   | gss-nistp384-sha384
+  | gss-nistp521-sha512
+  | gss-curve25519-sha256
   | gss-nistp256-sha256
   | gss-1.3.132.0.10-sha256
   | gss-gex-sha256
@@ -2338,11 +2338,11 @@ by AsyncSSH:
   | gss-group17-sha512
   | gss-group18-sha512
   | gss-group14-sha1
+  | curve448-sha512
+  | ecdh-sha2-nistp384
+  | ecdh-sha2-nistp521
   | curve25519-sha256
   | curve25519-sha256\@libssh.org
-  | curve448-sha512
-  | ecdh-sha2-nistp521
-  | ecdh-sha2-nistp384
   | ecdh-sha2-nistp256
   | ecdh-sha2-1.3.132.0.10
   | diffie-hellman-group-exchange-sha256
@@ -2485,10 +2485,10 @@ supported by AsyncSSH:
 
   | ssh-mldsa44-ed25519
   | ssh-mldsa87-p384
-  | x509v3-ssh-ed25519
   | x509v3-ssh-ed448
-  | x509v3-ecdsa-sha2-nistp521
   | x509v3-ecdsa-sha2-nistp384
+  | x509v3-ecdsa-sha2-nistp521
+  | x509v3-ssh-ed25519
   | x509v3-ecdsa-sha2-nistp256
   | x509v3-ecdsa-sha2-1.3.132.0.10
   | x509v3-rsa2048-sha256
@@ -2497,10 +2497,10 @@ supported by AsyncSSH:
   | sk-ssh-ed25519\@openssh.com
   | sk-ecdsa-sha2-nistp256\@openssh.com
   | webauthn-sk-ecdsa-sha2-nistp256\@openssh.com
-  | ssh-ed25519
   | ssh-ed448
-  | ecdsa-sha2-nistp521
   | ecdsa-sha2-nistp384
+  | ecdsa-sha2-nistp521
+  | ssh-ed25519
   | ecdsa-sha2-nistp256
   | ecdsa-sha2-1.3.132.0.10
   | rsa-sha2-256
@@ -2565,10 +2565,10 @@ authority is allowed to use when signing OpenSSH certificates:
   | sk-ssh-ed25519\@openssh.com
   | sk-ecdsa-sha2-nistp256\@openssh.com
   | webauthn-sk-ecdsa-sha2-nistp256\@openssh.com
-  | ssh-ed25519
   | ssh-ed448
-  | ecdsa-sha2-nistp521
   | ecdsa-sha2-nistp384
+  | ecdsa-sha2-nistp521
+  | ssh-ed25519
   | ecdsa-sha2-nistp256
   | ecdsa-sha2-1.3.132.0.10
   | rsa-sha2-256
@@ -2618,10 +2618,10 @@ currently supported by AsyncSSH:
   | ssh-mldsa87-p384-cert
   | ssh-mldsa44-ed25519
   | ssh-mldsa87-p384
-  | x509v3-ssh-ed25519
   | x509v3-ssh-ed448
-  | x509v3-ecdsa-sha2-nistp521
   | x509v3-ecdsa-sha2-nistp384
+  | x509v3-ecdsa-sha2-nistp521
+  | x509v3-ssh-ed25519
   | x509v3-ecdsa-sha2-nistp256
   | x509v3-ecdsa-sha2-1.3.132.0.10
   | x509v3-rsa2048-sha256
@@ -2630,10 +2630,10 @@ currently supported by AsyncSSH:
   | sk-ssh-ed25519-cert-v01\@openssh.com
   | sk-ecdsa-sha2-nistp256-cert-v01\@openssh.com
   | webauthn-sk-ecdsa-sha2-nistp256-cert-v01\@openssh.com
-  | ssh-ed25519-cert-v01\@openssh.com
   | ssh-ed448-cert-v01\@openssh.com
-  | ecdsa-sha2-nistp521-cert-v01\@openssh.com
   | ecdsa-sha2-nistp384-cert-v01\@openssh.com
+  | ecdsa-sha2-nistp521-cert-v01\@openssh.com
+  | ssh-ed25519-cert-v01\@openssh.com
   | ecdsa-sha2-nistp256-cert-v01\@openssh.com
   | ecdsa-sha2-1.3.132.0.10-cert-v01\@openssh.com
   | rsa-sha2-256-cert-v01\@openssh.com
@@ -2643,10 +2643,10 @@ currently supported by AsyncSSH:
   | sk-ssh-ed25519\@openssh.com
   | sk-ecdsa-sha2-nistp256\@openssh.com
   | webauthn-sk-ecdsa-sha2-nistp256\@openssh.com
-  | ssh-ed25519
   | ssh-ed448
-  | ecdsa-sha2-nistp521
   | ecdsa-sha2-nistp384
+  | ecdsa-sha2-nistp521
+  | ssh-ed25519
   | ecdsa-sha2-nistp256
   | ecdsa-sha2-1.3.132.0.10
   | rsa-sha2-256
