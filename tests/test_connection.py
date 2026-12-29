@@ -2537,6 +2537,76 @@ class _TestConnection(ServerTestCase):
 
         await self._check_unsent_limit(True)
 
+    @asynctest
+    async def test_unsent_limit_preauth(self):
+        """Test closing a connection which doesn't read replies before auth"""
+
+        class _PreauthServer(Server):
+            """Server which stops sending and records why it closed"""
+
+            def __init__(self):
+                super().__init__()
+                self._conn: Any = None
+
+            def connection_made(self, conn):
+                """Record the server connection"""
+
+                super().connection_made(conn)
+                self._conn = conn
+
+            def connection_lost(self, exc):
+                """Record why the connection closed"""
+
+                super().connection_lost(exc)
+                closed.set_result(exc)
+
+            def begin_auth(self, username):
+                """Act as if the client isn't reading"""
+
+                self._conn.pause_writing()
+                return True
+
+            def public_key_auth_supported(self):
+                """Return that public key auth isn't supported"""
+
+                return False
+
+            def password_auth_supported(self):
+                """Return that password auth is supported"""
+
+                return True
+
+        class _PreauthClient(asyncssh.SSHClient):
+            """Client which sends unknown packets during auth"""
+
+            def __init__(self):
+                self._conn: Any = None
+
+            def connection_made(self, conn):
+                """Record the client connection"""
+
+                self._conn = conn
+
+            async def password_auth_requested(self):
+                """Send unknown packets which each request a reply"""
+
+                while not closed.done():
+                    for _ in range(100):
+                        self._conn.send_packet(MSG_KEX_FIRST - 1)
+
+                    await asyncio.sleep(0)
+
+        closed = asyncio.get_running_loop().create_future()
+
+        async with self.listen(server_factory=_PreauthServer) as server:
+            with self.assertRaises(asyncssh.DisconnectError):
+                await asyncio.wait_for(
+                    self.connect(port=server.get_port(), username='user',
+                                 client_keys=None, agent_path=None,
+                                 client_factory=_PreauthClient), 5)
+
+        self.assertEqual(closed.result().reason, 'Too much unsent data')
+
     async def _check_unsent_limit_client(self, **kwargs):
         """Check a client connection closes with too much unsent data"""
 

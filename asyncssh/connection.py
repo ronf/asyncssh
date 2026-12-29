@@ -292,6 +292,9 @@ _MAX_CONSECUTIVE_PACKETS = 50
 # Limit on unsent data queued for a peer, matching OpenSSH
 _MAX_UNSENT_BYTES = 128*1024*1024   # 128 MiB
 
+# Limit on unsent data queued before authentication completes
+_MAX_PREAUTH_UNSENT_BYTES = 1024*1024   # 1 MiB
+
 # Approximate memory used by Python objects for each deferred packet
 _DEFERRED_PACKET_OVERHEAD = 256
 
@@ -2660,7 +2663,10 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
             self._deferred_packets.append((pkttype, args, handler))
             self._deferred_bytes += _get_deferred_size(args)
 
-            if self._deferred_bytes > _MAX_UNSENT_BYTES:
+            max_unsent_bytes = _MAX_UNSENT_BYTES if self._auth_complete \
+                else _MAX_PREAUTH_UNSENT_BYTES
+
+            if self._deferred_bytes > max_unsent_bytes:
                 self._force_close(ConnectionLost('Too much unsent data'))
 
     def _send_packet(self, pkttype: int, args: Sequence[bytes],
