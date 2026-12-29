@@ -2126,7 +2126,8 @@ can also be used for signing by using the "cert-authority" option in
 the signers file. Other supported options include a "namespaces" option
 to restrict which namespaces a signing key can be used for, and
 "valid-after" and "valid-before" options to restrict how long a signing
-key is valid for.
+key is valid for. For security keys, "touch-required" and "verify-required"
+options can be used to require the user to touch the key or be verified.
 
 As with "ssh-keygen -Y verify" in OpenSSH, validation requires the
 namespace in the signature to exactly match the namespace requested by
@@ -2177,6 +2178,19 @@ Supported options are:
     using this key should only be trusted if the namespace in the signature
     matches the namespace patterns specified here.
 
+  * **touch-required**, **no-touch-required**
+
+    Whether signatures made with this entry's key must indicate that the
+    user touched the security key. This defaults to not being required, and
+    has no effect on keys which aren't security keys.
+
+  * **verify-required**, **no-verify-required**
+
+    Whether signatures made with this entry's key must indicate that the
+    user was verified by the security key, such as by entering a PIN. This
+    defaults to not being required, and has no effect on keys which aren't
+    security keys.
+
   * **valid-after**
 
     An indicator that this entry's key is only valid after the specified
@@ -2187,10 +2201,11 @@ Supported options are:
     An indicator that this entry's key is only valid before the specified
     time. See :ref:`SpecifyingTimeValues` for allowed time specifications.
 
-As in OpenSSH, an unknown option or an option other than **cert-authority**
-which is specified more than once on the same line is an error. If any line
-contains such an error, a :exc:`ValueError` is raised and none of the allowed
-signers are loaded.
+As in OpenSSH, an unknown option is an error, as is specifying the
+**namespaces**, **valid-after**, or **valid-before** option more than once on
+the same line. If any line contains such an error, a :exc:`ValueError` is
+raised and none of the allowed signers are loaded. If the touch or verify
+options are specified more than once, the last one is used.
 
 SSHSIG classes/functions
 ------------------------

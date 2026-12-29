@@ -26,7 +26,7 @@ import time
 
 from hashlib import sha256, sha512
 from pathlib import PurePath
-from typing import List, Optional, Sequence, Union, cast
+from typing import Callable, List, Optional, Sequence, Union, cast
 
 from .misc import BytesOrFilePath, FilePath, OptionsParser
 from .misc import open_file, read_file, match_base64, wrap_base64, parse_time
@@ -47,6 +47,12 @@ SSHAllowedSignersArg = Union[bytes, str, Sequence[str], 'SSHAllowedSigners']
 _hashes = {b'sha256': sha256, b'sha512': sha512}
 
 _rsa_sig_algorithms = (b'rsa-sha2-256', b'rsa-sha2-512')
+
+
+def _allow_sk(_touch_required: bool, _verify_required: bool) -> bool:
+    """Skip checking requirements when there's no signature to check"""
+
+    return True
 
 
 class SSHAllowedSignersEntry(OptionsParser):
@@ -94,6 +100,8 @@ class SSHAllowedSignersEntry(OptionsParser):
         'valid-before': _set_time
     }
 
+    _sk_flags = ('touch-required', 'verify-required')
+
     def _add_option(self, option: str) -> None:
         """Add an option, noting any which OpenSSH would reject
 
@@ -101,11 +109,17 @@ class SSHAllowedSignersEntry(OptionsParser):
            closed. As in OpenSSH, an unknown option, an option with the
            wrong form, or an option which is repeated is an error, so a
            misspelled restriction can't silently leave a key unrestricted.
+           The exceptions are "cert-authority", and the options for security
+           keys, where the last one specified is used.
 
         """
 
         name, equals, _ = option.partition('=')
         name = name.lower()
+
+        if not equals and name.removeprefix('no-') in self._sk_flags:
+            self.options[name.removeprefix('no-')] = name in self._sk_flags
+            return
 
         if name and not self._bad_option:
             if name == 'cert-authority' and not equals:
@@ -177,11 +191,15 @@ class SSHAllowedSigners:
                              'allowed_signers')
 
     def validate(self, key: SSHKey, principal: str, namespace: str,
-                 ca: bool = False) -> bool:
+                 ca: bool = False,
+                 check_sk: Callable[[bool, bool], bool] = _allow_sk) -> bool:
         """Return whether a public key or CA is valid for SSHSIG signing"""
 
         for entry in self._cert_entries if ca else self._key_entries:
-            if entry.key == key and entry.match_options(principal, namespace):
+            if entry.key == key and \
+                    entry.match_options(principal, namespace) and \
+                    check_sk(bool(entry.options.get('touch-required')),
+                             bool(entry.options.get('verify-required'))):
                 return True
 
         return False
@@ -363,8 +381,10 @@ def validate_sshsig(data: BytesOrFilePath, sig: BytesOrFilePath,
        allowed signers associated with the requested principal. The
        signature's namespace must exactly match the requested namespace.
        If present, namespace and validity period restrictions on the
-       allowed signers entry are also enforced. RSA signatures must use either the
-       ``rsa-sha2-256`` or ``rsa-sha2-512`` signature algorithm.
+       allowed signers entry are also enforced, as are requirements for
+       security key signatures to indicate that the user touched the key or
+       was verified. RSA signatures must use either the ``rsa-sha2-256`` or
+       ``rsa-sha2-512`` signature algorithm.
 
        In the case where an SSH certificate is used to sign the block, it
        must be a user certificate with a non-empty list of principals, the
@@ -496,11 +516,21 @@ def validate_sshsig(data: BytesOrFilePath, sig: BytesOrFilePath,
 
     allowed_signers: SSHAllowedSigners
 
-    result = allowed_signers.validate(key, principal, sig_namespace)
+    def check_sk(touch_required: bool, verify_required: bool) -> bool:
+        """Check requirements on signatures made by security keys"""
+
+        key.set_touch_required(touch_required)
+        key.set_verify_required(verify_required)
+
+        return key.verify(data_to_verify, sig)
+
+    result = allowed_signers.validate(key, principal, sig_namespace,
+                                      check_sk=check_sk)
 
     if cert and not result:
         result = allowed_signers.validate(cert.signing_key, principal,
-                                          sig_namespace, ca=True)
+                                          sig_namespace, ca=True,
+                                          check_sk=check_sk)
 
         if result:
             if cert.ca_sig_algorithm not in get_default_ca_signature_algs():

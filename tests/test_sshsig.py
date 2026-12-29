@@ -246,6 +246,8 @@ class _TestSSHSIG(TempDirTestCase):
             ('Namespaces without value', 'namespaces'),
             ('Valid-after without value', 'valid-after'),
             ('Cert-authority with value', 'cert-authority="a"'),
+            ('Touch-required with value', 'touch-required="a"'),
+            ('Misspelled no-verify-required', 'not-verify-required'),
             ('Duplicate namespaces', 'namespaces="file",namespaces="git"'),
             ('Duplicate valid-before',
              'valid-before=29990101Z,valid-before=19700101Z'),
@@ -523,6 +525,88 @@ class _TestSSHSIG(TempDirTestCase):
                     self.assertEqual(asyncssh.validate_sshsig(
                         data, sig, 'principal', allowed_signers),
                         user_verified or not verify_required)
+
+    @unittest.skipUnless(sk_available, 'security key support not available')
+    @patch_sk([2])
+    def test_allowed_signers_sk_options(self):
+        """Test allowed signers options for security keys"""
+
+        tests = (
+            ('', False, False),
+            ('touch-required', True, False),
+            ('verify-required', False, True),
+            ('Touch-Required,VERIFY-REQUIRED', True, True),
+            ('no-touch-required,no-verify-required', False, False),
+            ('touch-required,no-touch-required', False, False),
+            ('no-verify-required,verify-required', False, True))
+
+        data = os.urandom(256)
+
+        for alg in ('sk-ssh-ed25519@openssh.com',
+                    'sk-ecdsa-sha2-nistp256@openssh.com'):
+            for touched in (False, True):
+                sk_key = asyncssh.generate_private_key(
+                    alg, touch_required=touched)
+
+                cert = self._ca_key.generate_user_certificate(
+                    sk_key, 'id', principals=['principal'])
+
+                for keypair, ca in ((sk_key, ''),
+                                    ((sk_key, cert), 'cert-authority')):
+                    sig = asyncssh.create_sshsig(keypair, data)
+
+                    with sk_user_verified():
+                        verified_sig = asyncssh.create_sshsig(keypair, data)
+
+                    for options, need_touch, need_verify in tests:
+                        signers = self._build_signers(
+                            (('principal',
+                              ','.join(filter(None, (ca, options))),
+                              keypair),)).encode()
+
+                        for verified in (False, True):
+                            with self.subTest(alg=alg, ca=ca, options=options,
+                                              touched=touched,
+                                              verified=verified):
+                                self.assertEqual(
+                                    asyncssh.validate_sshsig(
+                                        data, verified_sig if verified
+                                        else sig, 'principal', signers),
+                                    (touched or not need_touch) and
+                                    (verified or not need_verify))
+
+    @unittest.skipUnless(sk_available, 'security key support not available')
+    @patch_sk([2])
+    def test_allowed_signers_sk_multiple_entries(self):
+        """Test a later entry allowing what an earlier one doesn't"""
+
+        sk_key = asyncssh.generate_private_key('sk-ssh-ed25519@openssh.com',
+                                               touch_required=False)
+
+        data = os.urandom(256)
+        sig = asyncssh.create_sshsig(sk_key, data)
+
+        for options, valid in (('verify-required', False), ('', True)):
+            with self.subTest(options=options):
+                signers = self._build_signers(
+                    (('principal', 'touch-required', sk_key),
+                     ('principal', options, sk_key))).encode()
+
+                self.assertEqual(asyncssh.validate_sshsig(
+                    data, sig, 'principal', signers), valid)
+
+    def test_allowed_signers_sk_options_non_sk(self):
+        """Test security key options being ignored on other keys"""
+
+        data = os.urandom(256)
+        sig = asyncssh.create_sshsig(self._ecdsa_keypair, data)
+
+        signers = self._build_signers(
+            (('principal', 'touch-required,verify-required',
+              self._ecdsa_keypair),)).encode()
+
+        self.assertTrue(asyncssh.validate_sshsig(
+            data, sig, 'principal', signers))
 
     def test_sshsig(self):
         """Test creating and verifying SSHSIG signatures"""
