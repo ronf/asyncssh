@@ -86,6 +86,9 @@ _signal_names = {v: k for (k, v) in _signal_numbers.items()}
 # Limit on channel requests queued while an earlier request completes
 _MAX_QUEUED_REQUESTS = 256
 
+# Limit on queued data packets sent before letting other tasks run
+_MAX_CONSECUTIVE_PACKETS = 64
+
 _ExitSignal = Tuple[str, bool, str, str]
 _RequestHandler = Optional[Callable[[SSHPacket], Optional[bool]]]
 
@@ -140,6 +143,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         self._send_paused = False
         self._send_buf: Deque[Tuple[bytearray, DataType]] = deque()
         self._send_buf_len = 0
+        self._send_deferred = False
 
         self._recv_state = 'closed'
         self._init_recv_window = window
@@ -369,7 +373,19 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
     def _flush_send_buf(self) -> None:
         """Flush as much data in send buffer as the send window allows"""
 
-        while self._send_buf and self._send_window:
+        packets = 0
+
+        while self._send_buf and self._send_window and \
+                not self._send_deferred:
+            if packets == _MAX_CONSECUTIVE_PACKETS:
+                assert self._conn is not None
+
+                self._send_deferred = True
+                self._conn.create_task(self._finish_send(), self.logger)
+                break
+
+            packets += 1
+
             pktsize = min(self._send_window, self._send_pktsize)
             buf, datatype = self._send_buf[0]
 
@@ -397,6 +413,14 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
                 self._send_state = 'eof'
             elif self._send_state == 'close_pending':
                 self._close_send()
+
+    async def _finish_send(self) -> None:
+        """Send more queued data after letting other tasks run"""
+
+        self._send_deferred = False
+
+        if self._send_buf:
+            self._flush_send_buf()
 
     def _flush_recv_buf(self, exc: Optional[Exception] = None) -> None:
         """Flush as much data in the recv buffer as the application allows"""

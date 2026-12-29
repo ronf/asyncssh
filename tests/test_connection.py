@@ -42,6 +42,7 @@ from asyncssh.constants import MSG_USERAUTH_FIRST
 from asyncssh.constants import MSG_GLOBAL_REQUEST, MSG_REQUEST_SUCCESS
 from asyncssh.constants import MSG_CHANNEL_OPEN, MSG_CHANNEL_OPEN_CONFIRMATION
 from asyncssh.constants import MSG_CHANNEL_OPEN_FAILURE, MSG_CHANNEL_DATA
+from asyncssh.constants import MSG_CHANNEL_EXTENDED_DATA
 from asyncssh.compression import get_compression_algs
 from asyncssh.connection import _SSHStartupLimiter, _expand_sig_algs
 from asyncssh.connection import _get_auth_alg, _get_server_sig_algs
@@ -2513,6 +2514,101 @@ class _TestConnection(ServerTestCase):
         """Test receiving many packets before a proxy command exits"""
 
         await self._check_receive_before_close(proxy_command=True)
+
+    @asynctest
+    async def test_yield_sending(self):
+        """Test other tasks can run while queued data is sent"""
+
+        loop = asyncio.get_running_loop()
+        done = loop.create_future()
+        loop_passes = 0
+        packets: List[int] = []
+        unsent: List[int] = []
+        large = os.urandom(512*1024)
+
+        async def handle_client(process):
+            """Send data which needs many packets and then more data"""
+
+            def send_packet(pkttype, *args, **kwargs):
+                """Record which event loop pass data was sent in"""
+
+                if pkttype in (MSG_CHANNEL_DATA, MSG_CHANNEL_EXTENDED_DATA):
+                    packets.append(loop_passes)
+
+                orig_send_packet(pkttype, *args, **kwargs)
+
+            chan = process.channel
+            orig_send_packet = chan.send_packet
+
+            with patch.object(chan, 'send_packet', send_packet):
+                process.stdout.write(large)
+                process.stderr.write(b'err')
+                process.stdout.write(b'more')
+
+                unsent.append(chan.get_write_buffer_size())
+                await process.stdout.drain()
+                unsent.append(chan.get_write_buffer_size())
+
+                process.stdout.write(large)
+                process.exit(0)
+                await process.wait_closed()
+
+            done.set_result(None)
+
+        def count_passes():
+            """Count passes of the event loop"""
+
+            nonlocal loop_passes
+
+            loop_passes += 1
+
+            if not done.done():
+                loop.call_soon(count_passes)
+
+        async with self.listen(process_factory=handle_client,
+                               encoding=None, line_editor=False) as server:
+            async with self.connect(port=server.get_port()) as conn:
+                loop.call_soon(count_passes)
+
+                result = await asyncio.wait_for(
+                    conn.run(encoding=None, max_pktsize=1024), 10)
+
+                await asyncio.wait_for(done, 10)
+
+        self.assertEqual(result.stdout, large + b'more' + large)
+        self.assertEqual(result.stderr, b'err')
+        self.assertEqual(result.exit_status, 0)
+
+        # Make sure draining waits for data which is still queued
+        self.assertGreater(unsent[0], 256*1024)
+        self.assertLessEqual(unsent[1], 64*1024)
+
+        self.assertGreater(len(packets), 1024)
+        self.assertLessEqual(max(Counter(packets).values()), 2*64)
+
+    @asynctest
+    async def test_close_while_sending(self):
+        """Test closing a channel while queued data is sent"""
+
+        async def handle_client(process):
+            """Send data which needs many packets and abort the channel"""
+
+            process.stdout.write(512*1024*b'x')
+            process.channel.abort()
+
+        async with self.listen(process_factory=handle_client,
+                               encoding=None) as server:
+            async with self.connect(port=server.get_port()) as conn:
+                result = await asyncio.wait_for(
+                    conn.run(encoding=None, max_pktsize=1024), 10)
+
+                self.assertLess(len(result.stdout), 512*1024)
+
+                # Make sure the connection still works
+                result = await asyncio.wait_for(
+                    conn.run(encoding=None, max_pktsize=1024), 10)
+
+                self.assertLess(len(result.stdout), 512*1024)
 
     @asynctest
     async def test_rekey_small_block_cipher(self):
