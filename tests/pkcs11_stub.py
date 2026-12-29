@@ -23,21 +23,14 @@
 from typing import Any, List, cast
 
 import asyncssh
-from asyncssh.asn1 import der_decode
+from asyncssh.asn1 import der_decode, der_encode
 from asyncssh.pkcs11 import pkcs11_available
 from .util import get_test_key
 
 if pkcs11_available: # pragma: no branch
     import pkcs11
     from pkcs11 import Attribute, KeyType, Mechanism, ObjectClass
-
-    def _encode_public(key):
-        """Stub to encode a PKCS#11 public key"""
-
-        return key.encode_public()
-
-    _encoders = {KeyType.RSA: _encode_public,
-                 KeyType.EC:  _encode_public}
+    from pkcs11.exceptions import AttributeTypeInvalid
 
     _key_types = {'ssh-rsa':             KeyType.RSA,
                   'ecdsa-sha2-nistp256': KeyType.EC,
@@ -54,14 +47,62 @@ if pkcs11_available: # pragma: no branch
                   Mechanism.ECDSA_SHA512:    'sha512'}
 
 
-class _PKCS11Key:
-    """Stub for unit testing PKCS#11 keys"""
+def _get_public_attrs(key, key_type):
+    """Return the PKCS#11 attributes of a public key"""
 
-    def __init__(self, alg_name, key_type, key_label, key_id):
-        self._priv = get_test_key(alg_name, key_id, comment=key_label)
+    # pylint: disable=possibly-used-before-assignment
+
+    alg, value = cast(Any, der_decode(key.export_public_key('pkcs8-der')))
+
+    if key_type == KeyType.RSA:
+        n, e = cast(Any, der_decode(value.value))
+
+        return {Attribute.MODULUS: n.to_bytes((n.bit_length() + 7) // 8, 'big'),
+                Attribute.PUBLIC_EXPONENT: e.to_bytes(4, 'big')}
+    else:
+        return {Attribute.EC_PARAMS: der_encode(alg[-1]),
+                Attribute.EC_POINT: der_encode(value.value)}
+
+
+class _PKCS11PublicKey:
+    """Stub for unit testing PKCS#11 public keys"""
+
+    def __init__(self, key_type, key_label, key_id, attrs):
         self.key_type = key_type
         self.label = key_label
         self.id = key_id
+        self._attrs = attrs
+
+    def __getitem__(self, attr):
+        try:
+            return self._attrs[attr]
+        except KeyError:
+            # pylint: disable-next=possibly-used-before-assignment
+            raise AttributeTypeInvalid from None
+
+
+class _PKCS11Key(_PKCS11PublicKey):
+    """Stub for unit testing PKCS#11 private keys"""
+
+    def __init__(self, alg_name, key_type, key_label, key_id):
+        self._priv = get_test_key(alg_name, key_id, comment=key_label)
+
+        super().__init__(key_type, key_label, key_id,
+                         _get_public_attrs(self._priv, key_type))
+
+    def split_public(self):
+        """Move the public key attributes to a public key object"""
+
+        pubkey = _PKCS11PublicKey(self.key_type, self.label,
+                                  self.id, self._attrs)
+        self._attrs = {}
+
+        return pubkey
+
+    def set_public_attr(self, attr, value):
+        """Replace the value of a public key attribute"""
+
+        self._attrs[attr] = value
 
     def get_cert(self):
         """Return self-signed X.509 cert for this key"""
@@ -73,11 +114,6 @@ class _PKCS11Key:
         """Return public key corresponding to this key"""
 
         return self._priv.convert_to_public()
-
-    def encode_public(self):
-        """Stub to encode a PKCS#11 public key"""
-
-        return self._priv.export_public_key('pkcs8-der')
 
     def sign(self, data, mechanism):
         """Sign a block of data with this key"""
@@ -113,19 +149,34 @@ class _PKCS11Cert:
 class _PKCS11Session:
     """Stub for unit testing PKCS#11 security token sessions"""
 
-    def __init__(self, keys, certs):
+    def __init__(self, keys, pubkey_objs, certs):
         self._keys = keys
+        self._pubkey_objs = pubkey_objs
         self._certs = certs
+        self._searching = False
 
     def get_objects(self, attrs):
         """Return a list of PKCS#11 key or certificate objects"""
+
+        # Like PKCS#11, allow only one search at a time in a session
+        assert not self._searching
+        self._searching = True
+
+        try:
+            yield from self._find_objects(attrs)
+        finally:
+            self._searching = False
+
+    def _find_objects(self, attrs):
+        """Return the PKCS#11 objects matching a set of attributes"""
 
         label = attrs.get(Attribute.LABEL)
         obj_id = attrs.get(Attribute.ID)
 
         # pylint: disable-next=possibly-used-before-assignment
-        is_key = attrs[Attribute.CLASS] == ObjectClass.PRIVATE_KEY
-        objs = self._keys if is_key else self._certs
+        objs = {ObjectClass.PRIVATE_KEY: self._keys,
+                ObjectClass.PUBLIC_KEY: self._pubkey_objs,
+                ObjectClass.CERTIFICATE: self._certs}[attrs[Attribute.CLASS]]
 
         for obj in objs:
             if label is not None and obj.label != label:
@@ -152,6 +203,8 @@ class _PKCS11Token:
         self._pubkeys = []
         self._certs = []
 
+        self.pubkey_objs = []
+
         for i, (alg, key_label) in enumerate(key_info, 1):
             # pylint: disable-next=possibly-used-before-assignment
             self._add_key(alg, _key_types[alg], key_label, i)
@@ -164,6 +217,11 @@ class _PKCS11Token:
         self._keys.append(key)
         self._pubkeys.append(key.get_public())
         self._certs.append(_PKCS11Cert(key))
+
+    def get_key(self, key_label):
+        """Return the private key object with the specified label"""
+
+        return next(key for key in self._keys if key.label == key_label)
 
     def get_pubkeys(self):
         """Return public keys associated with this token"""
@@ -180,7 +238,7 @@ class _PKCS11Token:
 
         # pylint: disable=unused-argument
 
-        return _PKCS11Session(self._keys, self._certs)
+        return _PKCS11Session(self._keys, self.pubkey_objs, self._certs)
 
 
 class PKCS11Lib:
@@ -233,18 +291,15 @@ def stub_pkcs11(token_info):
     # pylint: disable=possibly-used-before-assignment
 
     old_lib = pkcs11.lib
-    old_encoders = asyncssh.pkcs11.encoders
 
     pkcs11.lib = PKCS11Lib # type: ignore[assignment]
-    asyncssh.pkcs11.encoders = _encoders
 
     PKCS11Lib.init_tokens(token_info)
 
-    return old_lib, old_encoders
+    return old_lib
 
 
-def unstub_pkcs11(old_lib, old_encoders):
+def unstub_pkcs11(old_lib):
     """Restore PKCS#11 security token functions"""
 
     pkcs11.lib = old_lib
-    asyncssh.pkcs11.encoders = old_encoders

@@ -27,11 +27,14 @@ import unittest
 import asyncssh
 from asyncssh import pkcs11
 
-from .pkcs11_stub import pkcs11_available
+from .pkcs11_stub import PKCS11Lib, pkcs11_available
 from .pkcs11_stub import get_pkcs11_public_keys, get_pkcs11_certs
 from .pkcs11_stub import stub_pkcs11, unstub_pkcs11
 from .server import ServerTestCase
 from .util import asynctest
+
+if pkcs11_available: # pragma: no branch
+    from pkcs11 import Attribute, KeyType
 
 
 class _CheckPKCS11Auth(ServerTestCase):
@@ -50,7 +53,7 @@ class _CheckPKCS11Auth(ServerTestCase):
     async def start_server(cls):
         """Start an SSH server which supports security key authentication"""
 
-        cls.addClassCleanup(unstub_pkcs11, *stub_pkcs11(cls._pkcs11_tokens))
+        cls.addClassCleanup(unstub_pkcs11, stub_pkcs11(cls._pkcs11_tokens))
 
         pubkeys = get_pkcs11_public_keys()
         certs = get_pkcs11_certs()
@@ -204,3 +207,96 @@ class _TestPKCS11Auth(_CheckPKCS11Auth):
         async with self.connect(username='ckey', pkcs11_provider='xxx',
                                 client_keys=[(ckey, 'pkcs11_cert.pub')]):
             pass
+
+
+@unittest.skipUnless(pkcs11_available, 'pkcs11 support not available')
+class _TestPKCS11PublicKey(_CheckPKCS11Auth):
+    """Unit tests for getting public keys from PKCS#11 tokens"""
+
+    _key_names = ['RSA key', 'EC key 1', 'EC key 2']
+    _other_names = [name for name in _key_names if name != 'EC key 1']
+
+    def setUp(self):
+        """Undo changes made to the tokens by other tests"""
+
+        super().setUp()
+
+        # Make sure sessions with the old tokens are closed
+        gc.collect()
+
+        PKCS11Lib.init_tokens(self._pkcs11_tokens)
+
+    def _check_keys(self, expected):
+        """Check which keys can be loaded, and return them"""
+
+        keys = asyncssh.load_pkcs11_keys('xxx', load_certs=False)
+        self.assertEqual([key.get_comment() for key in keys], expected)
+
+        return keys
+
+    @asynctest
+    async def test_separate_public_keys(self):
+        """Test tokens with public keys only in separate objects"""
+
+        for token, (_, _, keys) in zip(PKCS11Lib.tokens, self._pkcs11_tokens):
+            token.pubkey_objs[:] = [token.get_key(name).split_public()
+                                    for _, name in keys]
+
+        for key in self._check_keys(self._key_names):
+            with self.subTest(key=key.get_comment()):
+                async with self.connect(username='ckey', client_keys=[key]):
+                    pass
+
+    def test_missing_public_key(self):
+        """Test skipping a key with no public key"""
+
+        token = PKCS11Lib.tokens[0]
+        token.get_key('RSA key').split_public()
+
+        self._check_keys(self._key_names[1:])
+
+    def test_ambiguous_public_key(self):
+        """Test skipping a key with more than one matching public key"""
+
+        token = PKCS11Lib.tokens[0]
+        ec_pub = token.get_key('EC key 1').split_public()
+        token.pubkey_objs[:] = [ec_pub, ec_pub]
+
+        self._check_keys(self._other_names)
+
+    def test_missing_key_id(self):
+        """Test skipping a key with no public key or key ID"""
+
+        token = PKCS11Lib.tokens[0]
+        key = token.get_key('EC key 1')
+        key.id = b''
+        token.pubkey_objs[:] = [key.split_public()]
+
+        self._check_keys(self._other_names)
+
+    def test_invalid_public_key(self):
+        """Test skipping a key with an invalid public key"""
+
+        key = PKCS11Lib.tokens[0].get_key('EC key 1')
+        # pylint: disable-next=possibly-used-before-assignment
+        key.set_public_attr(Attribute.EC_POINT, b'\x04\x01\x00')
+
+        self._check_keys(self._other_names)
+
+    def test_invalid_separate_public_key(self):
+        """Test skipping a key with an invalid separate public key"""
+
+        token = PKCS11Lib.tokens[0]
+        key = token.get_key('EC key 1')
+        key.set_public_attr(Attribute.EC_POINT, b'\x04\x01\x00')
+        token.pubkey_objs[:] = [key.split_public()]
+
+        self._check_keys(self._other_names)
+
+    def test_unsupported_key_type(self):
+        """Test skipping a key with an unsupported key type"""
+
+        # pylint: disable-next=possibly-used-before-assignment
+        PKCS11Lib.tokens[0].get_key('EC key 1').key_type = KeyType.DSA
+
+        self._check_keys(self._other_names)

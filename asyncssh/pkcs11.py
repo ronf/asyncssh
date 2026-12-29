@@ -29,6 +29,7 @@ try:
     import pkcs11
     from pkcs11 import Attribute, KeyType, Mechanism, ObjectClass
     from pkcs11 import PrivateKey, PublicKey, Token
+    from pkcs11.exceptions import AttributeSensitive, AttributeTypeInvalid
     from pkcs11.types import SignMixin
     from pkcs11.util.rsa import encode_rsa_public_key
     from pkcs11.util.ec import encode_ec_public_key
@@ -38,11 +39,12 @@ except (ImportError, ModuleNotFoundError): # pragma: no cover
 
 from .misc import BytesOrStr
 from .packet import MPInt, String
-from .public_key import SSHCertificate, SSHKey, SSHKeyPair
+from .public_key import KeyImportError, SSHCertificate, SSHKey, SSHKeyPair
 from .public_key import import_certificate_chain, import_public_key
 
 
-_AttrDict = Dict['Attribute', Union[bool, bytes, str, 'ObjectClass']]
+_AttrDict = Dict['Attribute', Union[bool, bytes, str,
+                                    'KeyType', 'ObjectClass']]
 _TokenID = Tuple[str, bytes]
 _SessionMap = Dict[_TokenID, 'SSHPKCS11Session']
 
@@ -177,6 +179,41 @@ if pkcs11_available:
                     self._session.close()
                     del self._sessions[self._token_id]
 
+        def _get_public_key(self, privkey: PrivateKey) -> Optional[SSHKey]:
+            """Return the public key for a private key on this token"""
+
+            encoder = encoders.get(privkey.key_type)
+
+            if not encoder:
+                return None
+
+            try:
+                return import_public_key(encoder(cast(PublicKey, privkey)))
+            except KeyImportError:
+                return None
+            except (AttributeSensitive, AttributeTypeInvalid):
+                # Not all tokens provide the public key in the private key
+                # object, so look for a public key object with the same ID
+                key_id = privkey.id
+
+                if not key_id:
+                    return None
+
+                key_attrs: _AttrDict = {Attribute.CLASS: ObjectClass.PUBLIC_KEY,
+                                        Attribute.KEY_TYPE: privkey.key_type,
+                                        Attribute.ID: key_id}
+
+                pubkeys = list(self._session.get_objects(key_attrs))
+
+                if len(pubkeys) != 1:
+                    return None
+
+                try:
+                    return import_public_key(
+                        encoder(cast(PublicKey, pubkeys[0])))
+                except KeyImportError:
+                    return None
+
         def get_keys(self, load_certs: bool, key_label: Optional[str],
                      key_id: Optional[BytesOrStr]) -> \
                 Sequence[SSHPKCS11KeyPair]:
@@ -208,14 +245,12 @@ if pkcs11_available:
 
             keys = []
 
-            for key in self._session.get_objects(key_attrs):
+            # Get the full list first, as only one search can be active
+            for key in list(self._session.get_objects(key_attrs)):
                 privkey = cast(PrivateKey, key)
-                encoder = encoders.get(privkey.key_type)
+                pubkey = self._get_public_key(privkey)
 
-                if encoder:
-                    pubkey_data = encoder(cast(PublicKey, privkey))
-                    pubkey = import_public_key(pubkey_data)
-
+                if pubkey:
                     cert = certdict.get(pubkey.public_data)
 
                     if cert:
