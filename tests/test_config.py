@@ -432,6 +432,24 @@ class _TestClientConfig(_TestConfig):
         self._test_time_interval('ConnectTimeout')
         self._test_time_interval('ServerAliveInterval')
 
+    def test_match_exec_tokens(self):
+        """Test that tokens are expanded in a match exec command"""
+
+        config = self._parse_config(
+            'Hostname example.com\nUser bob\n'
+            'Match exec "test %h = example.com -a %n = host -a %p = 22 '
+            '-a %r = bob"\nPort 2222', host='host')
+        self.assertEqual(config.get('Port'), 2222)
+
+        config = self._parse_config(
+            'Match exec "test %h = host -a %n = host -a %p = 22 -a '
+            '%r = user"\nPort 2222')
+        self.assertEqual(config.get('Port'), 2222)
+
+        config = self._parse_config(
+            'Match exec "test %h = other"\nPort 2222')
+        self.assertIsNone(config.get('Port'))
+
     def test_set_string_none(self):
         """Test string config option"""
 

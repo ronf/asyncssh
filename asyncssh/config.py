@@ -319,6 +319,17 @@ class SSHConfig:
 
         return _expand_pattern.sub(_expand, value)
 
+    def _expand_exec(self, cmd: str) -> str:
+        """Expand tokens in a match exec command using the current options"""
+
+        trusted_tokens = self._trusted_tokens.copy()
+
+        try:
+            self._set_tokens()
+            return self._expand_val(cmd, shell=True)
+        finally:
+            self._trusted_tokens = trusted_tokens
+
     def _include(self, option: str, args: List[str]) -> None:
         """Read config from a list of other config files"""
 
@@ -406,7 +417,7 @@ class SSHConfig:
 
                 if matching:
                     if match == 'exec':
-                        result = _exec(arg)
+                        result = _exec(self._expand_exec(arg))
                     elif match in ('address', 'localaddress'):
                         ip = ip_address(cast(str, match_val)) \
                             if match_val else None
