@@ -280,11 +280,12 @@ running a command, and detects when the server stops responding:
 The ``connect_timeout`` argument covers everything needed to open the
 connection, including authentication. The ``timeout`` argument applies only
 to a single command. When it expires, the output received so far is available
-in the exception, and the connection can still be used. However, the command
-may keep running on the server. To stop it, start it with
-:meth:`create_process <SSHClientConnection.create_process>` instead, and call
-:meth:`terminate() <SSHClientProcess.terminate>` if
-:meth:`wait() <SSHClientProcess.wait>` times out.
+in the exception, and the connection can still be used. The command is sent a
+signal asking it to terminate, though it may keep running if it ignores this.
+To let it continue instead, start it with
+:meth:`create_process <SSHClientConnection.create_process>` and call
+:meth:`wait() <SSHClientProcess.wait>` with a timeout. This can be called
+again later to keep waiting.
 
 The ``keepalive_interval`` and ``keepalive_count_max`` arguments work
 together to detect a connection which has silently failed, which a client

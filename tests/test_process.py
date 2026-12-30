@@ -670,6 +670,50 @@ class _TestProcessBasic(_TestProcess):
         self.assertEqual(exc.exception.stdout, 'Sleeping')
 
     @asynctest
+    async def test_run_stopped(self):
+        """Test a process being stopped when run times out or is cancelled"""
+
+        async def _run_timeout(conn):
+            """Time out while running a process"""
+
+            with self.assertRaises(asyncssh.TimeoutError):
+                await conn.run('timeout', timeout=0.1)
+
+        async def _run_cancel(conn):
+            """Cancel running a process"""
+
+            await cancel_during(conn.run('timeout'),
+                                'asyncssh.SSHClientProcess.communicate')
+
+        for run in (_run_timeout, _run_cancel):
+            with self.subTest(run=run.__name__):
+                with patch('asyncssh.SSHServerProcess.signal_received') as sig:
+                    async with self.connect() as conn:
+                        await run(conn)
+                        await wait_channels_closed(conn)
+
+                        sig.assert_called_once_with('TERM')
+
+                        result = await conn.run(input='xxx')
+                        self.assertEqual(result.stdout, 'xxx')
+
+    @asynctest
+    async def test_wait_timeout(self):
+        """Test a process still being usable after wait times out"""
+
+        async with self.connect() as conn:
+            process = await conn.create_process()
+
+            with self.assertRaises(asyncssh.TimeoutError):
+                await process.wait(timeout=0.1)
+
+            process.stdin.write('xxx')
+            process.stdin.write_eof()
+
+            result = await process.wait()
+            self.assertEqual(result.stdout, 'xxx')
+
+    @asynctest
     async def test_exit_signal(self):
         """Test checking exit signal"""
 

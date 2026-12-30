@@ -6005,6 +6005,11 @@ class SSHClientConnection(SSHConnection):
            exits, the :exc:`TimeoutError` exception will be raised. By
            default, no timeout is set and this call will wait indefinitely.
 
+           If the timeout expires or this call is cancelled, the process
+           is sent a ``TERM`` signal and its channel is closed. To let the
+           process keep running, use :meth:`create_process` and call
+           :meth:`wait() <SSHClientProcess.wait>` on the result instead.
+
            :param check: (optional)
                Whether or not to raise :exc:`ProcessError` when a non-zero
                exit status is returned, or a connection error when the
@@ -6029,7 +6034,14 @@ class SSHClientConnection(SSHConnection):
 
         process = await self.create_process(*args, **kwargs) # type: ignore
 
-        return await process.wait(check, timeout)
+        try:
+            return await process.wait(check, timeout)
+        except (asyncio.CancelledError, asyncio.TimeoutError):
+            # Closing the channel isn't enough to stop the process on some
+            # servers, so send a signal first
+            process.terminate()
+            process.channel.abort()
+            raise
 
     async def create_connection(
             self, session_factory: SSHTCPSessionFactory[AnyStr],
