@@ -24,7 +24,7 @@ import asyncio, asyncssh, sys
 
 async def run_client() -> None:
     async with asyncssh.connect('localhost') as conn:
-        await conn.run('tail -r', input='1\n2\n3\n', stdout='/tmp/stdout')
+        await conn.run('sort -r', input='1\n2\n3\n', stdout='/tmp/stdout')
 
 try:
     asyncio.run(run_client())

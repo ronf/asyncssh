@@ -48,9 +48,10 @@ This can be done with the following code from inside an async function:
      conn.close()
      await conn.wait_closed()
 
-Only stdout is referenced in this example, but output on stderr is also
-collected as another attribute in the returned :class:`SSHCompletedProcess`
-object.
+Output on stdout and stderr is collected in the ``stdout`` and ``stderr``
+attributes of the returned :class:`SSHCompletedProcess` object. Since the
+``check`` argument is set in this example, a :exc:`ProcessError` with these
+same attributes is raised if the command doesn't exit successfully.
 
 Shell and exec sessions default to an encoding of 'utf-8', so read and
 write calls operate on strings by default. If you want to send and
@@ -199,9 +200,9 @@ I/O redirection
 
 The following example shows how to pass a fixed input string to a remote
 process and redirect the resulting output to the local file '/tmp/stdout'.
-Input lines containing 1, 2, and 3 are passed into the 'tail -r' command
-and the output written to '/tmp/stdout' should contain the reversed lines
-3, 2, and 1:
+Input lines containing 1, 2, and 3 are passed into the 'sort -r' command
+and the output written to '/tmp/stdout' should contain the lines in reverse
+order as 3, 2, and 1:
 
    .. include:: ../examples/redirect_input.py
       :literal:
@@ -254,9 +255,8 @@ process the results when all of them have completed:
       :literal:
       :start-line: 22
 
-Results could be processed as they became available by setting up a
-loop which repeatedly called :func:`asyncio.wait` instead of calling
-:func:`asyncio.gather`.
+Results could be processed as they became available by looping over
+:func:`asyncio.as_completed` instead of calling :func:`asyncio.gather`.
 
 Setting environment variables
 -----------------------------
@@ -270,7 +270,7 @@ command.
       :start-line: 22
 
 Any number of environment variables can be passed in the dictionary
-given to :meth:`create_session() <SSHClientConnection.create_session>`.
+given as the ``env`` argument to :meth:`run() <SSHClientConnection.run>`.
 Note that SSH servers may restrict which environment variables (if any)
 are accepted, so this feature may require setting options on the SSH
 server before it will work.
@@ -503,7 +503,7 @@ a message when users authenticate successfully and start a shell.
 Shell and exec sessions default to an encoding of 'utf-8', so read and
 write calls operate on strings by default. If you want to send and
 receive binary data, you can set the encoding to `None` when the
-session is opened to make read and write operate on bytes instead.
+server is started to make read and write operate on bytes instead.
 Alternate encodings can also be selected to change how strings are
 converted to and from bytes.
 
@@ -696,9 +696,8 @@ SCP server
 
 The above server examples can be modified to also support SCP by simply
 adding ``allow_scp=True`` alongside the specification of the ``sftp_factory``
-in the :func:`listen` call. This will use the same :class:`SFTPServer`
-instance when performing file I/O for both SFTP and SCP requests. For
-instance:
+in the :func:`listen` call. This will use the same ``sftp_factory`` when
+performing file I/O for both SFTP and SCP requests. For instance:
 
    .. include:: ../examples/simple_scp_server.py
       :literal:

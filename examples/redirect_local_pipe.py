@@ -1,6 +1,6 @@
 #!/usr/bin/env python3.10
 #
-# Copyright (c) 2013-2025 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2013-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -24,9 +24,9 @@ import asyncio, asyncssh, subprocess, sys
 
 async def run_client() -> None:
     async with asyncssh.connect('localhost') as conn:
-        local_proc = subprocess.Popen(r'echo "1\n2\n3"', shell=True,
-                                      stdout=subprocess.PIPE)
-        remote_result = await conn.run('tail -r', stdin=local_proc.stdout)
+        local_proc = subprocess.Popen('echo 1 && echo 2 && echo 3',
+                                      shell=True, stdout=subprocess.PIPE)
+        remote_result = await conn.run('sort -r', stdin=local_proc.stdout)
         print(remote_result.stdout, end='')
 
 try:

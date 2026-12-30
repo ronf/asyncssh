@@ -1,6 +1,6 @@
 #!/usr/bin/env python3.10
 #
-# Copyright (c) 2013-2025 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2013-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -27,7 +27,7 @@ async def run_client() -> None:
         try:
             result = await conn.run('ls abc', check=True)
         except asyncssh.ProcessError as exc:
-            print(exc.stderr, end='')
+            print(exc.stderr, end='', file=sys.stderr)
             print(f'Process exited with status {exc.exit_status}',
                   file=sys.stderr)
         else:
