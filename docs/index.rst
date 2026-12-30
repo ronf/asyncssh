@@ -214,6 +214,9 @@ A terminal type is set here because many shells only output prompts when
 they have a terminal. This also causes input to be echoed and stderr to be
 combined with stdout, and some shells may add escape sequences to the output.
 
+This approach can also be used with devices such as routers and switches, where
+commands may need to be entered in an interactive session.
+
 I/O redirection
 ---------------
 
@@ -446,6 +449,22 @@ from a dynamic port by passing in ``0`` as the listening port and then call
 :meth:`get_port() <SSHListener.get_port>` on the returned listener to
 determine which port was selected.
 
+The client can also act as a SOCKS proxy, where the application connecting to
+the listener chooses the destination of each connection. The following listens
+for SOCKS requests on port 1080:
+
+   .. code::
+
+      listener = await conn.forward_socks('localhost', 1080)
+
+UNIX domain sockets can be forwarded as well. The following forwards
+connections made to a local socket to a socket on the remote system:
+
+   .. code::
+
+      listener = await conn.forward_local_path('/tmp/local.sock',
+                                               '/var/run/remote.sock')
+
 Direct TCP connections
 ----------------------
 
@@ -525,6 +544,31 @@ The following downloads all files with extension "txt":
 
       await sftp.mget('*.txt')
 
+To follow the progress of a transfer, a function can be passed in as the
+``progress_handler`` argument. It is called as each block is copied:
+
+   .. include:: ../examples/sftp_progress.py
+      :literal:
+      :start-line: 22
+
+The block size depends on the server and can be as large as 4 MB, so there may
+be only one update for a small file. Setting the ``block_size`` argument to a
+smaller value provides more frequent updates, but can slow down the transfer.
+
+The total is 0 when the size of the file isn't known. When copying multiple
+files, the paths passed to the handler show which file is being copied.
+
+Remote files can also be read and written directly, without copying them to
+the local system. The following example adds a line to the end of a remote
+file, creating it if necessary, and then prints the contents of the file:
+
+   .. include:: ../examples/sftp_open.py
+      :literal:
+      :start-line: 22
+
+File contents are treated as UTF-8 text by default. Adding ``b`` to the mode,
+such as ``'rb'``, reads or writes `bytes` instead.
+
 See the :class:`SFTPClient` documentation for the full list of available
 actions.
 
@@ -597,6 +641,22 @@ Local to local copies are not supported.
 
 See the :func:`scp` function documentation for the complete list of
 available options.
+
+Debug logging
+-------------
+
+When a connection doesn't work as expected, debug logging can help show why.
+It uses the standard Python `logging` package, and can be enabled by adding
+the following before opening a connection:
+
+   .. code::
+
+      logging.basicConfig(level='DEBUG')
+      asyncssh.set_debug_level(2)
+
+Level 2 provides more detail than the default of 1. Level 3 also logs the
+contents of packets, which can expose passwords, so its output should not be
+shared. See :func:`set_debug_level` for more information.
 
 .. _ServerExamples:
 
