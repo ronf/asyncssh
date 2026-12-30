@@ -5634,6 +5634,51 @@ class _TestCanonicalizeHost(ServerTestCase):
             self.assertEqual(conn.get_extra_info('host'), 'testhost.test')
 
     @asynctest
+    async def test_canonicalize_keeps_config(self):
+        """Test config for the original host after canonicalization"""
+
+        with open('config', 'w') as f:
+            f.write('UserKnownHostsFile none\n'
+                    'CanonicalizeHostname yes\n'
+                    'CanonicalDomains test\n'
+                    'Host alias\n'
+                    '  Hostname testhost\n'
+                    '  User guest\n'
+                    f'  Port {self._server_port}\n'
+                    'Host *.test\n'
+                    '  User user2\n'
+                    '  ServerAliveInterval 30\n')
+
+        options = asyncssh.SSHClientConnectionOptions(config='config',
+                                                      host='alias')
+
+        for desc, kwargs in (('Config argument', {'config': 'config'}),
+                             ('Options argument', {'options': options})):
+            with self.subTest(desc):
+                async with asyncssh.connect('alias', client_keys=None,
+                                            **kwargs) as conn:
+                    self.assertEqual(conn.get_extra_info('host'),
+                                     'testhost.test')
+                    self.assertEqual(conn.get_extra_info('port'),
+                                     self._server_port)
+                    self.assertEqual(conn.get_extra_info('username'), 'guest')
+
+    @asynctest
+    async def test_match_final_host(self):
+        """Test a match block for a host name set later in a config"""
+
+        with open('config', 'w') as f:
+            f.write('UserKnownHostsFile none\n'
+                    'Match final host testhost.test\n'
+                    f'  Port {self._server_port}\n'
+                    'Host alias\n'
+                    '  Hostname testhost.test\n')
+
+        async with asyncssh.connect('alias', config='config',
+                                    client_keys='ckey') as conn:
+            self.assertEqual(conn.get_extra_info('port'), self._server_port)
+
+    @asynctest
     async def test_canonicalize_max_dots(self):
         """Test hostname canonicalization exceeding max_dots"""
 
@@ -5642,6 +5687,19 @@ class _TestCanonicalizeHost(ServerTestCase):
                                 canonicalize_max_dots=0,
                                 canonical_domains=['test']) as conn:
             self.assertEqual(conn.get_extra_info('host'), 'testhost.test')
+
+    @asynctest
+    async def test_canonicalize_fully_qualified(self):
+        """Test hostname canonicalization with a trailing dot in Hostname"""
+
+        with open('config', 'w') as f:
+            f.write('UserKnownHostsFile none\n'
+                    'Hostname localhost.\n')
+
+        async with self.connect('testhost', config='config',
+                                canonicalize_hostname=True,
+                                canonical_domains=['test']) as conn:
+            self.assertEqual(conn.get_extra_info('host'), 'localhost.')
 
     @asynctest
     async def test_canonicalize_ip_address(self):
