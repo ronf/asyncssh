@@ -173,6 +173,25 @@ This requires a POSIX-style shell and commands which don't read from stdin,
 as they could consume the marker. The output of each command must also fit
 in the receive window, which is 2 MB by default.
 
+Reading output as it arrives
+----------------------------
+
+The :meth:`run <SSHClientConnection.run>` method only returns output once a
+command has finished. To process output while a command is still running, or
+from a command which never exits by itself, lines can be read as they arrive:
+
+   .. include:: ../examples/stream_output.py
+      :literal:
+      :start-line: 22
+
+This example stops after a specific line is seen, and asks the server to
+terminate the command. Some servers don't support this.
+
+Many programs hold on to their output and send it in large blocks when they
+aren't writing to a terminal, which can make it arrive late. Some have an
+option to change this. Otherwise, setting ``term_type`` to request a terminal
+usually avoids it.
+
 Responding to prompts
 ---------------------
 
@@ -244,6 +263,42 @@ returned :class:`SSHCompletedProcess`.
 If the ``check`` argument in :meth:`run <SSHClientConnection.run>` is set
 to ``True``, any abnormal exit will raise a :exc:`ProcessError` exception
 instead of returning an :class:`SSHCompletedProcess`.
+
+Setting timeouts
+----------------
+
+The following example sets a time limit on opening a connection and on
+running a command, and detects when the server stops responding:
+
+   .. include:: ../examples/timeouts.py
+      :literal:
+      :start-line: 22
+
+The ``connect_timeout`` argument covers everything needed to open the
+connection, including authentication. The ``timeout`` argument applies only
+to a single command. When it expires, the output received so far is available
+in the exception, and the connection can still be used. However, the command
+may keep running on the server. To stop it, start it with
+:meth:`create_process <SSHClientConnection.create_process>` instead, and call
+:meth:`terminate() <SSHClientProcess.terminate>` if
+:meth:`wait() <SSHClientProcess.wait>` times out.
+
+The ``keepalive_interval`` and ``keepalive_count_max`` arguments work
+together to detect a connection which has silently failed, which a client
+could otherwise wait on indefinitely. After 15 seconds without receiving
+anything from the server, a keepalive message is sent, and this is repeated
+every 15 seconds until something is received. If 3 of these messages are sent
+and another 15 seconds pass with no response, the connection is closed.
+
+This means the total time before the connection is closed is the interval
+multiplied by one more than the count, or 60 seconds in this example. By
+default, ``keepalive_interval`` is 0, which disables this check, and
+``keepalive_count_max`` is 3.
+
+If the connection is lost while a command is running,
+:meth:`run() <SSHClientConnection.run>` raises an error only when
+``check=True`` is set. Otherwise, it returns the output received so far with
+an ``exit_status`` of `None`.
 
 Running multiple clients
 ------------------------
