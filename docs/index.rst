@@ -373,6 +373,44 @@ going to stderr with a different data type. Instead, it will be mixed
 with output going to stdout (unless it is redirected elsewhere by the
 remote command).
 
+Running an interactive terminal session
+---------------------------------------
+
+The following example connects the local terminal to a remote shell, in the
+same way as the ``ssh`` command:
+
+   .. include:: ../examples/terminal_session.py
+      :literal:
+      :start-line: 22
+
+The local terminal is set to raw mode, so that keys such as Ctrl-C are sent
+to the remote system instead of being handled locally. Its original settings
+are restored when the session ends. Changes to the size of the terminal
+window are also passed on to the remote system.
+
+This example must be run from a terminal, and doesn't work on Windows.
+
+Answering login questions
+-------------------------
+
+Some servers ask questions as part of logging in, such as requesting a
+verification code. This is known as keyboard-interactive authentication. The
+following example shows these questions to the user and returns the answers:
+
+   .. include:: ../examples/kbdint_client.py
+      :literal:
+      :start-line: 22
+
+The server decides how many questions to ask and whether each answer should
+be shown as it is typed. It may also send more than one set of questions.
+
+Waiting for the user to type blocks the event loop here. Programs which have
+other work to do can make ``kbdint_challenge_received()`` a coroutine, and
+use something like :func:`asyncio.to_thread` to read the answers.
+
+When a server asks only for a password, the ``password`` argument can be used
+instead of a custom :class:`SSHClient`.
+
 Connecting through a jump host
 ------------------------------
 
