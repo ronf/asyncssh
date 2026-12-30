@@ -100,6 +100,39 @@ async def _handle_client(process, release):
     elif action == 'redirect_stderr':
         await process.redirect_stderr(process.stdin)
         await process.stderr.drain()
+    elif action.startswith('redirect_both '):
+        stdout, stderr = asyncio.StreamReader(), asyncio.StreamReader()
+        source = action.split()[1]
+
+        if source == 'stream':
+            await process.redirect(stdout=stdout, stderr=stderr)
+            stdout.feed_data(b'out')
+            stdout.feed_eof()
+        elif source == 'file':
+            await process.redirect(stdout='stdout', stderr=stderr)
+        else:
+            await process.redirect(stdout=asyncssh.DEVNULL, stderr=stderr)
+
+        await process.stdout.drain()
+
+        stderr.feed_data(b'err')
+        stderr.feed_eof()
+        await process.stderr.drain()
+
+        # Leave the channel open until the client has received EOF
+        await process.stdin.read()
+        process.exit(3)
+    elif action == 'redirect_after_exit':
+        stdout = asyncio.StreamReader()
+        late_file = _LateAsyncFile()
+        await process.redirect(stdout=stdout, stderr=late_file)
+        process.exit(3)
+
+        stdout.feed_data(b'out')
+        late_file.release.set()
+    elif action == 'redirect_file_and_exit':
+        await process.redirect_stdout('stdout')
+        process.exit(3)
     elif action in ('set_redirect_pid', 'unset_redirect_pid'):
         def _os_kill(pid, sig):
             if pid == 99999: # pragma: no branch
@@ -199,6 +232,24 @@ class _FailingAsyncFile:
         await wait_for_condition(self.fail_when)
 
         raise OSError('Write failed')
+
+    async def close(self):
+        """Close the file"""
+
+
+class _LateAsyncFile:
+    """An async file which returns data only after it is released"""
+
+    def __init__(self):
+        self.release = asyncio.Event()
+
+    async def read(self, n):
+        """Wait to be released and then return data"""
+
+        # pylint: disable=unused-argument
+
+        await self.release.wait()
+        return b'err'
 
     async def close(self):
         """Close the file"""
@@ -1469,6 +1520,67 @@ class _TestRedirectionErrors(_TestProcess):
                     self.assertEqual(result.stderr, data)
 
                     await self._check_conn_open(conn)
+
+    @asynctest
+    async def test_stderr_after_stdout_eof(self):
+        """Test redirected stderr being sent after redirected stdout ends"""
+
+        with open('stdout', 'w', encoding='utf-8') as file:
+            file.write('out')
+
+        for source, output in (('stream', 'out'), ('file', 'out'),
+                               ('devnull', '')):
+            with self.subTest(source=source):
+                async with self.connect() as conn:
+                    process = await conn.create_process(
+                        f'redirect_both {source}')
+
+                    # These return only after EOF is received
+                    self.assertEqual(await asyncio.wait_for(
+                        process.stdout.read(), 5), output)
+                    self.assertEqual(await asyncio.wait_for(
+                        process.stderr.read(), 5), 'err')
+
+                    process.stdin.write_eof()
+
+                    result = await asyncio.wait_for(process.wait(), 5)
+                    self.assertEqual(result.exit_status, 3)
+
+                    await self._check_conn_open(conn)
+
+    @asynctest
+    async def test_output_after_exit(self):
+        """Test redirected output being discarded after a process exits"""
+
+        with open('stdout', 'wb') as file:
+            file.write(8*1024*1024*b'*')
+
+        for action in ('redirect_after_exit', 'redirect_file_and_exit'):
+            with self.subTest(action=action):
+                async with self.connect() as conn:
+                    result = await asyncio.wait_for(conn.run(action), 5)
+                    self.assertEqual(result.exit_status, 3)
+
+                    await self._check_conn_open(conn)
+
+    @asynctest
+    async def test_process_input_after_eof(self):
+        """Test input from another process being discarded after EOF"""
+
+        async with self.connect() as conn:
+            source = await conn.create_process()
+            target = await conn.create_process(stdin=source.stdout)
+
+            target.channel.write_eof()
+            source.stdin.write('xxx')
+
+            result = await asyncio.wait_for(target.wait(), 5)
+            self.assertEqual(result.stdout, '')
+
+            source.stdin.write_eof()
+            await asyncio.wait_for(source.wait(), 5)
+
+            await self._check_conn_open(conn)
 
     @unittest.skipIf(sys.platform == 'win32', 'skip signal tests on Windows')
     @asynctest

@@ -233,6 +233,7 @@ class _FileReader(_UnicodeReader[AnyStr]):
     def close(self) -> None:
         """Stop forwarding data from the file"""
 
+        self._paused = True
         self._file.close()
 
 
@@ -290,6 +291,7 @@ class _AsyncFileReader(_UnicodeReader[AnyStr]):
     def close(self) -> None:
         """Stop forwarding data from the file"""
 
+        self._paused = True
         self._conn.create_task(self._file.close())
 
 
@@ -680,7 +682,13 @@ class _StreamReader(_UnicodeReader[AnyStr]):
         self.feed()
 
     def close(self) -> None:
-        """Ignore close -- the caller must clean up the associated transport"""
+        """Stop forwarding data from the stream
+
+           The caller must clean up the associated transport.
+
+        """
+
+        self._paused = True
 
 
 class _StreamWriter(_QueuedWriter[AnyStr]):
@@ -874,6 +882,8 @@ class SSHProcess(SSHStreamSession[AnyStr]):
 
         self._readers: Dict[Optional[int], _ReaderProtocol] = {}
         self._send_eof: Dict[Optional[int], bool] = {}
+        self._send_eof_pending = False
+        self._redirects_pending = 0
 
         self._writers: Dict[Optional[int], _WriterProtocol[AnyStr]] = {}
         self._recv_eof: Dict[Optional[int], bool] = {}
@@ -978,8 +988,7 @@ class SSHProcess(SSHStreamSession[AnyStr]):
         if source == PIPE:
             reader: Optional[_ReaderProtocol] = None
         elif source == DEVNULL:
-            assert self._chan is not None
-            self._chan.write_eof()
+            self._send_eof_pending = True
             reader = None
         elif isinstance(source, SSHReader):
             reader_stream, reader_datatype = source.get_redirect_info()
@@ -1029,6 +1038,8 @@ class SSHProcess(SSHStreamSession[AnyStr]):
             reader.feed()
         elif isinstance(reader, _ProcessReader):
             reader_process.feed_recv_buf(reader_datatype, writer)
+
+        self._maybe_send_eof()
 
     async def _create_writer(self, target: ProcessTarget, bufsize: int,
                              send_eof: bool, recv_eof: bool,
@@ -1131,6 +1142,7 @@ class SSHProcess(SSHStreamSession[AnyStr]):
 
         self._readers = {}
         self._writers = {}
+        self._send_eof = {}
 
     def data_received(self, data: AnyStr, datatype: DataType) -> None:
         """Handle incoming data from the SSH channel"""
@@ -1171,23 +1183,44 @@ class SSHProcess(SSHStreamSession[AnyStr]):
         """Feed data to the channel"""
 
         assert self._chan is not None
-        self._chan.write(data, datatype)
+
+        try:
+            self._chan.write(data, datatype)
+        except BrokenPipeError as exc:
+            self.logger.info('Error forwarding redirected data: %s', exc)
+            self._close_reader(datatype)
 
     def feed_eof(self, datatype: DataType) -> None:
         """Feed EOF to the channel"""
 
-        if self._send_eof[datatype]:
-            assert self._chan is not None
-            self._chan.write_eof()
+        if self._send_eof.get(datatype):
+            self._send_eof_pending = True
 
-        self._readers[datatype].close()
-        self.clear_reader(datatype)
+        self._close_reader(datatype)
 
     def feed_close(self, datatype: DataType) -> None:
         """Feed pipe close to the channel"""
 
-        if datatype in self._readers:
-            self.feed_eof(datatype)
+        self.feed_eof(datatype)
+
+    def _close_reader(self, datatype: DataType) -> None:
+        """Close a reader forwarding data to the channel, if still open"""
+
+        reader = self._readers.get(datatype)
+
+        if reader:
+            reader.close()
+            self.clear_reader(datatype)
+
+    def _maybe_send_eof(self) -> None:
+        """Send a pending EOF once all redirected data has been sent"""
+
+        if self._send_eof_pending and not self._readers and \
+                not self._redirects_pending:
+            self._send_eof_pending = False
+
+            assert self._chan is not None
+            self._chan.write_eof()
 
     def feed_recv_buf(self, datatype: DataType,
                       writer: _WriterProtocol[AnyStr]) -> None:
@@ -1245,6 +1278,7 @@ class SSHProcess(SSHStreamSession[AnyStr]):
         del self._readers[datatype]
         del self._send_eof[datatype]
         self._unblock_drain(datatype)
+        self._maybe_send_eof()
 
     def set_writer(self, writer: Optional[_WriterProtocol[AnyStr]],
                    recv_eof: bool, datatype: DataType) -> None:
@@ -1811,7 +1845,8 @@ class SSHServerProcess(SSHProcess[AnyStr], SSHServerStreamSession[AnyStr]):
            :param send_eof:
                Whether or not to send EOF to the channel when EOF is
                received from stdout or stderr, defaulting to `True`. If
-               set to `False`, the channel will remain open after EOF is
+               both are redirected, EOF is sent after both have ended.
+               If set to `False`, the channel will remain open after EOF is
                received on stdout or stderr, and multiple sources can be
                redirected to the channel.
            :param recv_eof:
@@ -1829,12 +1864,19 @@ class SSHServerProcess(SSHProcess[AnyStr], SSHServerStreamSession[AnyStr]):
         if stdin:
             await self._create_writer(stdin, bufsize, send_eof, recv_eof)
 
-        if stdout:
-            await self._create_reader(stdout, bufsize, send_eof, recv_eof)
+        # Don't send EOF on stdout before stderr has been redirected
+        self._redirects_pending += 1
 
-        if stderr:
-            await self._create_reader(stderr, bufsize, send_eof, recv_eof,
-                                      EXTENDED_DATA_STDERR)
+        try:
+            if stdout:
+                await self._create_reader(stdout, bufsize, send_eof, recv_eof)
+
+            if stderr:
+                await self._create_reader(stderr, bufsize, send_eof, recv_eof,
+                                          EXTENDED_DATA_STDERR)
+        finally:
+            self._redirects_pending -= 1
+            self._maybe_send_eof()
 
     async def redirect_stdin(self, target: ProcessTarget,
                              bufsize: int = io.DEFAULT_BUFFER_SIZE,
