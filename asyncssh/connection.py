@@ -5894,13 +5894,18 @@ class SSHClientConnection(SSHConnection):
         new_stdin: Optional[ProcessSource] = stdin
         process: SSHClientProcess
 
-        if input:
-            chan.write(input)
-            chan.write_eof()
-            new_stdin = None
+        try:
+            if input:
+                chan.write(input)
+                chan.write_eof()
+                new_stdin = None
 
-        await process.redirect(new_stdin, stdout, stderr,
-                               bufsize, send_eof, recv_eof)
+            await process.redirect(new_stdin, stdout, stderr,
+                                   bufsize, send_eof, recv_eof)
+        except BaseException:
+            chan.terminate()
+            chan.abort()
+            raise
 
         return process
 
@@ -5949,21 +5954,26 @@ class SSHClientConnection(SSHConnection):
 
             return SSHSubprocessTransport(protocol_factory)
 
-        _, transport = await self.create_session(transport_factory, command,
-                                                 encoding=encoding,
-                                                 **kwargs) # type: ignore
+        chan, transport = await self.create_session(transport_factory, command,
+                                                    encoding=encoding,
+                                                    **kwargs) # type: ignore
 
         new_stdin: Optional[ProcessSource] = stdin
         transport: SSHSubprocessTransport
 
-        if input:
-            stdin_pipe = cast(SSHSubprocessWritePipe,
-                              transport.get_pipe_transport(0))
-            stdin_pipe.write(input)
-            stdin_pipe.write_eof()
-            new_stdin = None
+        try:
+            if input:
+                stdin_pipe = cast(SSHSubprocessWritePipe,
+                                  transport.get_pipe_transport(0))
+                stdin_pipe.write(input)
+                stdin_pipe.write_eof()
+                new_stdin = None
 
-        await transport.redirect(new_stdin, stdout, stderr, bufsize)
+            await transport.redirect(new_stdin, stdout, stderr, bufsize)
+        except BaseException:
+            chan.terminate()
+            chan.abort()
+            raise
 
         return transport, transport.get_protocol()
     # pylint: enable=redefined-builtin
@@ -7226,9 +7236,14 @@ class SSHClientConnection(SSHConnection):
                                                     env=env, send_env=send_env,
                                                     encoding=None)
 
-        return await start_sftp_client(self, self._loop,
-                                       self._utf8_decode_errors, reader, writer,
-                                       path_encoding, path_errors, sftp_version)
+        try:
+            return await start_sftp_client(self, self._loop,
+                                           self._utf8_decode_errors,
+                                           reader, writer, path_encoding,
+                                           path_errors, sftp_version)
+        except BaseException:
+            writer.channel.abort()
+            raise
 
 
 class SSHServerConnection(SSHConnection):

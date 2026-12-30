@@ -38,7 +38,8 @@ from asyncssh.constants import MSG_DISCONNECT
 from asyncssh.packet import String, UInt32
 
 from .server import ServerTestCase
-from .util import asynctest, echo, wait_for_condition
+from .util import asynctest, cancel_during, echo, wait_channels_closed
+from .util import wait_for_condition
 
 if sys.platform != 'win32': # pragma: no branch
     import fcntl
@@ -1566,6 +1567,23 @@ class _TestRedirectionErrors(_TestProcess):
         self.assertEqual(result.stdout, 'xxx')
 
     @asynctest
+    async def test_open_error(self):
+        """Test the process being stopped when a file can't be opened"""
+
+        for name in ('stdin', 'stdout', 'stderr'):
+            with self.subTest(name=name):
+                with patch('asyncssh.SSHServerProcess.signal_received') as sig:
+                    async with self.connect() as conn:
+                        with self.assertRaises(FileNotFoundError):
+                            await conn.create_process(**{name: 'missing/file'})
+
+                        await wait_channels_closed(conn)
+
+                        sig.assert_called_once_with('TERM')
+
+                        await self._check_conn_open(conn)
+
+    @asynctest
     async def test_stdin_read_error(self):
         """Test read errors on redirected stdin ending its input"""
 
@@ -1815,6 +1833,25 @@ class _TestAsyncFileRedirection(_TestProcess):
 @unittest.skipIf(sys.platform == 'win32', 'skip pipe tests on Windows')
 class _TestProcessPipes(_TestProcess):
     """Unit tests for AsyncSSH process I/O using pipes"""
+
+    @asynctest
+    async def test_cancel_redirect(self):
+        """Test the channel closing when redirecting output is cancelled"""
+
+        rpipe, wpipe = os.pipe()
+
+        try:
+            async with self.connect() as conn:
+                await cancel_during(
+                    conn.create_process(stdout=wpipe),
+                    'asyncssh.process.SSHProcess._create_writer')
+
+                await wait_channels_closed(conn)
+
+                result = await conn.run(input='xxx')
+                self.assertEqual(result.stdout, 'xxx')
+        finally:
+            os.close(rpipe)
 
     @asynctest
     async def test_stdin_pipe(self):

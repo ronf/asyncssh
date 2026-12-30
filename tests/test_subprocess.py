@@ -26,7 +26,8 @@ from typing import Any, Dict, List
 import asyncssh
 
 from .server import Server, ServerTestCase
-from .util import asynctest, echo, track_calls, wait_for_condition
+from .util import asynctest, echo, track_calls, wait_channels_closed
+from .util import wait_for_condition
 
 class _SubprocessProtocol(asyncssh.SSHSubprocessProtocol):
     """Unit test SSH subprocess protocol"""
@@ -126,6 +127,18 @@ class _TestSubprocess(ServerTestCase):
             self.assertEqual(sep.join([data]), sep.join(buf))
 
         transport.close()
+
+    @asynctest
+    async def test_redirect_error(self):
+        """Test the channel closing when a file can't be opened"""
+
+        async with self.connect() as conn:
+            with self.assertRaises(FileNotFoundError):
+                await _create_subprocess(conn, stdout='missing/file')
+
+            await wait_channels_closed(conn)
+
+            await self._check_subprocess(conn)
 
     @asynctest
     async def test_shell(self):

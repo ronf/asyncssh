@@ -90,8 +90,9 @@ from asyncssh.sftp import _lookup_gid, _lookup_group, _lookup_uid, _lookup_user
 from asyncssh.sftp import _open_file
 
 from .server import ServerTestCase
-from .util import add_async_tests, also_async, asynctest
-from .util import sync_with_server, track_calls, wait_for_condition
+from .util import add_async_tests, also_async, asynctest, cancel_during
+from .util import sync_with_server, track_calls, wait_channels_closed
+from .util import wait_for_condition
 
 
 def _getpwuid_error(uid):
@@ -4725,6 +4726,42 @@ class _TestSFTP(_CheckSFTP):
                    [b'xxx']):
             # pylint: disable=no-value-for-parameter
             self._dummy_sftp_client_v6()
+
+    @asynctest
+    async def test_cancel_start(self):
+        """Test the channel closing when starting a client is cancelled"""
+
+        for method in ('SFTPServerHandler.recv_packet',
+                       'SFTPClientHandler.request_limits'):
+            with self.subTest(method=method):
+                async with self.connect() as conn:
+                    await cancel_during(conn.start_sftp_client(),
+                                        'asyncssh.sftp.' + method)
+
+                    await wait_channels_closed(conn)
+
+                    async with conn.start_sftp_client() as sftp:
+                        self.assertTrue(await sftp.isdir('.'))
+
+    @asynctest
+    async def test_start_error(self):
+        """Test the channel closing when starting a client fails"""
+
+        async def _recv_packet(_self):
+            """Return an unexpected response to init"""
+
+            return SSHPacket(Byte(FXP_STATUS))
+
+        async with self.connect() as conn:
+            with patch('asyncssh.sftp.SFTPClientHandler.recv_packet',
+                       _recv_packet):
+                with self.assertRaises(SFTPBadMessage):
+                    await conn.start_sftp_client()
+
+            await wait_channels_closed(conn)
+
+            async with conn.start_sftp_client() as sftp:
+                self.assertTrue(await sftp.isdir('.'))
 
     def test_close_after_init(self):
         """Test close immediately after init request at start"""
