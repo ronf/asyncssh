@@ -5689,6 +5689,35 @@ class _TestCanonicalizeHost(ServerTestCase):
             self.assertEqual(conn.get_extra_info('host'), 'testhost.test')
 
     @asynctest
+    async def test_canonicalize_host_unchanged(self):
+        """Test parsing config again when canonicalization changes nothing"""
+
+        for desc, canon_config in (
+                ('No domains', ''),
+                ('Exceeds max dots', 'CanonicalDomains test\n'
+                                     'CanonicalizeMaxDots 0\n'),
+                ('Not found', 'CanonicalDomains xxx\n')):
+            with self.subTest(desc):
+                with open('config', 'w') as f:
+                    f.write('UserKnownHostsFile none\n'
+                            'CanonicalizeHostname yes\n'
+                            f'{canon_config}'
+                            'Host alias\n'
+                            '  Hostname testhost.test\n'
+                            'Host *.test\n'
+                            '  User guest\n'
+                            'Match canonical\n'
+                            f'  Port {self._server_port}\n')
+
+                async with asyncssh.connect('alias', config='config',
+                                            client_keys=None) as conn:
+                    self.assertEqual(conn.get_extra_info('host'),
+                                     'testhost.test')
+                    self.assertEqual(conn.get_extra_info('username'), 'guest')
+                    self.assertEqual(conn.get_extra_info('port'),
+                                     self._server_port)
+
+    @asynctest
     async def test_canonicalize_fully_qualified(self):
         """Test hostname canonicalization with a trailing dot in Hostname"""
 

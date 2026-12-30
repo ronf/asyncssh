@@ -812,12 +812,14 @@ async def _connect(options: _Options, config: DefTuple[ConfigPaths],
     canon_host = await _canonicalize_host(loop, options)
 
     host = canon_host if canon_host else options.host
-    canonical = bool(canon_host)
-    final = options.config.has_match_final()
 
-    if canonical or final:
+    # As in OpenSSH, parse the config again whenever canonicalization is
+    # enabled, even if it was skipped or didn't change the host name
+    canonical = bool(options.canonicalize_hostname)
+
+    if canonical or options.config.has_match_final():
         options.update(last_config=options.config, host=host, reload=True,
-                       canonical=canonical, final=final)
+                       canonical=canonical, final=True)
 
     host = options.host
     port = options.port

@@ -505,6 +505,9 @@ class _TestClientConfig(_TestConfig):
                                    canonical=False)
         self.assertEqual(config.get('RemoteCommand'), 'echo a;1')
 
+        config = self._parse_twice(config_data, new_host='a;1')
+        self.assertEqual(config.get('RemoteCommand'), 'echo a;1')
+
         with self.assertRaises(asyncssh.ConfigParseError):
             self._parse_twice(config_data, new_host='b;1')
 

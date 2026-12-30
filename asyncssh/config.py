@@ -840,8 +840,12 @@ class SSHClientConfig(SSHConfig):
             self._orig_host = cast(SSHClientConfig, last_config)._orig_host
 
             if canonical:
-                self._options['Hostname'] = host
-                self._literals.discard('Hostname')
+                last_host = cast(str, self._options.get('Hostname', ''))
+
+                # Only a host name set in the config remains a literal
+                if host != lowercase_host(last_host):
+                    self._options['Hostname'] = host
+                    self._literals.discard('Hostname')
 
         # A tunnel argument overrides ProxyJump, but can also be an already
         # open connection, or None to not use a tunnel
