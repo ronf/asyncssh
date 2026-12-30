@@ -60,11 +60,14 @@ _unsafe_user_pattern = re.compile(r'^\.\.?$|^~|^[A-Za-z]:|[/\\]|\$\{.*?\}')
 # here, with no leading '-' and at most one '%', to allow for an IPv6 zone.
 # User names vary more, so only shell metacharacters, control characters,
 # and words beginning with '-', '#', or '~' are rejected. Ports must
-# contain only digits.
+# contain only digits. Tunnels follow the rules for host names, but can
+# be a comma-separated list where no host or user begins with '-'.
 _unsafe_shell_host_pattern = re.compile(r'^-|[^\w.:%/+@=-]|%.*%')
 _unsafe_shell_user_pattern = \
     re.compile(r'(?:^|\s)[-#~]|[\'`"$\\;&<>|(){}*?\[\]\x00-\x1f\x7f]')
 _unsafe_shell_port_pattern = re.compile(r'^$|[^0-9]')
+_unsafe_shell_tunnel_pattern = \
+    re.compile(r'(?:^|[,@])-|[^\w.:%/+@=,-]|%.*%')
 
 
 if sys.platform == 'win32': # pragma: cover only win32
@@ -802,6 +805,7 @@ class SSHClientConfig(SSHConfig):
                        'UserKnownHostsFile'}
     _shell_expand = {'ProxyCommand', 'RemoteCommand'}
     _shell_unsafe = {'h': _unsafe_shell_host_pattern,
+                     'j': _unsafe_shell_tunnel_pattern,
                      'k': _unsafe_shell_host_pattern,
                      'n': _unsafe_shell_host_pattern,
                      'p': _unsafe_shell_port_pattern,
@@ -811,11 +815,16 @@ class SSHClientConfig(SSHConfig):
     def __init__(self, last_config: 'SSHConfig', reload: bool,
                  canonical: bool, final: bool, local_user: str,
                  user: str, host: str, port: int,
-                 host_key_alias: Optional[str]) -> None:
+                 host_key_alias: Optional[str], tunnel: object) -> None:
         super().__init__(last_config, reload, canonical, final)
 
         self._local_user = local_user
         self._orig_host = host
+
+        # A tunnel argument overrides ProxyJump, but can also be an already
+        # open connection, or None to not use a tunnel
+        self._override_tunnel = tunnel != ()
+        self._tunnel = tunnel if isinstance(tunnel, str) else None
 
         if user != ():
             self._options['User'] = user
@@ -881,10 +890,9 @@ class SSHClientConfig(SSHConfig):
             if not _expand_pattern.search(value):
                 self._literals.add(option)
 
-    def _set_host_key_alias(self, option: str, args: List[str]) -> None:
-        """Set host key alias config option"""
+    def _set_literal_string(self, option: str, args: List[str]) -> None:
+        """Set a string config option which is never expanded"""
 
-        # This option is never expanded, so its value is always literal
         if option not in self._options:
             self._literals.add(option)
 
@@ -977,6 +985,9 @@ class SSHClientConfig(SSHConfig):
         port = str(self._options.get('Port', DEFAULT_PORT))
         user = cast(str, self._options.get('User') or self._local_user)
         alias = cast(Optional[str], self._options.get('HostKeyAlias'))
+        tunnel = self._tunnel if self._override_tunnel else \
+            cast(Optional[str], self._options.get('ProxyJump'))
+        hops = [hop.strip() for hop in (tunnel or '').split(',')]
         home = os.path.expanduser('~')
 
         conn_info = ''.join((local_host, host, port, user))
@@ -985,6 +996,7 @@ class SSHClientConfig(SSHConfig):
 
         self._tokens.update({'C': conn_hash,
                              'h': host,
+                             'j': ','.join(hops),
                              'k': alias.lower() if alias else self._orig_host,
                              'L': short_local_host,
                              'l': local_host,
@@ -995,6 +1007,9 @@ class SSHClientConfig(SSHConfig):
 
         if 'Hostname' in self._literals:
             self._trusted_tokens.add('h')
+
+        if not self._override_tunnel and 'ProxyJump' in self._literals:
+            self._trusted_tokens.add('j')
 
         # The original host is used when HostKeyAlias isn't set
         if alias and 'HostKeyAlias' in self._literals:
@@ -1047,7 +1062,7 @@ class SSHClientConfig(SSHConfig):
         ('HostbasedAuthentication',         SSHConfig._set_bool),
         ('HostKeyAlgorithms',               SSHConfig._set_string),
         ('Hostname',                        _set_hostname),
-        ('HostKeyAlias',                    _set_host_key_alias),
+        ('HostKeyAlias',                    _set_literal_string),
         ('IdentitiesOnly',                  SSHConfig._set_bool),
         ('IdentityAgent',                   SSHConfig._set_string),
         ('IdentityFile',                    SSHConfig._append_string),
@@ -1059,7 +1074,7 @@ class SSHClientConfig(SSHConfig):
         ('PreferredAuthentications',        SSHConfig._set_string),
         ('Port',                            SSHConfig._set_int),
         ('ProxyCommand',                    _set_command),
-        ('ProxyJump',                       SSHConfig._set_string),
+        ('ProxyJump',                       _set_literal_string),
         ('PubkeyAcceptedAlgorithms',        SSHConfig._set_string),
         ('PubkeyAuthentication',            _set_pubkey_auth),
         ('RefuseConnection',                _refuse_connection),

@@ -1826,6 +1826,7 @@ The following client config token expansions are currently supported:
   %d    Local user's home directory
   %h    Remote host (in lowercase, unless it is an IP address)
   %i    Local uid (UNIX-only)
+  %j    Jump hosts to connect through, or empty if there are none
   %k    Host key alias if set, or else the same as %n
   %L    Short local hostname (without the domain)
   %l    Local hostname (including the domain)
@@ -1834,6 +1835,11 @@ The following client config token expansions are currently supported:
   %r    Remote username
   %u    Local username
   ===== ============================================================
+
+The value of %j is the ``tunnel`` argument if it's a string, or else the
+value of ProxyJump. It is empty when an already open connection is passed
+as the tunnel. When connecting through multiple hosts, the value used for
+each jump host includes only the hosts before it.
 
 These expansions are available in the values of the following config options:
 
@@ -1856,17 +1862,19 @@ some of these tokens are checked, and an error is raised if they are unsafe:
   * The values of %h, %k, and %n can contain only letters, digits, and the
     characters '.', '_', '-', ':', '%', '/', '+', '@', and '='. They can't
     begin with '-' or contain more than one '%'.
+  * The value of %j can also contain commas, but no host or user in it
+    can begin with '-'.
   * The values of %r and %u can't contain shell metacharacters or any
     words which begin with '-', '#', or '~'.
   * The value of %p must be numeric.
 
 As in OpenSSH, the values of %h and %r are not checked when they are set
 literally by Hostname or User in a config file, without using token or
-environment variable expansions. The value of %k is not checked when it
-is set by HostKeyAlias in a config file. The local username in %u, and in %r
-when no User is set, is also not checked when it matches the name the
-OS reports for the current process, rather than one set in environment
-variables such as LOGNAME or USER.
+environment variable expansions. The values of %j and %k are not checked
+when they are set by ProxyJump or HostKeyAlias in a config file. The local
+username in %u, and in %r when no User is set, is also not checked when it
+matches the name the OS reports for the current process, rather than one
+set in environment variables such as LOGNAME or USER.
 
 These checks aren't done in the other config options listed above. Since
 a host or user name containing '/' or '..' can change which file or agent

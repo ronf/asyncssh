@@ -420,12 +420,13 @@ class _TestClientConfig(_TestConfig):
 
     def _load_config(self, config, last_config=None, reload=False,
                      canonical=False, final=False, local_user='user',
-                     user=(), host='host', port=(), host_key_alias=()):
+                     user=(), host='host', port=(), host_key_alias=(),
+                     tunnel=()):
         """Load a client configuration"""
 
         return SSHClientConfig.load(last_config, config, reload, canonical,
                                     final, local_user, user, host, port,
-                                    host_key_alias)
+                                    host_key_alias, tunnel)
 
     def test_client_time_intervals(self):
         """Test client time interval config options"""
@@ -846,6 +847,52 @@ class _TestClientConfig(_TestConfig):
 
                     self.assertEqual(config.get('RemoteCommand'), result)
 
+    def test_percent_expansion_tunnel(self):
+        """Test expansion of the jump hosts being connected through"""
+
+        jump = 'ProxyJump user@jump1:2222,jump2\n'
+
+        for config_data, tunnel, result in (
+                ('', (), ''),
+                (jump, (), 'user@jump1:2222,jump2'),
+                ('ProxyJump none\n' + jump, (), ''),
+                ('ProxyCommand prog\n', (), ''),
+                ('', 'Jump3', 'Jump3'),
+                ('', ' user@jump3 , jump4:22 ', 'user@jump3,jump4:22'),
+                (jump, 'jump3', 'jump3'),
+                (jump, None, ''),
+                (jump, object(), '')):
+            with self.subTest(config_data=config_data, tunnel=tunnel):
+                config = self._parse_config(
+                    config_data + 'RemoteCommand x%jx', tunnel=tunnel)
+
+                self.assertEqual(config.get('RemoteCommand'), f'x{result}x')
+
+    def test_tunnel_expansion_options(self):
+        """Test expansion of the tunnel argument in client options"""
+
+        self._parse_config('ProxyJump jump1\n'
+                           'UserKnownHostsFile known_hosts.d/%j\n'
+                           'GlobalKnownHostsFile none')
+
+        options = asyncssh.SSHClientConnectionOptions(config='config',
+                                                      host='host')
+
+        self.assertEqual(options.known_hosts, ['known_hosts.d/jump1'])
+
+        options = asyncssh.SSHClientConnectionOptions(config='config',
+                                                      host='host',
+                                                      tunnel='jump2')
+
+        self.assertEqual(options.known_hosts, ['known_hosts.d/jump2'])
+
+        # The argument is still used when the config is reloaded
+        options = asyncssh.SSHClientConnectionOptions(
+            options, reload=True, canonical=True, host='newhost')
+
+        self.assertEqual(options.known_hosts, ['known_hosts.d/jump2'])
+        self.assertEqual(options.tunnel, 'jump2')
+
     def test_known_hosts_expansion(self):
         """Test expansion being done in only the user known hosts files"""
 
@@ -1022,6 +1069,15 @@ class _TestClientConfig(_TestConfig):
                  {'host_key_alias': 'x;id'}),
                 ('Leading dash in host key alias', 'echo %k',
                  {'host_key_alias': '-oX'}),
+                ('Shell metacharacter in tunnel', 'echo %j',
+                 {'tunnel': 'jump1,x;id'}),
+                ('Whitespace in tunnel', 'echo %j', {'tunnel': 'x y'}),
+                ('Leading dash in tunnel', 'echo %j', {'tunnel': '-oX'}),
+                ('Leading dash in later tunnel host', 'echo %j',
+                 {'tunnel': 'jump1, -oX'}),
+                ('Leading dash in tunnel host after user', 'echo %j',
+                 {'tunnel': 'user@-oX'}),
+                ('Variable in tunnel', 'echo %j', {'tunnel': 'x%OS,y%'}),
                 ('Shell metacharacter in user', 'echo %r', {'user': 'u|id'}),
                 ('Newline in user', 'echo %r', {'user': 'u\nid'}),
                 ('Leading dash in user', 'echo %r@host', {'user': '-oX'}),
@@ -1088,6 +1144,11 @@ class _TestClientConfig(_TestConfig):
 
         self.assertEqual(config.get('RemoteCommand'), 'echo a;1')
 
+        config = self._parse_config('ProxyJump DOM\\user@jump\n'
+                                    'RemoteCommand echo %j')
+
+        self.assertEqual(config.get('RemoteCommand'), 'echo DOM\\user@jump')
+
     def test_command_literal_names_still_checked(self):
         """Test names which are checked despite literal values in a config"""
 
@@ -1103,6 +1164,8 @@ class _TestClientConfig(_TestConfig):
                 ('Host key alias set to none',
                  'HostKeyAlias none\nRemoteCommand echo %k',
                  {'host': 'x;id'}),
+                ('Tunnel argument overrides config',
+                 'ProxyJump a;1\nRemoteCommand echo %j', {'tunnel': 'x;id'}),
                 ('Original host', 'Hostname host\nRemoteCommand echo %n',
                  {'host': 'x;id'}),
                 ('Expansion in user', 'User ${USERVAR}\n'
@@ -1141,6 +1204,16 @@ class _TestClientConfig(_TestConfig):
             self._parse_config(command, last_config=last_config,
                                host_key_alias='a;1')
 
+        last_config = self._parse_config('ProxyJump a;1')
+        command = 'RemoteCommand echo %j'
+
+        config = self._parse_config(command, last_config=last_config)
+        self.assertEqual(config.get('RemoteCommand'), 'echo a;1')
+
+        with self.assertRaises(asyncssh.ConfigParseError):
+            self._parse_config(command, last_config=last_config,
+                               tunnel='a;1')
+
     def test_remote_command_safe_tokens(self):
         """Test host and user names allowed in remote command expansion"""
 
@@ -1159,6 +1232,12 @@ class _TestClientConfig(_TestConfig):
             with self.subTest(host=host):
                 config = self._parse_config('ProxyCommand prog %h', host=host)
                 self.assertEqual(config.get('ProxyCommand'), ['prog', host])
+
+        for tunnel in ('jump', 'user@jump1:22,jump-2', 'fe80::1%en0'):
+            with self.subTest(tunnel=tunnel):
+                config = self._parse_config('ProxyCommand prog %j',
+                                            tunnel=tunnel)
+                self.assertEqual(config.get('ProxyCommand'), ['prog', tunnel])
 
         for user in ('user', 'First Last', 'user@example.com', 'a-b',
                      'user_x.com#EXT#@y.com', 'J\xfcrgen', '\u5c71\u7530',

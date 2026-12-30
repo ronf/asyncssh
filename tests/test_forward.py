@@ -809,6 +809,26 @@ class _TestTCPForwarding(_CheckForwarding):
             os.remove('.ssh/config')
 
     @asynctest
+    async def test_ssh_tunnel_token(self):
+        """Test each host in a tunnel seeing only the hosts before it"""
+
+        hops = [f'ckey@{self._server_addr}:{self._server_port}'] * 3
+
+        write_file('.ssh/config', 'Match exec "echo [%j]"\n', 'w')
+
+        try:
+            with patch('asyncssh.config._exec', return_value=True) as mock_exec:
+                async with self.connect(tunnel=' , '.join(hops)):
+                    pass
+
+            self.assertEqual([call.args[0] for call in
+                              mock_exec.call_args_list],
+                             [f'echo [{",".join(hops[:i])}]'
+                              for i in (3, 2, 1, 0)])
+        finally:
+            os.remove('.ssh/config')
+
+    @asynctest
     async def test_ssh_tunnel_cancelled(self):
         """Test tunnel hops being closed when a connect is cancelled"""
 
