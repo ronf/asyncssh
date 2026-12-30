@@ -6614,6 +6614,26 @@ class _TestSFTPRawInit(_CheckSFTP):
                 self.assertTrue(await sftp.isdir('.'))
 
     @asynctest
+    async def test_close_before_init(self):
+        """Test closing a channel before a full init request is sent"""
+
+        async with self.connect() as conn:
+            for data in (b'', UInt32(5) + Byte(FXP_INIT)):
+                with self.subTest(data=data):
+                    writer, reader, _ = \
+                        await conn.open_session(subsystem='sftp',
+                                                encoding=None)
+
+                    writer.write(data)
+                    writer.write_eof()
+
+                    self.assertEqual(await reader.read(), b'')
+                    await writer.channel.wait_closed()
+
+                    async with conn.start_sftp_client() as sftp:
+                        self.assertTrue(await sftp.isdir('.'))
+
+    @asynctest
     async def test_unsupported_version_in_init(self):
         """Test an unsupported version in an init request"""
 

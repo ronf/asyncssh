@@ -7720,6 +7720,9 @@ class SFTPServerHandler(SFTPHandler):
         except PacketDecodeError as exc:
             await self._cleanup(SFTPBadMessage(str(exc)))
             return
+        except EOFError:
+            await self._cleanup(None)
+            return
         except Error as exc:
             await self._cleanup(exc)
             return
