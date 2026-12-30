@@ -47,7 +47,7 @@ from asyncssh.x11 import walk_xauth, lookup_xauth, update_xauth
 from asyncssh.x11 import create_x11_server_listener
 
 from .server import Server, ServerTestCase
-from .util import asynctest, patch_rdns
+from .util import asynctest, cancel_during, patch_rdns, wait_for_condition
 
 
 def _failing_bind(self, address):
@@ -593,6 +593,20 @@ class _TestX11(ServerTestCase):
                 self.assertEqual(exc.exception.code,
                                  OPEN_REQUEST_X11_FORWARDING_FAILED)
                 self.assertFalse(conn.is_closed())
+
+    @asynctest
+    async def test_cancel_open(self):
+        """Test the X11 listener detaching when an open is cancelled"""
+
+        async with self.connect() as conn:
+            await cancel_during(
+                _create_x11_process(conn),
+                'asyncssh.channel.SSHServerChannel._process_x11_req_request')
+
+            # pylint: disable-next=protected-access
+            await wait_for_condition(lambda: not conn._x11_listener)
+
+            self.assertFalse(conn.is_closed())
 
     @asynctest
     async def test_xauth_environment(self):
