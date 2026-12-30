@@ -34,6 +34,9 @@ from unittest.mock import Mock, patch
 
 import asyncssh
 
+from asyncssh.constants import MSG_DISCONNECT
+from asyncssh.packet import String, UInt32
+
 from .server import ServerTestCase
 from .util import asynctest, echo, wait_for_condition
 
@@ -200,6 +203,12 @@ async def _handle_client(process, release):
 
         await process.stdin.readline()
         os.close(rpipe)
+    elif action.startswith('disconnect '):
+        # Disconnect without closing the session first
+        conn = process.get_extra_info('connection')
+        conn.send_packet(MSG_DISCONNECT, UInt32(int(action.split()[1])),
+                         String('Disconnected'), String(''))
+        await process.wait_closed()
     elif action == 'timeout':
         process.channel.set_encoding('utf-8')
         process.stdout.write('Sleeping')
@@ -573,6 +582,79 @@ class _TestProcessBasic(_TestProcess):
         self.assertEqual(exc.exception.reason,
                          'Process exited with non-zero exit status 1')
         self.assertEqual(exc.exception.returncode, 1)
+
+    @asynctest
+    async def test_raise_on_connection_closed(self):
+        """Test raising an exception when a connection closes before exit"""
+
+        for desc, close, exc_type, reason in (
+                ('Closed', lambda conn: conn.close(),
+                 asyncssh.ConnectionLost, 'SSH connection closed'),
+                ('Aborted', lambda conn: conn.abort(),
+                 asyncssh.ConnectionLost, 'SSH connection closed'),
+                ('Lost', lambda conn: conn.connection_lost(None),
+                 asyncssh.ConnectionLost, 'Connection lost'),
+                ('Reset', lambda conn: conn.connection_lost(
+                    ConnectionResetError('Connection reset')),
+                 ConnectionResetError, 'Connection reset')):
+            for check in (False, True):
+                with self.subTest(desc, check=check):
+                    async with self.connect() as conn:
+                        process = await conn.create_process('timeout')
+                        close(conn)
+
+                        if check:
+                            with self.assertRaises(exc_type) as exc:
+                                await process.wait(check=True)
+
+                            self.assertEqual(str(exc.exception), reason)
+                        else:
+                            result = await process.wait()
+                            self.assertIsNone(result.exit_status)
+
+    @asynctest
+    async def test_raise_on_server_disconnect(self):
+        """Test raising an exception when a server disconnects before exit"""
+
+        for code, exc_type, reason in (
+                (asyncssh.DISC_BY_APPLICATION, asyncssh.ConnectionLost,
+                 'SSH connection closed'),
+                (asyncssh.DISC_PROTOCOL_ERROR, asyncssh.ProtocolError,
+                 'Disconnected')):
+            with self.subTest(code=code):
+                async with self.connect() as conn:
+                    command = f'disconnect {code}'
+
+                    result = await conn.run(command)
+                    self.assertIsNone(result.exit_status)
+
+                async with self.connect() as conn:
+                    with self.assertRaises(exc_type) as exc:
+                        await conn.run(command, check=True)
+
+                    self.assertEqual(exc.exception.reason, reason)
+
+    @asynctest
+    async def test_connection_closed_after_exit(self):
+        """Test a connection closing after a process has already exited"""
+
+        async with self.connect() as conn:
+            process1 = await conn.create_process('exit_status')
+            await process1.wait_closed()
+
+            # This process closes without sending an exit status
+            process2 = await conn.create_process()
+            process2.stdin.write_eof()
+            await process2.wait_closed()
+
+            conn.abort()
+            await conn.wait_closed()
+
+            with self.assertRaises(asyncssh.ProcessError):
+                await process1.wait(check=True)
+
+            result = await process2.wait(check=True)
+            self.assertIsNone(result.exit_status)
 
     @asynctest
     async def test_raise_on_timeout(self):

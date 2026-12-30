@@ -43,8 +43,9 @@ from .constants import DEFAULT_LANG, EXTENDED_DATA_STDERR
 
 from .logging import SSHLogger
 
-from .misc import BytesOrStr, Error, MaybeAwait, TermModes, TermSize
-from .misc import ProtocolError, Record, open_file, set_terminal_size
+from .misc import BytesOrStr, ConnectionLost, Error, MaybeAwait
+from .misc import ProtocolError, Record, TermModes, TermSize
+from .misc import open_file, set_terminal_size
 from .misc import BreakReceived, SignalReceived, TerminalSizeChanged
 
 from .session import DataType
@@ -1648,7 +1649,9 @@ class SSHClientProcess(SSHProcess[AnyStr], SSHClientStreamSession[AnyStr]):
 
            If the check argument is set to `True`, a non-zero exit
            status from the process will trigger the :exc:`ProcessError`
-           exception to be raised.
+           exception to be raised. If the SSH connection closes before
+           an exit status is received, the error which closed it will
+           be raised, or :exc:`ConnectionLost` if there wasn't one.
 
            If a timeout is specified and it expires before the process
            exits, the :exc:`TimeoutError` exception will be raised. By
@@ -1656,6 +1659,7 @@ class SSHClientProcess(SSHProcess[AnyStr], SSHClientStreamSession[AnyStr]):
 
            :param check:
                Whether or not to raise an error on non-zero exit status
+               or if the connection closes before the process exits
            :param timeout:
                Amount of time in seconds to wait for process to exit, or
                `None` to wait indefinitely
@@ -1666,6 +1670,10 @@ class SSHClientProcess(SSHProcess[AnyStr], SSHClientStreamSession[AnyStr]):
 
            :raises: | :exc:`ProcessError` if check is set to `True`
                       and the process returns a non-zero exit status
+                    | :exc:`ConnectionLost` if check is set to `True`
+                      and the connection is lost before the process exits
+                    | :exc:`OSError` if check is set to `True` and a
+                      network error occurs before the process exits
                     | :exc:`TimeoutError` if the timeout expires
                       before the process exits
 
@@ -1681,6 +1689,10 @@ class SSHClientProcess(SSHProcess[AnyStr], SSHClientStreamSession[AnyStr]):
                                self.exit_status, self.exit_signal,
                                self.returncode, stdout_data,
                                stderr_data) from None
+
+        if check and self.exit_status is None and \
+                self._chan.is_connection_closed():
+            raise self._exception or ConnectionLost('SSH connection closed')
 
         if check and self.exit_status:
             raise ProcessError(self.env, self.command, self.subsystem,

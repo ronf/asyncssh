@@ -5932,7 +5932,9 @@ class SSHClientConnection(SSHConnection):
 
            If the check argument is set to `True`, a non-zero exit status
            from the remote process will trigger the :exc:`ProcessError`
-           exception to be raised.
+           exception to be raised. If the SSH connection closes before
+           an exit status is received, the error which closed it will
+           be raised, or :exc:`ConnectionLost` if there wasn't one.
 
            In addition to the arguments below, all arguments to
            :meth:`create_process` are supported and have the same meaning.
@@ -5943,7 +5945,8 @@ class SSHClientConnection(SSHConnection):
 
            :param check: (optional)
                Whether or not to raise :exc:`ProcessError` when a non-zero
-               exit status is returned
+               exit status is returned, or a connection error when the
+               connection closes before the process exits
            :param timeout:
                Amount of time in seconds to wait for process to exit or
                `None` to wait indefinitely
@@ -5954,6 +5957,10 @@ class SSHClientConnection(SSHConnection):
 
            :raises: | :exc:`ChannelOpenError` if the session can't be opened
                     | :exc:`ProcessError` if checking non-zero exit status
+                    | :exc:`ConnectionLost` if checking exit status and the
+                      connection is lost before the process exits
+                    | :exc:`OSError` if checking exit status and a network
+                      error occurs before the process exits
                     | :exc:`TimeoutError` if the timeout expires before exit
 
         """

@@ -588,6 +588,11 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         if self._request_queue:
             self._service_requests()
 
+    def is_connection_closed(self) -> bool:
+        """Return whether the SSH connection closed before this channel did"""
+
+        return self._conn_closed
+
     def process_connection_close(self, exc: Optional[Exception]) -> None:
         """Process the SSH connection closing"""
 
