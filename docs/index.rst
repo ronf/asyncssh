@@ -291,6 +291,37 @@ going to stderr with a different data type. Instead, it will be mixed
 with output going to stdout (unless it is redirected elsewhere by the
 remote command).
 
+Connecting through a jump host
+------------------------------
+
+The following example connects to a host which can't be reached directly
+by tunneling the connection through a jump host:
+
+   .. include:: ../examples/jump_host_client.py
+      :literal:
+      :start-line: 22
+
+The connection to the internal host is encrypted from end to end, so the
+jump host can't see what is sent over it. Both servers' host keys are
+checked, and the client authenticates to each of them separately.
+
+A username and port can be included in the tunnel. To go through more than
+one jump host, list them in the order they should be connected to, separated
+by commas:
+
+   .. code::
+
+     async with asyncssh.connect('internal-host', tunnel='user@jump1,jump2:2222') as conn:
+
+Most other arguments passed to :func:`connect` only apply to the final host.
+To set them for a jump host, or to reach multiple hosts through it, connect
+to the jump host first and pass that connection as the tunnel:
+
+   .. code::
+
+     async with asyncssh.connect('jump-host', username='user123') as tunnel:
+         async with asyncssh.connect('internal-host', tunnel=tunnel) as conn:
+
 Port forwarding
 ---------------
 
