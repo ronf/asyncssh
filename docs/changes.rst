@@ -30,7 +30,7 @@ Upgrade notes:
 
 * Host names, ports, and user names containing unsafe characters are
   now rejected when used in ProxyCommand, RemoteCommand, or "Match
-  exec". Names such as DOMAIN\user still work if set literally by
+  exec". Names such as DOMAIN\\user still work if set literally by
   Hostname or User in a config file, or if they match the local
   username reported by the OS.
 
