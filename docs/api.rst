@@ -1187,6 +1187,7 @@ SFTP Support
    .. autoattribute:: logger
    .. autoattribute:: version
    .. autoattribute:: limits
+   .. autoattribute:: path_encoding
    .. autoattribute:: supports_remote_copy
    ======================================= =
 
