@@ -1371,6 +1371,11 @@ AsyncSSH has extensive public key and certificate support.
 Supported public key types include DSA, RSA, ECDSA, Ed25519, Ed448,
 and the hybrid ML-DSA-44/Ed25519 and ML-DSA-87/ECDSA P-384 composite keys.
 
+On U2F and FIDO2 security keys, Ed25519 and ECDSA keys using the P-256
+and P-384 curves are supported. On PKCS#11 tokens, RSA, Ed25519, Ed448,
+and ECDSA keys using the P-256, P-384, and P-521 curves are supported,
+depending on what the token and python-pkcs11 allow.
+
 Supported certificate types include OpenSSH certificates for all of
 these key types and X.509 certificates for DSA, RSA, ECDSA, Ed25519,
 and Ed448 keys.
@@ -1631,12 +1636,17 @@ SSH Agent Support
 =================
 
 AsyncSSH supports the ability to use private keys managed by the OpenSSH
-ssh-agent on UNIX systems. It can connect via a UNIX domain socket to
-the agent and offload all private key operations to it, avoiding the need
-to read these keys into AsyncSSH itself. An ssh-agent is automatically
-used in :func:`create_connection` when a valid ``SSH_AUTH_SOCK`` is set
-in the environment. An alternate path to the agent can be specified via
-the ``agent_path`` argument to this function.
+ssh-agent on UNIX and Windows systems. It can connect to the agent via a
+UNIX domain socket, or a named pipe on Windows, and offload all private
+key operations to it, avoiding the need to read these keys into AsyncSSH
+itself. An ssh-agent is automatically used in :func:`create_connection`
+when a valid ``SSH_AUTH_SOCK`` is set in the environment. An alternate
+path to the agent can be specified via the ``agent_path`` argument to
+this function.
+
+On Windows, when no path is set, AsyncSSH uses PuTTY's Pageant agent if
+it is running and pywin32 is installed. Otherwise, it tries to connect to
+the OpenSSH agent at its default path.
 
 An ssh-agent can also be accessed directly from AsyncSSH by calling
 :func:`connect_agent`. When successful, this function returns an

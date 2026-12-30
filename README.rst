@@ -24,7 +24,7 @@ asyncio framework.
           print(result.stdout, end='')
 
   try:
-      asyncio.get_event_loop().run_until_complete(run_client())
+      asyncio.run(run_client())
   except (OSError, asyncssh.Error) as exc:
       sys.exit('SSH connection failed: ' + str(exc))
 
@@ -46,8 +46,11 @@ Features
   * Local and remote UNIX domain socket forwarding
   * Dynamic TCP/IP port forwarding via SOCKS
   * X11 forwarding support on both the client and the server
+  * Connections tunneled through one or more jump hosts
+  * Reverse direction connections, where the server connects to the client
   * SFTP protocol version 3 with OpenSSH extensions
 
+    * Including remote copy and sparse file support
     * Experimental support for SFTP versions 4-6, when requested
 
   * SCP protocol support, including third-party remote to remote copies
@@ -63,8 +66,8 @@ Features
 
   * Including OpenSSH variant to delay compression until after auth
 
-* User and host-based public key, password, and keyboard-interactive
-  authentication methods
+* User and host-based public key, password, keyboard-interactive, and
+  GSSAPI/Kerberos authentication methods
 
 * Many types and formats of `public keys and certificates`__
 
@@ -73,7 +76,8 @@ Features
   * Including PKCS#11 support for accessing PIV security tokens
   * Including support for X.509 certificates as defined in RFC 6187
 
-* Support for accessing keys managed by `ssh-agent`__ on UNIX systems
+* Support for accessing keys managed by `ssh-agent`__ on UNIX and
+  Windows systems
 
   * Including agent forwarding support on both the client and the server
 
@@ -86,6 +90,8 @@ Features
 
   * Including support for OpenSSH-style allowed signers files
 
+* OpenSSH-style limits on unauthenticated connections, login attempts,
+  and sessions on servers
 * Compatibility with OpenSSH "Encrypt then MAC" option for better security
 * Time and byte-count based session key renegotiation
 * Designed to be easy to extend to support new forms of key exchange,
@@ -167,7 +173,8 @@ functionality:
 
 * Install liboqs from https://github.com/open-quantum-safe/liboqs
   if you want support for the OpenSSH post-quantum key exchange
-  algorithms based on ML-KEM and SNTRUP.
+  algorithms based on SNTRUP. ML-KEM only needs this when it isn't
+  supported by the installed version of cryptography.
 
 * Install libnettle from http://www.lysator.liu.se/~nisse/nettle/
   if you want support for UMAC cryptographic hashes.
