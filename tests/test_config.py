@@ -428,6 +428,86 @@ class _TestClientConfig(_TestConfig):
                                     final, local_user, user, host, port,
                                     host_key_alias, tunnel)
 
+    def _parse_twice(self, config_data, new_host='new.test', canonical=True):
+        """Parse a config, and then parse it again with a new host name"""
+
+        last_config = self._parse_config(config_data)
+
+        return self._load_config('config', last_config=last_config,
+                                 reload=True, canonical=canonical, final=True,
+                                 host=new_host)
+
+    def test_second_pass_keeps_options(self):
+        """Test options from the first pass being kept in the second"""
+
+        config = self._parse_twice('Host host\n'
+                                   '  User user1\n'
+                                   '  Port 2222\n'
+                                   'Host *.test\n'
+                                   '  User user2\n'
+                                   '  Compression yes\n'
+                                   'Match canonical\n'
+                                   '  Port 22\n'
+                                   '  ServerAliveCountMax 5\n')
+
+        self.assertEqual(config.get('User'), 'user1')
+        self.assertEqual(config.get('Port'), 2222)
+        self.assertEqual(config.get('Compression'), True)
+        self.assertEqual(config.get('ServerAliveCountMax'), 5)
+
+    def test_second_pass_host(self):
+        """Test the host names used in the second pass"""
+
+        config = self._parse_twice('Match final host *.test\n'
+                                   '  Port 1\n'
+                                   'Match final originalhost host\n'
+                                   '  User user1\n'
+                                   'Host host\n'
+                                   '  Hostname other\n'
+                                   'Match final\n'
+                                   '  RemoteCommand %h %n\n')
+
+        self.assertEqual(config.get('Hostname'), 'new.test')
+        self.assertEqual(config.get('Port'), 1)
+        self.assertEqual(config.get('User'), 'user1')
+        self.assertEqual(config.get('RemoteCommand'), 'new.test host')
+
+    def test_second_pass_lists(self):
+        """Test adding to lists of values in the second pass"""
+
+        config = self._parse_twice('IdentityFile %h_%%h\n'
+                                   'IdentityFile b\n'
+                                   'IdentityFile b\n'
+                                   'Match final\n'
+                                   '  IdentityFile c_%h\n')
+
+        self.assertEqual(config.get('IdentityFile'),
+                         ['new.test_%h', 'b', 'c_new.test'])
+
+    def test_second_pass_leaves_first_unchanged(self):
+        """Test the second pass not changing the result of the first"""
+
+        last_config = self._parse_config('IdentityFile a\n'
+                                         'Match final\n'
+                                         '  IdentityFile b\n')
+
+        self._load_config('config', last_config=last_config, reload=True,
+                          final=True)
+
+        self.assertEqual(last_config.get('IdentityFile'), ['a'])
+
+    def test_second_pass_unsafe_host(self):
+        """Test checking a new host name in commands in the second pass"""
+
+        config_data = 'Hostname a;1\nMatch final\n  RemoteCommand echo %h\n'
+
+        config = self._parse_twice(config_data, new_host='a;1',
+                                   canonical=False)
+        self.assertEqual(config.get('RemoteCommand'), 'echo a;1')
+
+        with self.assertRaises(asyncssh.ConfigParseError):
+            self._parse_twice(config_data, new_host='b;1')
+
     def test_client_time_intervals(self):
         """Test client time interval config options"""
 
@@ -1189,10 +1269,10 @@ class _TestClientConfig(_TestConfig):
             self._parse_config(command, last_config=last_config,
                                user='DOMAIN\\user')
 
-        # Names set in a config being reloaded aren't inherited
+        # Names set in the first pass over a config are kept in the second
         config = self._parse_config(command, last_config=last_config,
                                     reload=True)
-        self.assertEqual(config.get('RemoteCommand'), 'echo user')
+        self.assertEqual(config.get('RemoteCommand'), 'echo DOMAIN\\user')
 
         last_config = self._parse_config('HostKeyAlias a;1')
         command = 'RemoteCommand echo %k'

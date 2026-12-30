@@ -573,10 +573,14 @@ async def _canonicalize_host(loop: asyncio.AbstractEventLoop,
                              options: 'SSHConnectionOptions') -> Optional[str]:
     """Canonicalize a host name"""
 
-    host = options.orig_host
+    host = options.host
 
     if not options.canonicalize_hostname or not options.canonical_domains:
         logger.info('Host canonicalization disabled')
+        return None
+
+    if host.endswith('.'):
+        logger.info('Host canonicalization skipped on fully-qualified host')
         return None
 
     if host.count('.') > options.canonicalize_max_dots:
@@ -807,12 +811,13 @@ async def _connect(options: _Options, config: DefTuple[ConfigPaths],
 
     canon_host = await _canonicalize_host(loop, options)
 
-    host = canon_host if canon_host else options.orig_host
+    host = canon_host if canon_host else options.host
     canonical = bool(canon_host)
     final = options.config.has_match_final()
 
     if canonical or final:
-        options.update(host=host, reload=True, canonical=canonical, final=final)
+        options.update(last_config=options.config, host=host, reload=True,
+                       canonical=canonical, final=final)
 
     host = options.host
     port = options.port
@@ -9068,7 +9073,6 @@ class SSHConnectionOptions(Options, Generic[_Options]):
     waiter: 'Optional[asyncio.Future[None]]'
     protocol_factory: _ProtocolFactory
     version: bytes
-    orig_host: str
     host: str
     port: int
     tunnel: _Tunnel
@@ -9167,7 +9171,6 @@ class SSHConnectionOptions(Options, Generic[_Options]):
         self.protocol_factory = protocol_factory
         self.version = _validate_version(version)
 
-        self.orig_host = host
         self.host = lowercase_host(cast(str, config.get('Hostname', host)))
         self.port = cast(int, port if port != () else
             config.get('Port', DEFAULT_PORT))
@@ -10016,7 +10019,9 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
                              'LOGNAME, USER, LNAME, or USERNAME in '
                              'the environment') from None
 
-        if config == () and (not last_config or not last_config.loaded):
+        if reload and last_config:
+            config = last_config.paths
+        elif config == () and (not last_config or not last_config.loaded):
             default_config = Path('~', '.ssh', 'config').expanduser()
             config = [default_config] if os.access(default_config,
                                                    os.R_OK) else []

@@ -223,9 +223,11 @@ class SSHConfig:
         if last_config:
             self._last_options = last_config.get_options(reload)
             self._last_literals = last_config.get_literals(reload)
+            self._expanded = last_config.get_expanded(reload)
         else:
             self._last_options = {}
             self._last_literals = set()
+            self._expanded = set()
 
         self._canonical = canonical
         self._final = True if final else None
@@ -243,6 +245,7 @@ class SSHConfig:
         self._literals = self._last_literals.copy()
         self._trusted_tokens: Set[str] = set()
 
+        self.paths: ConfigPaths = ()
         self.loaded = False
 
     def _error(self, reason: str) -> NoReturn:
@@ -526,7 +529,11 @@ class SSHConfig:
 
         if value_str.lower() != 'none':
             if option in self._options:
-                cast(List[str], self._options[option]).append(value_str)
+                values = cast(List[str], self._options[option])
+
+                # As in OpenSSH, ignore values which are already listed
+                if value_str not in values:
+                    values.append(value_str)
             else:
                 self._options[option] = [value_str]
         else:
@@ -746,6 +753,11 @@ class SSHConfig:
 
         return self._last_literals.copy() if reload else self._literals.copy()
 
+    def get_expanded(self, reload: bool) -> Set[str]:
+        """Return which of the options from get_options are expanded"""
+
+        return set(self.get_options(reload))
+
     @classmethod
     def load(cls, last_config: Optional['SSHConfig'],
              config_paths: ConfigPaths, reload: bool,
@@ -753,15 +765,13 @@ class SSHConfig:
         """Load a list of OpenSSH config files into a config object"""
 
         config = cls(last_config, reload, canonical, final, *args)
+        config.paths = config_paths
 
         if config_paths:
             if isinstance(config_paths, (str, PurePath)):
                 paths: Sequence[FilePath] = [config_paths]
             else:
                 paths = config_paths
-
-            # Options inherited from a previous config were already expanded
-            inherited = set(config._options)
 
             for path in paths:
                 config._options = config._global_options
@@ -770,7 +780,8 @@ class SSHConfig:
             config._options = config._global_options
             config._options.update(config._match_options)
 
-            config._expand_options((set(config._options) - inherited) |
+            # Options inherited from a previous config were already expanded
+            config._expand_options((set(config._options) - config._expanded) |
                                    set(config._match_options))
             config.loaded = True
 
@@ -819,7 +830,18 @@ class SSHClientConfig(SSHConfig):
         super().__init__(last_config, reload, canonical, final)
 
         self._local_user = local_user
+        self._host = host
         self._orig_host = host
+        self._unexpanded = self._options
+
+        # As in OpenSSH, a second pass keeps the options set by the first
+        # one, but uses the host name which resulted from it
+        if reload and last_config:
+            self._orig_host = cast(SSHClientConfig, last_config)._orig_host
+
+            if canonical:
+                self._options['Hostname'] = host
+                self._literals.discard('Hostname')
 
         # A tunnel argument overrides ProxyJump, but can also be an already
         # open connection, or None to not use a tunnel
@@ -862,7 +884,7 @@ class SSHClientConfig(SSHConfig):
 
         pattern = ','.join(args)
         self._matching = WildcardPatternList(pattern.lower()).matches(
-            self._orig_host.lower())
+            self._host.lower())
         args.clear()
 
     def _set_hostname(self, option: str, args: List[str]) -> None:
@@ -957,6 +979,36 @@ class SSHClientConfig(SSHConfig):
 
         if option not in self._options:
             self._options[option] = value
+
+    def _expand_options(self, options: Set[str]) -> None:
+        """Expand options, keeping the original values for a second pass"""
+
+        self._unexpanded = self._options.copy()
+        super()._expand_options(options)
+
+    def get_options(self, reload: bool) -> Dict[str, object]:
+        """Return options to base a new config object on
+
+           When parsing a config again, this returns the options set so far,
+           before they were expanded, as tokens can have new values.
+
+        """
+
+        options = self._unexpanded if reload else self._options
+
+        # Copy lists, since parsing can append to them
+        return {option: value[:] if isinstance(value, list) else value
+                for option, value in options.items()}
+
+    def get_literals(self, reload: bool) -> Set[str]:
+        """Return literal option names to base a new config object on"""
+
+        return self._literals.copy()
+
+    def get_expanded(self, reload: bool) -> Set[str]:
+        """Return which of the options from get_options are expanded"""
+
+        return self._expanded if reload else super().get_expanded(reload)
 
     def _expand_exec(self, cmd: str) -> str:
         """Expand percent tokens in a match exec command"""
