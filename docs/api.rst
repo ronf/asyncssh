@@ -1812,7 +1812,7 @@ The following client config token expansions are currently supported:
   %d    Local user's home directory
   %h    Remote host (in lowercase, unless it is an IP address)
   %i    Local uid (UNIX-only)
-  %k    Host key alias if set in the config, or else the same as %n
+  %k    Host key alias if set, or else the same as %n
   %L    Short local hostname (without the domain)
   %l    Local hostname (including the domain)
   %n    Original remote host, as specified
@@ -1844,7 +1844,7 @@ these tokens are checked, and an error is raised if they are unsafe:
 As in OpenSSH, the values of %h and %r are not checked when they are set
 literally by Hostname or User in a config file, without using token or
 environment variable expansions. The value of %k is not checked when it
-is set by HostKeyAlias. The local username in %u, and in %r
+is set by HostKeyAlias in a config file. The local username in %u, and in %r
 when no User is set, is also not checked when it matches the name the
 OS reports for the current process, rather than one set in environment
 variables such as LOGNAME or USER.

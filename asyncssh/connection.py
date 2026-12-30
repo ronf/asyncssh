@@ -9998,7 +9998,7 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
 
         config = SSHClientConfig.load(last_config, config, reload, canonical,
                                       final, local_username, username, host,
-                                      port)
+                                      port, host_key_alias)
 
         if x509_trusted_certs == ():
             default_x509_certs = Path('~', '.ssh', 'ca-bundle.crt').expanduser()

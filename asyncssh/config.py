@@ -798,7 +798,8 @@ class SSHClientConfig(SSHConfig):
 
     def __init__(self, last_config: 'SSHConfig', reload: bool,
                  canonical: bool, final: bool, local_user: str,
-                 user: str, host: str, port: int) -> None:
+                 user: str, host: str, port: int,
+                 host_key_alias: Optional[str]) -> None:
         super().__init__(last_config, reload, canonical, final)
 
         self._local_user = local_user
@@ -810,6 +811,10 @@ class SSHClientConfig(SSHConfig):
 
         if port != ():
             self._options['Port'] = port
+
+        if host_key_alias != ():
+            self._options['HostKeyAlias'] = host_key_alias
+            self._literals.discard('HostKeyAlias')
 
     def _match_val(self, match: str) -> object:
         """Return the value to match against in a match condition"""
@@ -863,6 +868,15 @@ class SSHClientConfig(SSHConfig):
 
             if not _expand_pattern.search(value):
                 self._literals.add(option)
+
+    def _set_host_key_alias(self, option: str, args: List[str]) -> None:
+        """Set host key alias config option"""
+
+        # This option is never expanded, so its value is always literal
+        if option not in self._options:
+            self._literals.add(option)
+
+        self._set_string(option, args)
 
     def _refuse_connection(self, option: str, args: List[str]) -> None:
         """Refuse to connect, reporting the reason given in the config"""
@@ -956,8 +970,8 @@ class SSHClientConfig(SSHConfig):
         if 'Hostname' in self._literals:
             self._trusted_tokens.add('h')
 
-        # HostKeyAlias is never expanded, so it's always a literal value
-        if alias:
+        # The original host is used when HostKeyAlias isn't set
+        if alias and 'HostKeyAlias' in self._literals:
             self._trusted_tokens.add('k')
 
         # As in OpenSSH, the local username is trusted, but only when
@@ -1007,7 +1021,7 @@ class SSHClientConfig(SSHConfig):
         ('HostbasedAuthentication',         SSHConfig._set_bool),
         ('HostKeyAlgorithms',               SSHConfig._set_string),
         ('Hostname',                        _set_hostname),
-        ('HostKeyAlias',                    SSHConfig._set_string),
+        ('HostKeyAlias',                    _set_host_key_alias),
         ('IdentitiesOnly',                  SSHConfig._set_bool),
         ('IdentityAgent',                   SSHConfig._set_string),
         ('IdentityFile',                    SSHConfig._append_string),

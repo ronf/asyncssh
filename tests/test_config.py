@@ -420,11 +420,12 @@ class _TestClientConfig(_TestConfig):
 
     def _load_config(self, config, last_config=None, reload=False,
                      canonical=False, final=False, local_user='user',
-                     user=(), host='host', port=()):
+                     user=(), host='host', port=(), host_key_alias=()):
         """Load a client configuration"""
 
         return SSHClientConfig.load(last_config, config, reload, canonical,
-                                    final, local_user, user, host, port)
+                                    final, local_user, user, host, port,
+                                    host_key_alias)
 
     def test_client_time_intervals(self):
         """Test client time interval config options"""
@@ -777,6 +778,18 @@ class _TestClientConfig(_TestConfig):
 
                 self.assertEqual(config.get('RemoteCommand'), result)
 
+    def test_percent_expansion_host_key_alias_argument(self):
+        """Test the host key alias argument overriding the config"""
+
+        for config_data in ('', 'HostKeyAlias other\n', 'HostKeyAlias none\n'):
+            for alias, result in (('Alias', 'alias'), (None, 'Host')):
+                with self.subTest(config_data=config_data, alias=alias):
+                    config = self._parse_config(
+                        config_data + 'RemoteCommand %k', host='Host',
+                        host_key_alias=alias)
+
+                    self.assertEqual(config.get('RemoteCommand'), result)
+
     def test_known_hosts_expansion(self):
         """Test expansion being done in only the user known hosts files"""
 
@@ -791,6 +804,27 @@ class _TestClientConfig(_TestConfig):
         self.assertEqual(options.known_hosts,
                          ['~/newhost', './alias_host_2222', '%h',
                           'global_%h'])
+
+    def test_known_hosts_expansion_host_key_alias_argument(self):
+        """Test known hosts files matching the alias which is looked up"""
+
+        for config_data in ('', 'HostKeyAlias other\n'):
+            with self.subTest(config_data=config_data):
+                self._parse_config(config_data +
+                                   'UserKnownHostsFile known_hosts.d/%k')
+
+                options = asyncssh.SSHClientConnectionOptions(
+                    config='config', host='host', host_key_alias='Alias')
+
+                self.assertEqual(options.known_hosts, ['known_hosts.d/alias'])
+                self.assertEqual(options.host_key_alias, 'alias')
+
+                # The argument is still used when the config is reloaded
+                options = asyncssh.SSHClientConnectionOptions(
+                    options, reload=True, canonical=True, host='newhost')
+
+                self.assertEqual(options.known_hosts, ['known_hosts.d/alias'])
+                self.assertEqual(options.host_key_alias, 'alias')
 
     @unittest.skipUnless(hasattr(os, 'getuid'), 'UID not available')
     def test_uid_percent_expansion(self):
@@ -928,6 +962,10 @@ class _TestClientConfig(_TestConfig):
                 ('Leading dash in host', 'echo %n', {'host': '-oX'}),
                 ('Shell metacharacter in host without a host key alias',
                  'echo %k', {'host': 'x;id'}),
+                ('Shell metacharacter in host key alias', 'echo %k',
+                 {'host_key_alias': 'x;id'}),
+                ('Leading dash in host key alias', 'echo %k',
+                 {'host_key_alias': '-oX'}),
                 ('Shell metacharacter in user', 'echo %r', {'user': 'u|id'}),
                 ('Newline in user', 'echo %r', {'user': 'u\nid'}),
                 ('Leading dash in user', 'echo %r@host', {'user': '-oX'}),
@@ -1000,6 +1038,15 @@ class _TestClientConfig(_TestConfig):
         for desc, config_data, kwargs in (
                 ('User argument overrides config',
                  'User a\\b\nRemoteCommand echo %r', {'user': 'u;id'}),
+                ('Host key alias argument overrides config',
+                 'HostKeyAlias a;1\nRemoteCommand echo %k',
+                 {'host_key_alias': 'x;id'}),
+                ('Host key alias argument of None overrides config',
+                 'HostKeyAlias a;1\nRemoteCommand echo %k',
+                 {'host': 'x;id', 'host_key_alias': None}),
+                ('Host key alias set to none',
+                 'HostKeyAlias none\nRemoteCommand echo %k',
+                 {'host': 'x;id'}),
                 ('Original host', 'Hostname host\nRemoteCommand echo %n',
                  {'host': 'x;id'}),
                 ('Expansion in user', 'User ${USERVAR}\n'
@@ -1027,6 +1074,16 @@ class _TestClientConfig(_TestConfig):
         config = self._parse_config(command, last_config=last_config,
                                     reload=True)
         self.assertEqual(config.get('RemoteCommand'), 'echo user')
+
+        last_config = self._parse_config('HostKeyAlias a;1')
+        command = 'RemoteCommand echo %k'
+
+        config = self._parse_config(command, last_config=last_config)
+        self.assertEqual(config.get('RemoteCommand'), 'echo a;1')
+
+        with self.assertRaises(asyncssh.ConfigParseError):
+            self._parse_config(command, last_config=last_config,
+                               host_key_alias='a;1')
 
     def test_remote_command_safe_tokens(self):
         """Test host and user names allowed in remote command expansion"""
