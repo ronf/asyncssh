@@ -26,4 +26,4 @@ __author_email__ = 'ronf@timeheart.net'
 
 __url__ = 'https://asyncssh.timeheart.net'
 
-__version__ = '2.25.0'
+__version__ = '2.26.0'

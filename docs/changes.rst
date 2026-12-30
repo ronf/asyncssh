@@ -6,6 +6,356 @@ Change Log
 Security advisories, including which releases fix them, are listed on
 `GitHub <https://github.com/ronf/asyncssh/security/advisories>`_.
 
+Release 2.26.0 (30 Dec 2026)
+----------------------------
+
+Upgrade notes:
+
+* Hybrid ML-DSA host keys and certificates are now preferred over
+  classical ones. If hybrid host certificates are signed by a new CA,
+  add it to known_hosts on clients before using them on servers.
+
+* Digit-only strings such as "3600" are no longer accepted as relative
+  times in certificate validity times and SSHSIG allowed signers, to
+  avoid confusion with absolute times such as YYYYMMDDHHMMSS. Add a
+  sign or units, such as "+3600" or "1h". Epoch times must be passed
+  as numbers rather than strings.
+
+* User certificates with a force-command option are now rejected when
+  the matching cert-authority entry in authorized_keys has a different
+  command option. Previously, the command in the certificate was used.
+
+* Keys with the restrict option in authorized_keys can no longer open
+  TUN/TAP tunnels, even if the application allows them.
+
+* Host names, ports, and user names containing unsafe characters are
+  now rejected when used in ProxyCommand, RemoteCommand, or "Match
+  exec". Names such as DOMAIN\user still work if set literally by
+  Hostname or User in a config file, or if they match the local
+  username reported by the OS.
+
+* In client configs, a literal '%' in "Match exec" commands and in
+  UserKnownHostsFile must now be written as '%%'.
+
+* When a client config uses canonicalization or "Match final",
+  settings from the first pass now take precedence over those in
+  "Match final" and "Match canonical" blocks, and Hostname is now
+  canonicalized rather than the name passed to connect(). This matches
+  OpenSSH.
+
+* RefuseConnection and RequiredRSASize in config files were previously
+  ignored, but are now enforced. Check any config which sets them.
+
+* Clients with "IdentityFile none" in their config no longer load
+  default keys, and those with IdentitiesOnly set no longer offer
+  other SSH agent keys when no matching identities can be loaded.
+
+* SFTP and SCP downloads no longer follow existing local symlinks with
+  the same name as a requested file or directory. To write to a file
+  through a link, provide the full path of the link as the
+  destination.
+
+* Opening a named pipe over SFTP or SCP now returns an error, as do
+  glob matches and SFTP rmtree() calls which exceed a depth of 128.
+  For glob matches, this counts both the directories searched and the
+  components in the pattern.
+
+* Wildcards in SFTP glob patterns now match characters rather than
+  bytes, so patterns for non-ASCII file names may need to be updated.
+
+* readline() and readuntil() now wait when unread data on another
+  stream fills the receive window. Applications which don't read
+  stderr should redirect it.
+
+* If the SSH connection closes early, run() and wait() with check set
+  now raise an error when no exit status was received, rather than
+  treating this as success. Requests to set up local port, path, or
+  SOCKS forwarding raise ConnectionLost if the listener isn't ready
+  yet.
+
+* Some type annotations were updated to be more accurate. Type checkers
+  may report new errors in code which passes the wrong type of data
+  (str vs. bytes) to channels and processes.
+
+Changes:
+
+* Added support for hybrid post-quantum ML-DSA-44/Ed25519 and
+  ML-DSA-87/ECDSA P-384 keys and OpenSSH certificates, including in
+  SSH agents. To match OpenSSH, these are enabled and preferred by
+  default, and keys with OpenSSH's default file names are loaded
+  automatically.
+
+* Added support for ECDSA P-384 keys and certificates on FIDO2
+  security keys, including WebAuthn signatures, matching OpenSSH 10.7.
+
+* Added support for Ed25519 and Ed448 keys on PKCS#11 tokens, and for
+  keys which need a PIN for every signature, such as those in the
+  digital signature slot of a YubiKey. Ed448 requires a version of
+  python-pkcs11 newer than 0.7.0.
+
+* Added more examples to the documentation, including connecting
+  through a jump host, running commands in parallel, streaming output,
+  setting timeouts, and interacting with a remote shell.
+
+* Added publishing of releases to PyPI from GitHub Actions using
+  Trusted Publishing, with attestations. Thanks go to Sviatoslav
+  Sydorenko for suggesting this.
+
+* Added support for "touch-required" and "verify-required" options in
+  allowed signers, matching OpenSSH 10.7.
+
+* Added support for percent tokens such as %h and %r in "Match exec"
+  in client configs, with the same checks as in ProxyCommand. Thanks
+  go to GitHub user majinbuu-code for reporting this issue and GitHub
+  user ducnt3 for contributing the fix.
+
+* Added support for percent tokens and environment variables in
+  UserKnownHostsFile, and for the %j (jump hosts) and %k (host key
+  alias) tokens. Thanks go to GitHub user eeshsaxena for contributing
+  the UserKnownHostsFile and %k support.
+
+* Added support for the RefuseConnection and RequiredRSASize options
+  in client and server config files.
+
+* Added support for "IdentityAgent SSH_AUTH_SOCK" in client config
+  files, to use the agent set in the environment. Thanks go to Mark
+  Colley for contributing this feature.
+
+* Added support for time units in the ConnectTimeout,
+  ServerAliveInterval, ClientAliveInterval, and LoginGraceTime config
+  options, allowing values such as "30s" or "1h30m". Thanks go to
+  Felipe Rocha for contributing this improvement.
+
+* Added support for tracking forwarded connections by passing a
+  tracker_factory when setting up local or remote port and path
+  forwarding. Thanks go to GitHub user AlexMKX for contributing this
+  feature.
+
+* Added support for the standard names for SSH agent forwarding
+  defined in RFC 9987. The OpenSSH-specific names are still used with
+  peers which don't support the standard ones.
+
+* Changed the default algorithm order to prefer post-quantum key
+  exchange over GSS, and to prefer Curve448, Ed448, P-384, and P-521
+  over Curve25519, Ed25519, and P-256. Clients still try GSS first
+  when they have no trusted host key or CA for a server.
+
+* Changed compression to no longer match repeated strings, matching
+  OpenSSH 10.6. This prevents someone able to send data on one channel
+  from guessing data sent on another, but makes compression less
+  effective. Compression is off by default, and only used when a
+  client requests it.
+
+* Changed X.509 certificate chains received from a peer to be rejected
+  if they contain certificates which aren't in DER format, as required
+  by RFC 6187.
+
+* Changed SSHAgentClient.add_keys() to have the agent delete
+  certificates five minutes after they expire, matching OpenSSH. This
+  can be disabled by setting the new expire_certs argument to False.
+
+* Limited the GSS client to Kerberos on UNIX systems, avoiding a delay
+  when connecting from macOS with many identities in the keychain.
+
+* Changed client configs to keep settings from the first pass when
+  parsed a second time, and to always do this when canonicalizing host
+  names, matching OpenSSH. Options objects created for the same host
+  now support this as well. Thanks go to Mansur Akhmadi for reporting
+  the lost settings and contributing that fix.
+
+* Changed handling of UserKnownHostsFile and GlobalKnownHostsFile in
+  config files to skip files which don't exist, matching OpenSSH.
+
+* Improved handling of multiple jump hosts to ignore whitespace around
+  commas and to report an invalid port before connecting to any hosts.
+  A connect timeout set for a later host now includes the time to
+  connect to the hosts before it.
+
+* Added a limit of 32 nested ProxyJump connections, matching OpenSSH,
+  so a loop in the config is reported as an error. Also fixed a
+  connection being left open when a ProxyJump host was itself reached
+  through another one.
+
+* Added a depth limit of 128 to SFTP and SCP glob matching and to SFTP
+  rmtree(), matching the limit on recursive copies. Thanks go to
+  GitHub user threalwinky for reporting this issue.
+
+* Added a limit of 128 MiB on unsent data queued on a connection, or 1
+  MiB before authentication completes, closing connections which exceed
+  it. Sending this data also no longer blocks other connections.
+
+* Improved type annotations to catch use of the wrong type of data
+  (str vs. bytes) on channels and processes, and to accept all
+  supported values for private keys, certificates, passphrases, and
+  SFTP block size.
+
+* Fixed an issue where a client could use an unlimited amount of
+  memory by sending data while an async callback was running during
+  authentication.
+
+* Fixed issues where handling many small packets, short lines, or
+  small writes, or sending a lot of queued data, could block the event
+  loop. Thanks go to GitHub user bl4ckw4t3r-sec for reporting most of
+  these issues and suggesting fixes.
+
+* Fixed use of a callable or coroutine as a passphrase with PKCS#1 and
+  PKCS#8 keys when no public key or certificate is available, with
+  keys passed in as bytes, and fixed use of a coroutine with default
+  client keys.
+
+* Fixed an issue where trailing whitespace in the comment of an
+  OpenSSH public key or certificate was lost on import. Thanks go to
+  Lenin Mookiah for reporting this issue and contributing the fix.
+
+* Fixed loading of resident keys from newer security keys which have
+  stronger permission checks, and changed load_resident_keys() to skip
+  keys with unsupported algorithms rather than failing.
+
+* Fixed loading keys from PKCS#11 tokens which store public keys only
+  in separate objects, such as SoftHSM, and the key_id argument in
+  load_pkcs11_keys(), which never matched any keys.
+
+* Fixed absolute time strings to reject digit-only values which aren't
+  8, 12, or 14 digits long, rather than misreading them. Relative
+  times passed as strings must now include a sign or units. Thanks go
+  to Saifullah Fayyaz for reporting this and contributing the fix.
+
+* Fixed handling of user certificates with a force-command option to
+  only accept them when any command option in the matching
+  authorized_keys entry is identical, as in OpenSSH. Thanks go to
+  Zhipeng (@IceByte0X) of Xunru Security for reporting this issue.
+
+* Fixed the restrict option in authorized_keys to also reject TUN/TAP
+  tunnel requests, as in OpenSSH. Thanks go to F1Security Team HLML
+  (@HLMLSAMDO) for reporting this issue.
+
+* Fixed host keys and certificates marked as revoked for a host in
+  known_hosts to be rejected on all ports. Previously, they could
+  still be trusted on a non-default port with its own trusted entry.
+
+* Added checks for unsafe host names, ports, and user names
+  substituted into ProxyCommand, and tightened those done for
+  RemoteCommand. As in OpenSSH, names set literally in a config file
+  and the local username reported by the OS are not checked. Thanks go
+  to Alex J. for reporting this issue.
+
+* Fixed clients to not load default keys when a config file sets
+  IdentityFile to "none", and to not offer all of the keys in an SSH
+  agent when IdentitiesOnly is set but no identities could be loaded.
+  Thanks go to Mark Colley for contributing the IdentityFile fix.
+
+* Fixed client connections failing when a config file sets User to
+  "none". As in OpenSSH, this is now treated as an ordinary user name.
+  Thanks go to Alex J. for reporting this issue.
+
+* Fixed agent_path=None and "IdentityAgent none" to disable use of an
+  agent on Windows. Previously, keys in Pageant or the default OpenSSH
+  agent could still be used.
+
+* Fixed an issue where a failed rename of a directory containing
+  symlinks on an SFTP server with a chroot could leave links pointing
+  outside of it. Thanks go to GitHub user offyotto for reporting this
+  and suggesting a fix, and to ConnorDev (@ConnorDev1337) for
+  independently reporting it.
+
+* Fixed an issue on Linux and macOS where symlinks which resolve to
+  very long paths could be used to escape an SFTP server's chroot or
+  write outside of the directory in a recursive SFTP download. Thanks
+  go to GitHub user kian0417 for reporting this issue.
+
+* Fixed an issue on Windows where links created or renamed by an SFTP
+  client using a path with mixed separators could point outside of the
+  chroot directory. Thanks go to Alex J. for reporting this issue.
+
+* Fixed SFTP downloads to prevent a malicious server from using
+  symlinks to write to files which weren't requested, and SCP
+  downloads from following local symlinks out of the target directory.
+  Thanks go to Alex J. and Dickson Wu for reporting these issues, and
+  to Dickson for suggesting a fix.
+
+* Fixed an issue where resolving very long paths or paths with a large
+  number of symlinks in the SFTP client and server could block the
+  event loop. Limits are now set on both. Thanks go to F1Security Team
+  HLML (@HLMLSAMDO) for reporting this issue.
+
+* Fixed an issue where opening a named pipe over SFTP or SCP could
+  block the event loop. An error is now returned instead. Thanks go to
+  Dickson Wu for reporting this issue and suggesting a fix.
+
+* Fixed SFTP reads and copies returning no data for files which don't
+  report their size, such as those in /proc. Thanks go to GitHub user
+  mislam09 for reporting this issue and contributing the fix.
+
+* Fixed an issue where SFTP and SCP reads of special files such as
+  /proc/kmsg could block the event loop when no more data was
+  available. These reads now end as if they reached the end of the
+  file.
+
+* Fixed SFTP remote copies ending early without an error if a read on
+  the server returned less data than requested, and read_parallel() on
+  SFTP files opened with block_size set to None.
+
+* Fixed sparse SFTP copies of files which end in a hole, which were
+  previously truncated. On Windows, extending a sparse file now leaves
+  a hole when pywin32 is installed. Thanks go to Mark Colley for
+  reporting the truncation and contributing a fix.
+
+* Fixed wildcards in SFTP glob patterns to match characters rather
+  than bytes in non-ASCII file names, using the configured path
+  encoding. Thanks go to Zpoken Dev for contributing this fix.
+
+* Fixed channels being left open when opening them was cancelled or
+  failed after the server confirmed it, and a race which could raise
+  an internal error if the SSH connection closed during an open.
+  Thanks go to GitHub user lillecarl for reporting these issues and
+  contributing the fixes.
+
+* Fixed run() and wait() to raise an error when check is set and the
+  SSH connection closes before an exit status is received.
+
+* Fixed an issue where redirected process output could close the
+  entire SSH connection if it arrived after the process exited, or on
+  stderr after stdout had ended. EOF is now sent only after both have
+  ended.
+
+* Fixed readline() and readuntil() returning early when unread data on
+  another stream fills the receive window, and a decoding error when
+  stderr data arrived in the middle of a multi-byte character on
+  stdout, or vice versa. Thanks go to Mark Colley for reporting these
+  issues.
+
+* Fixed keepalive handling so that partial packets no longer delay the
+  detection of an unresponsive peer, and any complete packet from the
+  peer now counts as a response.
+
+* Fixed a BufferError when receiving data on PyPy 8.0 or later,
+  introduced in AsyncSSH 2.25.0. Thanks go to René Krell for reporting
+  this issue.
+
+* Fixed issues where forwarding listeners could be left open after a
+  failed X11 request, when a UNIX domain socket path was forwarded
+  more than once, or if the SSH connection closed during setup. Thanks
+  go to GitHub user bl4ckw4t3r-sec for reporting these and suggesting
+  a fix.
+
+* Fixed forwarded connections to be closed when the SSH connection
+  closes before the connection to the destination is fully open.
+  Thanks go to GitHub user AlexMKX for reporting this issue.
+
+* Fixed issues where the line editor could block the event loop when
+  repeatedly redrawing a long line, or queue unlimited output when a
+  client didn't read it. Thanks go to GitHub user bl4ckw4t3r-sec for
+  reporting these issues and suggesting a fix.
+
+* Fixed the line editor to not send ANSI cursor sequences to terminals
+  which don't support them, and an error when editing input after line
+  mode is disabled and re-enabled. Thanks go to Mark Colley for
+  reporting these issues and contributing fixes.
+
+* Fixed delivery of input received along with a line when a session
+  disables line mode, and line editor display errors with long prompts
+  and wide characters.
+
 Release 2.25.0 (18 Dec 2026)
 ----------------------------
 
