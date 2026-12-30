@@ -253,12 +253,13 @@ def _broken_factory():
     raise RuntimeError('factory boom')
 
 
+@contextlib.contextmanager
 def _closed_port():
-    """Return a local TCP port with nothing listening on it"""
+    """Reserve a local TCP port with nothing listening on it"""
 
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
-        return sock.getsockname()[1]
+        yield sock.getsockname()[1]
 
 
 class _ClientConn(asyncssh.SSHClientConnection):
@@ -1808,8 +1809,8 @@ class _TestTCPForwarding(_CheckForwarding):
 
         trackers, factory = _recording(_PortRecorder)
 
-        await self._remote_port(echo, factory, self._check_closed,
-                                _closed_port())
+        with _closed_port() as port:
+            await self._remote_port(echo, factory, self._check_closed, port)
 
         tracker = self._check_made_lost(trackers, asyncssh.ChannelOpenError)
         self.assertEqual(tracker.events[1][1].code, OPEN_CONNECT_FAILED)
@@ -1820,17 +1821,18 @@ class _TestTCPForwarding(_CheckForwarding):
 
         trackers, factory = _recording(_PortRecorder)
 
-        async with self.connect() as conn:
-            async with conn.forward_remote_port(
-                    '', 0, '127.0.0.1', _closed_port(), factory) as listener:
-                reader, writer = await asyncio.open_connection(
-                    '127.0.0.1', listener.get_port())
+        with _closed_port() as port:
+            async with self.connect() as conn:
+                async with conn.forward_remote_port(
+                        '', 0, '127.0.0.1', port, factory) as listener:
+                    reader, writer = await asyncio.open_connection(
+                        '127.0.0.1', listener.get_port())
 
-                await self._check_closed(reader, writer)
+                    await self._check_closed(reader, writer)
 
-            self._check_made_lost(trackers, asyncssh.ChannelOpenError)
+                self._check_made_lost(trackers, asyncssh.ChannelOpenError)
 
-            await self._check_connection(conn)
+                await self._check_connection(conn)
 
     @asynctest
     async def test_remote_port_close(self):
@@ -2745,7 +2747,8 @@ class _TestUNIXForwarding(_CheckForwarding):
 
         trackers, factory = _recording(_PathRecorder)
 
-        await self._remote_path(_closed_port(), factory, self._check_closed)
+        with _closed_port() as port:
+            await self._remote_path(port, factory, self._check_closed)
 
         self._check_made_lost(trackers, asyncssh.ChannelOpenError)
 
