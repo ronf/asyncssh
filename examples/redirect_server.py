@@ -1,6 +1,6 @@
 #!/usr/bin/env python3.10
 #
-# Copyright (c) 2017-2025 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2017-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -36,6 +36,7 @@ async def handle_client(process: asyncssh.SSHServerProcess) -> None:
     await process.redirect(stdin=bc_proc.stdin, stdout=bc_proc.stdout,
                            stderr=bc_proc.stderr)
     await process.stdout.drain()
+    await process.stderr.drain()
     process.exit(0)
 
 async def start_server() -> None:

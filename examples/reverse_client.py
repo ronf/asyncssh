@@ -1,6 +1,6 @@
 #!/usr/bin/env python3.10
 #
-# Copyright (c) 2013-2025 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2013-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -44,7 +44,11 @@ async def handle_request(process: asyncssh.SSHServerProcess) -> None:
     await process.redirect(stdin=local_proc.stdin, stdout=local_proc.stdout,
                            stderr=local_proc.stderr)
 
-    process.exit(await local_proc.wait())
+    exit_status = await local_proc.wait()
+    await process.stdout.drain()
+    await process.stderr.drain()
+
+    process.exit(exit_status)
     await process.wait_closed()
 
 async def run_reverse_client() -> None:

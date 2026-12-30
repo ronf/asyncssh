@@ -1,6 +1,6 @@
 #!/usr/bin/env python3.10
 #
-# Copyright (c) 2016-2025 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2016-2026 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -41,7 +41,7 @@ class ChatClient:
         await cls(process).run()
 
     async def readline(self) -> str:
-        return cast(str, self._process.stdin.readline())
+        return cast(str, await self._process.stdin.readline())
 
     def write(self, msg: str) -> None:
         self._process.stdout.write(msg)
