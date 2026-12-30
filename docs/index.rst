@@ -258,6 +258,30 @@ process the results when all of them have completed:
 Results could be processed as they became available by looping over
 :func:`asyncio.as_completed` instead of calling :func:`asyncio.gather`.
 
+Running commands in parallel
+----------------------------
+
+Multiple commands can be run at the same time over a single connection,
+avoiding the cost of connecting and authenticating for each of them. The
+following example runs 25 commands on one connection, with no more than 5
+of them running at once:
+
+   .. include:: ../examples/parallel_commands.py
+      :literal:
+      :start-line: 22
+
+The limit is needed because SSH servers often restrict how many sessions
+can be open at once on a connection. In OpenSSH, this is set by the
+``MaxSessions`` option, which defaults to 10. Attempts to open more
+sessions than the server allows raise a :exc:`ChannelOpenError`. As a
+server may still count a session for a short time after it ends, it is
+best to use no more than half of the server's limit.
+
+Results are returned here in the order the commands were listed, once all
+of them have completed. Unlike commands run in a single shell, each command
+runs in its own session, so changes such as setting the current directory
+don't carry over between them.
+
 Setting environment variables
 -----------------------------
 
