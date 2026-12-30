@@ -143,6 +143,57 @@ When run, this program should produce the following output:
       1*2*3*4 = 24
       2^32 = 4294967296
 
+Running multiple commands in a shell
+------------------------------------
+
+The following example runs a series of commands in a single remote shell,
+collecting the output of each one separately. Unlike multiple calls to
+:meth:`run <SSHClientConnection.run>`, changes such as setting the current
+directory carry over from one command to the next.
+
+The shell doesn't report when each command ends, so this example follows
+each command with an ``echo`` of a marker, and reads until that marker is
+seen. The marker should be something which won't appear in the output. As no
+terminal is requested, the shell doesn't output prompts or echo its input.
+
+   .. include:: ../examples/shell_marker.py
+      :literal:
+      :start-line: 22
+
+When run, this program should produce output similar to the following:
+
+   .. code::
+
+      cd /tmp: ''
+      pwd: '/tmp\n'
+      ls abc: 'ls: abc: No such file or directory\n'
+
+This requires a POSIX-style shell and commands which don't read from stdin,
+as they could consume the marker. The output of each command must also fit
+in the receive window, which is 2 MB by default.
+
+Responding to prompts
+---------------------
+
+When a remote shell or program stops to ask for input, a client can read
+until it sees the expected prompt before sending a response. The following
+example does this with a shell prompt, which needs to be changed to match
+the prompt on the remote system:
+
+   .. include:: ../examples/shell_prompt.py
+      :literal:
+      :start-line: 22
+
+The prompt should be as specific as possible, to avoid matching other output.
+When more than one prompt is possible, :meth:`readuntil()
+<SSHReader.readuntil>` also accepts a list of separators. The loop in
+``read_response()`` allows for output larger than the receive window, and
+returns any remaining output when the session is closed.
+
+A terminal type is set here because many shells only output prompts when
+they have a terminal. This also causes input to be echoed and stderr to be
+combined with stdout, and some shells may add escape sequences to the output.
+
 I/O redirection
 ---------------
 
