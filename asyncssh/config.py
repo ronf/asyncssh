@@ -798,9 +798,11 @@ class SSHClientConfig(SSHConfig):
     _case_insensitive_matches = {'host', 'originalhost'}
     _no_split = {'proxycommand', 'remotecommand'}
     _percent_expand = {'CertificateFile', 'ForwardAgent', 'IdentityAgent',
-                       'IdentityFile', 'ProxyCommand', 'RemoteCommand'}
+                       'IdentityFile', 'ProxyCommand', 'RemoteCommand',
+                       'UserKnownHostsFile'}
     _shell_expand = {'ProxyCommand', 'RemoteCommand'}
     _shell_unsafe = {'h': _unsafe_shell_host_pattern,
+                     'k': _unsafe_shell_host_pattern,
                      'n': _unsafe_shell_host_pattern,
                      'p': _unsafe_shell_port_pattern,
                      'r': _unsafe_shell_user_pattern,
@@ -808,7 +810,8 @@ class SSHClientConfig(SSHConfig):
 
     def __init__(self, last_config: 'SSHConfig', reload: bool,
                  canonical: bool, final: bool, local_user: str,
-                 user: str, host: str, port: int) -> None:
+                 user: str, host: str, port: int,
+                 host_key_alias: Optional[str]) -> None:
         super().__init__(last_config, reload, canonical, final)
 
         self._local_user = local_user
@@ -820,6 +823,10 @@ class SSHClientConfig(SSHConfig):
 
         if port != ():
             self._options['Port'] = port
+
+        if host_key_alias != ():
+            self._options['HostKeyAlias'] = host_key_alias
+            self._literals.discard('HostKeyAlias')
 
     def _match_val(self, match: str) -> object:
         """Return the value to match against in a match condition"""
@@ -873,6 +880,15 @@ class SSHClientConfig(SSHConfig):
 
             if not _expand_pattern.search(value):
                 self._literals.add(option)
+
+    def _set_host_key_alias(self, option: str, args: List[str]) -> None:
+        """Set host key alias config option"""
+
+        # This option is never expanded, so its value is always literal
+        if option not in self._options:
+            self._literals.add(option)
+
+        self._set_string(option, args)
 
     def _refuse_connection(self, option: str, args: List[str]) -> None:
         """Refuse to connect, reporting the reason given in the config"""
@@ -960,6 +976,7 @@ class SSHClientConfig(SSHConfig):
                                                           self._orig_host)))
         port = str(self._options.get('Port', DEFAULT_PORT))
         user = cast(str, self._options.get('User') or self._local_user)
+        alias = cast(Optional[str], self._options.get('HostKeyAlias'))
         home = os.path.expanduser('~')
 
         conn_info = ''.join((local_host, host, port, user))
@@ -968,6 +985,7 @@ class SSHClientConfig(SSHConfig):
 
         self._tokens.update({'C': conn_hash,
                              'h': host,
+                             'k': alias.lower() if alias else self._orig_host,
                              'L': short_local_host,
                              'l': local_host,
                              'n': self._orig_host,
@@ -977,6 +995,10 @@ class SSHClientConfig(SSHConfig):
 
         if 'Hostname' in self._literals:
             self._trusted_tokens.add('h')
+
+        # The original host is used when HostKeyAlias isn't set
+        if alias and 'HostKeyAlias' in self._literals:
+            self._trusted_tokens.add('k')
 
         # As in OpenSSH, the local username is trusted, but only when
         # it comes from the OS rather than from the environment
@@ -1025,7 +1047,7 @@ class SSHClientConfig(SSHConfig):
         ('HostbasedAuthentication',         SSHConfig._set_bool),
         ('HostKeyAlgorithms',               SSHConfig._set_string),
         ('Hostname',                        _set_hostname),
-        ('HostKeyAlias',                    SSHConfig._set_string),
+        ('HostKeyAlias',                    _set_host_key_alias),
         ('IdentitiesOnly',                  SSHConfig._set_bool),
         ('IdentityAgent',                   SSHConfig._set_string),
         ('IdentityFile',                    SSHConfig._append_string),
