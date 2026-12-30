@@ -5712,12 +5712,16 @@ class SSHClientConnection(SSHConnection):
         chan = SSHClientChannel(self, self._loop, self._utf8_decode_errors,
                                 encoding, errors, window, max_pktsize)
 
-        session = await chan.create(session_factory, command, subsystem,
-                                    new_env, request_pty, term_type, term_size,
-                                    term_modes or {}, x11_forwarding,
-                                    x11_display, x11_auth_path,
-                                    x11_single_connection,
-                                    bool(self._agent_forward_path))
+        try:
+            session = await chan.create(session_factory, command, subsystem,
+                                        new_env, request_pty, term_type,
+                                        term_size, term_modes or {},
+                                        x11_forwarding, x11_display,
+                                        x11_auth_path, x11_single_connection,
+                                        bool(self._agent_forward_path))
+        except BaseException:
+            chan.abort()
+            raise
 
         return chan, session
 

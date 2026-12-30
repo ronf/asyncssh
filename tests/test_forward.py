@@ -48,9 +48,9 @@ from asyncssh.socks import SOCKS5, SOCKS5_AUTH_NONE, SSHSOCKSForwarder
 from asyncssh.socks import SOCKS4_OK_RESPONSE, SOCKS5_OK_RESPONSE_HDR
 
 from .server import Server, ServerTestCase
-from .util import add_async_tests, also_async, asynctest, close_after, echo
-from .util import make_certificate, track_calls, try_remove
-from .util import wait_for_condition
+from .util import add_async_tests, also_async, asynctest, cancel_during
+from .util import close_after, echo, make_certificate, track_calls
+from .util import try_remove, wait_channels_closed, wait_for_condition
 
 
 def _echo_non_async(stdin, stdout, stderr=None):
@@ -251,6 +251,16 @@ def _broken_factory():
     """Fail to return a tracker"""
 
     raise RuntimeError('factory boom')
+
+
+class _EOFSession(asyncssh.SSHTCPSession):
+    """TCP session which sends data and EOF as soon as it's opened"""
+
+    def connection_made(self, chan):
+        """Send data and EOF right after the open confirmation"""
+
+        chan.write(_RESPONSE)
+        chan.write_eof()
 
 
 @contextlib.contextmanager
@@ -1084,6 +1094,63 @@ class _TestTCPForwarding(_CheckForwarding):
                     await conn.open_connection('', 7)
 
                 self.assertEqual(exc.exception.code, OPEN_CONNECT_FAILED)
+
+    @asynctest
+    async def test_cancel_open(self):
+        """Test the channel closing when a remote open is cancelled"""
+
+        for method, after in (
+                ('connection.SSHServerConnection._process_direct_tcpip_open',
+                 False),
+                ('channel.SSHTCPChannel.process_open_confirmation', True)):
+            with self.subTest(method=method, after=after):
+                async with self.connect() as conn:
+                    await cancel_during(conn.open_connection('', 7),
+                                        'asyncssh.' + method, after)
+
+                    await wait_channels_closed(conn)
+
+                    await self._check_connection(conn)
+
+    @asynctest
+    async def test_cancel_open_eof(self):
+        """Test receiving data and EOF after a remote open is cancelled"""
+
+        with patch.object(_TCPConnectionServer, 'connection_requested',
+                          lambda *_: _EOFSession()):
+            async with self.connect() as conn:
+                await cancel_during(
+                    conn.open_connection('', 7),
+                    'asyncssh.connection.SSHServerConnection.'
+                    '_process_direct_tcpip_open')
+
+                await wait_channels_closed(conn)
+
+                self.assertFalse(conn.is_closed())
+
+    @asynctest
+    async def test_already_open(self):
+        """Test a failed connect not closing a channel which is already open"""
+
+        async with self.connect() as conn:
+            reader, writer = await conn.open_connection('', 7)
+
+            with self.assertRaises(OSError):
+                await writer.channel.connect(None, '', 7, '', 0)
+
+            await self._check_echo_line(reader, writer)
+
+    @asynctest
+    async def test_open_error(self):
+        """Test the channel closing when an error occurs in a remote open"""
+
+        async with self.connect() as conn:
+            with self.assertRaises(RuntimeError):
+                await conn.create_connection(_broken_factory, '', 7)
+
+            await wait_channels_closed(conn)
+
+            await self._check_connection(conn)
 
     @asynctest
     async def test_connection_failure(self):

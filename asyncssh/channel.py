@@ -233,7 +233,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         """Clean up this channel"""
 
         if self._open_waiter:
-            if not self._open_waiter.cancelled(): # pragma: no branch
+            if not self._open_waiter.cancelled():
                 self._open_waiter.set_exception(
                     ChannelOpenError(OPEN_CONNECT_FAILED,
                                      'SSH connection closed'))
@@ -465,9 +465,9 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
             if self._recv_state == 'eof_pending':
                 self._recv_state = 'eof'
 
-                assert self._session is not None
-
-                if (not self._session.eof_received() and
+                # There's no session if opening the channel was cancelled
+                if (self._session is not None and
+                        not self._session.eof_received() and
                         self._send_state == 'open'):
                     self.write_eof()
 
@@ -689,7 +689,10 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         self._send_state = 'open'
         self._recv_state = 'open'
 
-        if not self._open_waiter.cancelled(): # pragma: no branch
+        if self._open_waiter.cancelled():
+            # The task opening this channel is gone, so nothing will use it
+            self.abort()
+        else:
             self._open_waiter.set_result(packet)
 
         self._open_waiter = None
@@ -700,7 +703,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         if not self._open_waiter:
             raise ProtocolError('Channel not being opened')
 
-        if not self._open_waiter.cancelled(): # pragma: no branch
+        if not self._open_waiter.cancelled():
             self._open_waiter.set_exception(
                 ChannelOpenError(code, reason, lang))
 
@@ -839,7 +842,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
 
         if self._request_waiters:
             waiter = self._request_waiters.pop(0)
-            if not waiter.cancelled(): # pragma: no branch
+            if not waiter.cancelled():
                 waiter.set_result(pkttype == MSG_CHANNEL_SUCCESS)
         else:
             raise ProtocolError('Unexpected channel response')
@@ -883,7 +886,12 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
                                UInt32(self._recv_window),
                                UInt32(self._recv_pktsize), *args, handler=self)
 
-        packet = await self._open_waiter
+        try:
+            packet = await self._open_waiter
+        except asyncio.CancelledError:
+            # Close the channel if the open confirmation already arrived
+            self.abort()
+            raise
 
         # The connection may have closed after the open confirmation
         # arrived but before this task resumed
@@ -2308,17 +2316,22 @@ class SSHForwardChannel(SSHChannel[AnyStr]):
 
         packet = await super()._open(chantype, *args)
 
-        # Forward channels should have no extra data in the open confirmation
-        packet.check_end()
+        try:
+            # Forward channels should have no extra data in the open
+            # confirmation
+            packet.check_end()
 
-        self._session = session_factory()
-        self._session.connection_made(self)
-        self._session.session_started()
+            self._session = session_factory()
+            self._session.connection_made(self)
+            self._session.session_started()
 
-        assert self._conn is not None
-        self._conn.create_task(self._start_reading(), self.logger)
+            assert self._conn is not None
+            self._conn.create_task(self._start_reading(), self.logger)
 
-        return self._session
+            return self._session
+        except BaseException:
+            self.abort()
+            raise
 
 
 class SSHTCPChannel(SSHForwardChannel[AnyStr]):

@@ -306,6 +306,44 @@ def close_after(method):
     return _close_after
 
 
+async def cancel_during(coro, target, after=False):
+    """Run a coroutine, cancelling it when a method is called
+
+       The coroutine is cancelled just before the original method runs,
+       or just after it if after is set. In both cases, this is before
+       any task that the method wakes up has a chance to run.
+
+    """
+
+    def _cancel(obj, *args, **kwargs):
+        """Call the original method and cancel the coroutine"""
+
+        if not after:
+            task.cancel()
+
+        result = method(obj, *args, **kwargs)
+
+        if after:
+            task.cancel()
+
+        return result
+
+    method = pkgutil.resolve_name(target)
+
+    with patch(target, _cancel):
+        task = asyncio.ensure_future(coro)
+        await asyncio.wait([task])
+
+    assert task.cancelled()
+
+
+async def wait_channels_closed(conn):
+    """Wait for all of the channels on a connection to close"""
+
+    # pylint: disable-next=protected-access
+    await wait_for_condition(lambda: not conn._channels)
+
+
 async def sync_with_server(conn):
     """Wait for a server to process everything a client has sent so far
 

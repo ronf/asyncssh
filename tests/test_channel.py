@@ -28,7 +28,7 @@ import unittest
 from signal import SIGINT
 
 from typing import Any, Dict, List, Optional, cast
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import asyncssh
 
@@ -52,8 +52,9 @@ from asyncssh.stream import SSHTunTapStreamSession
 from asyncssh.tuntap import SSH_TUN_MODE_POINTTOPOINT, SSH_TUN_MODE_ETHERNET
 
 from .server import Server, ServerTestCase
-from .util import asynctest, close_after, echo, make_certificate
-from .util import track_calls, wait_for_condition
+from .util import asynctest, cancel_during, close_after, echo
+from .util import make_certificate, track_calls, wait_channels_closed
+from .util import wait_for_condition
 
 PTY_OP_PARTIAL = 158
 PTY_OP_NO_END = 159
@@ -1136,6 +1137,71 @@ class _TestChannel(ServerTestCase):
 
                         self.assertEqual(exc.exception.code, code)
                         self.assertFalse(conn.is_closed())
+
+    @asynctest
+    async def test_cancel_open(self):
+        """Test the channel closing when opening a session is cancelled"""
+
+        for method, after in (
+                ('connection.SSHServerConnection._process_session_open',
+                 False),
+                ('channel.SSHClientChannel.process_open_confirmation', True),
+                ('channel.SSHServerChannel._process_pty_req_request', False),
+                ('channel.SSHServerChannel._process_exec_request', False)):
+            with self.subTest(method=method, after=after):
+                async with self.connect() as conn:
+                    await cancel_during(
+                        _create_session(conn, 'echo', term_type='ansi'),
+                        'asyncssh.' + method, after)
+
+                    await wait_channels_closed(conn)
+
+                    await self._check_session(conn)
+
+    @asynctest
+    async def test_cancel_open_failure(self):
+        """Test a channel open failing after it was cancelled"""
+
+        async with self.connect(username='no_channels') as conn:
+            await cancel_during(
+                _create_session(conn),
+                'asyncssh.channel.SSHChannel.process_open_failure')
+
+            await wait_channels_closed(conn)
+
+            self.assertFalse(conn.is_closed())
+
+    @asynctest
+    async def test_cancel_open_conn_close(self):
+        """Test the connection closing after a channel open was cancelled"""
+
+        async with self.connect(username='conn_close_open') as conn:
+            await cancel_during(
+                _create_session(conn),
+                'asyncssh.connection.SSHServerConnection.'
+                '_process_session_open')
+
+            await conn.wait_closed()
+
+            # pylint: disable-next=protected-access
+            self.assertFalse(conn._channels)
+
+    @asynctest
+    async def test_open_error(self):
+        """Test the channel closing when an error occurs opening a session"""
+
+        for factory, kwargs, exc in (
+                (Mock(side_effect=RuntimeError), {}, RuntimeError),
+                (_ClientSession, {'term_type': 'ansi', 'term_size': (0, 0, 0)},
+                 ValueError)):
+            with self.subTest(exc=exc):
+                async with self.connect() as conn:
+                    with self.assertRaises(exc):
+                        await conn.create_session(factory, **kwargs)
+
+                    await wait_channels_closed(conn)
+
+                    await self._check_session(conn)
 
     @asynctest
     async def test_invalid_channel_request(self):
