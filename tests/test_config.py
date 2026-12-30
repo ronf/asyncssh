@@ -496,6 +496,31 @@ class _TestClientConfig(_TestConfig):
 
         self.assertEqual(last_config.get('IdentityFile'), ['a'])
 
+    def test_second_pass_inherited(self):
+        """Test a second pass over a config inherited from another one"""
+
+        options_config = self._parse_config('IdentityFile %h\n'
+                                            'Match final host new.test\n'
+                                            '  IdentityFile final_%h\n'
+                                            '  Port 2222\n')
+
+        for host, final, keys, port in (
+                ('host', True, ['new.test', 'final_new.test'], 2222),
+                ('other', False, ['host'], None)):
+            with self.subTest(host=host):
+                config = self._load_config((), last_config=options_config,
+                                           host=host)
+
+                self.assertEqual(config.has_match_final(), final)
+                self.assertEqual(config.get('IdentityFile'), ['host'])
+
+                config = self._load_config(config.paths, last_config=config,
+                                           reload=True, canonical=True,
+                                           final=True, host='new.test')
+
+                self.assertEqual(config.get('IdentityFile'), keys)
+                self.assertEqual(config.get('Port'), port)
+
     def test_second_pass_unsafe_host(self):
         """Test checking a new host name in commands in the second pass"""
 

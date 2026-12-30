@@ -5674,9 +5674,16 @@ class _TestCanonicalizeHost(ServerTestCase):
                     'Host alias\n'
                     '  Hostname testhost.test\n')
 
-        async with asyncssh.connect('alias', config='config',
-                                    client_keys='ckey') as conn:
-            self.assertEqual(conn.get_extra_info('port'), self._server_port)
+        options = asyncssh.SSHClientConnectionOptions(config='config',
+                                                      host='alias')
+
+        for desc, kwargs in (('Config argument', {'config': 'config'}),
+                             ('Options argument', {'options': options})):
+            with self.subTest(desc):
+                async with asyncssh.connect('alias', client_keys='ckey',
+                                            **kwargs) as conn:
+                    self.assertEqual(conn.get_extra_info('port'),
+                                     self._server_port)
 
     @asynctest
     async def test_canonicalize_max_dots(self):

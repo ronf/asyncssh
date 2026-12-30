@@ -758,6 +758,9 @@ class SSHConfig:
 
         return set(self.get_options(reload))
 
+    def _inherit_paths(self, last_config: 'SSHConfig') -> None:
+        """Inherit what's needed to parse the last config's files again"""
+
     @classmethod
     def load(cls, last_config: Optional['SSHConfig'],
              config_paths: ConfigPaths, reload: bool,
@@ -784,6 +787,8 @@ class SSHConfig:
             config._expand_options((set(config._options) - config._expanded) |
                                    set(config._match_options))
             config.loaded = True
+        elif last_config and config_paths == () and not reload:
+            config._inherit_paths(last_config)
 
         return config
 
@@ -1013,6 +1018,23 @@ class SSHClientConfig(SSHConfig):
         """Return which of the options from get_options are expanded"""
 
         return self._expanded if reload else super().get_expanded(reload)
+
+    def _inherit_paths(self, last_config: SSHConfig) -> None:
+        """Inherit what's needed to parse the last config's files again
+
+           This is only done when the last config was for the same host.
+           Otherwise, blocks which didn't match its host in the first
+           pass could be applied in the second.
+
+        """
+
+        last_config = cast(SSHClientConfig, last_config)
+
+        if last_config._orig_host == self._orig_host:
+            self.paths = last_config.paths
+            self._final = last_config._final
+            self._unexpanded = last_config.get_options(reload=True)
+            self._expanded = last_config.get_expanded(reload=True)
 
     def _expand_exec(self, cmd: str) -> str:
         """Expand percent tokens in a match exec command"""
