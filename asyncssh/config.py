@@ -1019,6 +1019,11 @@ class SSHClientConfig(SSHConfig):
 
         return self._expanded if reload else super().get_expanded(reload)
 
+    def is_for_host(self, host: str) -> bool:
+        """Return whether this config was created for a host"""
+
+        return self._orig_host == host
+
     def _inherit_paths(self, last_config: SSHConfig) -> None:
         """Inherit what's needed to parse the last config's files again
 
@@ -1028,11 +1033,12 @@ class SSHClientConfig(SSHConfig):
 
         """
 
-        last_config = cast(SSHClientConfig, last_config)
-
-        if last_config._orig_host == self._orig_host:
+        if cast(SSHClientConfig, last_config).is_for_host(self._orig_host):
             self.paths = last_config.paths
-            self._final = last_config._final
+
+            if last_config.has_match_final():
+                self._final = False
+
             self._unexpanded = last_config.get_options(reload=True)
             self._expanded = last_config.get_expanded(reload=True)
 
