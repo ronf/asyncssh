@@ -557,6 +557,22 @@ class _TestProcessBasic(_TestProcess):
         self.assertEqual(result.exit_signal[0], 'KILL')
 
     @asynctest
+    async def test_uncaught_signal(self):
+        """Test a signal which the server process doesn't catch"""
+
+        async with self.connect() as conn:
+            process = await conn.create_process('break')
+            process.terminate()
+            result = await process.wait()
+            self.assertEqual(result.exit_signal[0], 'TERM')
+
+            with self.assertRaises(asyncssh.TimeoutError):
+                await conn.run('break', timeout=0.1)
+
+            result = await conn.run(input='xxx')
+            self.assertEqual(result.stdout, 'xxx')
+
+    @asynctest
     async def test_exit_status(self):
         """Test checking exit status"""
 

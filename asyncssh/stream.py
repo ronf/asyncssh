@@ -24,7 +24,7 @@ import asyncio
 from collections import deque
 import inspect
 import re
-from typing import TYPE_CHECKING, Any, AnyStr, AsyncIterator
+from typing import TYPE_CHECKING, Any, AnyStr, AsyncIterator, Awaitable
 from typing import Callable, Deque, Dict, Generic, Iterable, List
 from typing import Optional, Pattern, Set, Tuple, Union, cast
 
@@ -883,7 +883,16 @@ class SSHServerStreamSession(SSHStreamSession[AnyStr],
 
         if inspect.isawaitable(handler):
             assert self._conn is not None
-            self._conn.create_task(handler, stdin.logger)
+            self._conn.create_task(self._run_handler(handler), stdin.logger)
+
+    async def _run_handler(self, handler: Awaitable[None]) -> None:
+        """Run a session handler, exiting on a signal it doesn't catch"""
+
+        try:
+            await handler
+        except SignalReceived as exc:
+            chan = cast('SSHServerChannel[AnyStr]', self._chan)
+            chan.exit_with_signal(exc.signal)
 
     def exception_received(self, exc: Exception) -> None:
         """Handle an incoming exception on the channel"""
