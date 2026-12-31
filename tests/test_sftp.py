@@ -9452,6 +9452,9 @@ class _TestSCPChroot(_CheckSCP):
 
         errors: List[Exception] = []
 
+        # Leave out the drive on Windows, since such targets are rejected
+        outside = os.path.splitdrive(os.path.abspath('outside/file'))[1]
+
         try:
             os.makedirs('chroot/src')
             os.mkdir('chroot/other')
@@ -9463,7 +9466,7 @@ class _TestSCPChroot(_CheckSCP):
                 async with conn.start_sftp_client() as sftp:
                     await sftp.symlink('/other/file', '/src/inside')
                     await sftp.symlink('../../outside/file', '/src/relative')
-                    await sftp.symlink(os.path.abspath('outside/file'),
+                    await sftp.symlink(outside.replace(os.sep, '/'),
                                        '/src/absolute')
 
             await scp((self._scp_server, '/src'), 'dst', recurse=True,
