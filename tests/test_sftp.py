@@ -8727,6 +8727,59 @@ class _TestSCP(_CheckSCP):
                     remove('src dst')
 
     @asynctest
+    async def test_copy_scandir_error(self):
+        """Test files are copied to the right place after a scandir error"""
+
+        def _patch_scandir(fs_class):
+            """Return an error partway through reading some directories"""
+
+            orig_scandir = fs_class.scandir
+
+            async def _scandir(self, path):
+                """Return sorted entries, with an error after file1"""
+
+                entries = [entry async for entry in orig_scandir(self, path)]
+
+                for entry in sorted(entries, key=lambda e: e.filename):
+                    yield entry
+
+                    if path.endswith(b'bad') and entry.filename == b'file1':
+                        raise PermissionError(errno.EACCES,
+                                              os.strerror(errno.EACCES), path)
+
+            return patch.object(fs_class, 'scandir', _scandir)
+
+        sftp_module = sys.modules['asyncssh.sftp']
+
+        for src, dst in (((self._scp_server, 'src'), 'dst'),
+                         ('src', (self._scp_server, 'dst')),
+                         ((self._scp_server, 'src'),
+                          (self._scp_server, 'dst'))):
+            with self.subTest(src=src, dst=dst):
+                errors: List[Exception] = []
+
+                try:
+                    os.makedirs('src/bad')
+                    os.mkdir('src/later')
+                    self._create_file('src/bad/file1')
+                    self._create_file('src/bad/file2')
+                    self._create_file('src/later/file')
+
+                    with _patch_scandir(sftp_module.LocalFS), \
+                            _patch_scandir(SFTPServer):
+                        await scp(src, dst, recurse=True,
+                                  error_handler=errors.append)
+
+                    self.assertEqual(len(errors), 1)
+                    self.assertIn(os.strerror(errno.EACCES), str(errors[0]))
+                    self.assertEqual(sorted(os.listdir('dst')),
+                                     ['bad', 'later'])
+                    self.assertEqual(os.listdir('dst/bad'), ['file1'])
+                    self.assertEqual(os.listdir('dst/later'), ['file'])
+                finally:
+                    remove('src dst')
+
+    @asynctest
     async def test_put_recurse_existing(self):
         """Test putting a directory over SCP where target dir exists"""
 

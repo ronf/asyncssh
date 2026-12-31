@@ -759,7 +759,20 @@ class _SCPSource(_SCPHandler):
 
         await self._make_cd_request(b'D', attrs, 0, srcpath)
 
-        async for entry in self._fs.scandir(srcpath):
+        entries = aiter(self._fs.scandir(srcpath))
+        scan_exc: Optional[Exception] = None
+
+        while True:
+            try:
+                entry = await anext(entries)
+            except StopAsyncIteration:
+                break
+            except (OSError, SFTPError, ValueError) as exc:
+                # End the directory before reporting this error, so files
+                # sent after it aren't placed inside this directory
+                scan_exc = exc
+                break
+
             name = cast(bytes, entry.filename)
 
             if name in (b'.', b'..'):
@@ -770,6 +783,9 @@ class _SCPSource(_SCPHandler):
                                    entry.attrs, depth + 1)
 
         await self.make_request(b'E')
+
+        if scan_exc:
+            raise scan_exc
 
         self.logger.info('  Finished send of directory %s', srcpath)
 
