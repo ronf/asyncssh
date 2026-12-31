@@ -8624,6 +8624,71 @@ class _TestSCP(_CheckSCP):
         finally:
             remove('src dst')
 
+    def _create_symlink_tree(self):
+        """Create a directory containing symlinks to a file and directory"""
+
+        os.makedirs('src/dir')
+        self._create_file('src/file', 'file data', mode=0o640,
+                          utime=(1, 2))
+        self._create_file('src/dir/file', 'dir data')
+        os.symlink('file', 'src/filelink')
+        os.symlink('dir', 'src/dirlink', target_is_directory=True)
+
+    @asynctest
+    async def test_copy_symlinks(self):
+        """Test the targets of symlinks are copied over SCP"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        for srcpath, dstdir in (('src', 'dst/src'), ('src/*', 'dst')):
+            for src, dst in (((self._scp_server, srcpath), 'dst'),
+                             (srcpath, (self._scp_server, 'dst'))):
+                with self.subTest(src=src, dst=dst):
+                    try:
+                        self._create_symlink_tree()
+                        os.mkdir('dst')
+
+                        await scp(src, dst, preserve=True, recurse=True)
+
+                        for name in ('filelink', 'dirlink'):
+                            self.assertFalse(os.path.islink(
+                                os.path.join(dstdir, name)))
+
+                        self._check_file('src/file',
+                                         os.path.join(dstdir, 'filelink'),
+                                         preserve=True, check_atime=False)
+                        self._check_file('src/dir/file',
+                                         os.path.join(dstdir, 'dirlink/file'))
+                    finally:
+                        remove('src dst')
+
+    @asynctest
+    async def test_copy_broken_symlink(self):
+        """Test a broken symlink doesn't stop other files being copied"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        for src, dst in (((self._scp_server, 'src'), 'dst'),
+                         ('src', (self._scp_server, 'dst'))):
+            with self.subTest(src=src, dst=dst):
+                errors: List[Exception] = []
+
+                try:
+                    self._create_symlink_tree()
+                    os.symlink('missing', 'src/broken')
+
+                    await scp(src, dst, recurse=True,
+                              error_handler=errors.append)
+
+                    self.assertEqual(len(errors), 1)
+                    self.assertIn('broken', str(errors[0]))
+                    self.assertEqual(sorted(os.listdir('dst')),
+                                     ['dir', 'dirlink', 'file', 'filelink'])
+                finally:
+                    remove('src dst')
+
     @asynctest
     async def test_put_recurse_existing(self):
         """Test putting a directory over SCP where target dir exists"""

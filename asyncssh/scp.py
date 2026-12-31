@@ -39,6 +39,7 @@ from typing_extensions import Self
 
 from .constants import DEFAULT_LANG
 from .constants import FILEXFER_TYPE_REGULAR, FILEXFER_TYPE_DIRECTORY
+from .constants import FILEXFER_TYPE_SYMLINK
 from .logging import SSHLogger
 from .misc import BytesOrStr, FilePath, HostPort, MaybeAwait
 from .misc import async_context_manager, plural
@@ -773,6 +774,11 @@ class _SCPSource(_SCPHandler):
         """Send files via SCP"""
 
         try:
+            # Attributes from a directory scan or wildcard match are those of
+            # a symlink itself, but what the link refers to should be sent
+            if attrs.type == FILEXFER_TYPE_SYMLINK:
+                attrs = await self._fs.stat(srcpath)
+
             if self._preserve:
                 await self._make_t_request(attrs)
 
