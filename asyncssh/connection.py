@@ -10092,7 +10092,8 @@ class SSHClientConnectionOptions(SSHConnectionOptions):
 
         try:
             local_username = getpass.getuser()
-        except KeyError:
+        except (ImportError, KeyError, OSError):
+            # Python 3.13 and later always raise OSError here
             raise ValueError('Unknown local username: set one of '
                              'LOGNAME, USER, LNAME, or USERNAME in '
                              'the environment') from None
