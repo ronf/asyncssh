@@ -3816,12 +3816,11 @@ class _TestConnection(ServerTestCase):
     async def test_no_local_username(self):
         """Test failure when local username can't be determined"""
 
-        def _failing_getuser():
-            raise KeyError
-
-        with patch('getpass.getuser', _failing_getuser):
-            with self.assertRaises(ValueError):
-                await self.connect()
+        for exc in (ImportError, KeyError, OSError):
+            with self.subTest(exc=exc.__name__):
+                with patch('getpass.getuser', side_effect=exc):
+                    with self.assertRaises(ValueError):
+                        await self.connect()
 
     @asynctest
     async def test_invalid_username(self):
