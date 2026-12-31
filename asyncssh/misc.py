@@ -1141,7 +1141,9 @@ class SignalReceived(Exception):
     """SSH signal request received
 
        This exception is raised on an SSH server stdin stream when the
-       client sends a signal on the channel.
+       client sends a signal on the channel. If the coroutine handling
+       the session doesn't catch it, the session exits with that signal
+       unless it has already exited.
 
        :param signal:
            The name of the signal sent by the client
