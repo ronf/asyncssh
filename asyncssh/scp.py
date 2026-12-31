@@ -63,8 +63,8 @@ _SCPConnPath = Union[Tuple[_SCPConn, _SCPPath], _SCPConn, _SCPPath]
 
 _SCP_BLOCK_SIZE = 256*1024    # 256 KiB
 
-# Limit on nested directories when receiving, to avoid running out
-# of stack space when a peer sends deeply nested directory requests
+# Limit on nested directories when sending or receiving, to avoid
+# running out of stack space on deeply nested directories
 _SCP_MAX_DIR_DEPTH = 128
 
 # Largest time accepted in an SCP time request, matching OpenSSH's
@@ -748,8 +748,12 @@ class _SCPSource(_SCPHandler):
             raise final_exc
 
     async def _send_dir(self, srcpath: bytes, dstpath: bytes,
-                        attrs: SFTPAttrs) -> None:
+                        attrs: SFTPAttrs, depth: int) -> None:
         """Send directory over SCP"""
+
+        if depth >= _SCP_MAX_DIR_DEPTH:
+            raise _scp_error(SFTPFailure, 'Directory nesting too deep',
+                             srcpath)
 
         self.logger.info('  Starting send of directory %s', srcpath)
 
@@ -763,14 +767,14 @@ class _SCPSource(_SCPHandler):
 
             await self._send_files(posixpath.join(srcpath, name),
                                    posixpath.join(dstpath, name),
-                                   entry.attrs)
+                                   entry.attrs, depth + 1)
 
         await self.make_request(b'E')
 
         self.logger.info('  Finished send of directory %s', srcpath)
 
     async def _send_files(self, srcpath: bytes, dstpath: bytes,
-                          attrs: SFTPAttrs) -> None:
+                          attrs: SFTPAttrs, depth: int = 0) -> None:
         """Send files via SCP"""
 
         try:
@@ -783,7 +787,7 @@ class _SCPSource(_SCPHandler):
                 await self._make_t_request(attrs)
 
             if self._recurse and attrs.type == FILEXFER_TYPE_DIRECTORY:
-                await self._send_dir(srcpath, dstpath, attrs)
+                await self._send_dir(srcpath, dstpath, attrs, depth)
             elif attrs.type == FILEXFER_TYPE_REGULAR:
                 await self._send_file(srcpath, dstpath, attrs)
             else:

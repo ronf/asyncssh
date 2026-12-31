@@ -8690,6 +8690,43 @@ class _TestSCP(_CheckSCP):
                     remove('src dst')
 
     @asynctest
+    async def test_copy_symlink_loop(self):
+        """Test symlink loops don't stop other files being copied"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        scp_module = sys.modules['asyncssh.scp']
+
+        for src, dst in (((self._scp_server, 'src'), 'dst'),
+                         ('src', (self._scp_server, 'dst'))):
+            with self.subTest(src=src, dst=dst):
+                errors: List[Exception] = []
+
+                try:
+                    os.mkdir('src')
+                    self._create_file('src/file')
+                    os.symlink('.', 'src/loop', target_is_directory=True)
+                    os.symlink('self', 'src/self')
+
+                    with patch.object(scp_module, '_SCP_MAX_DIR_DEPTH', 2):
+                        await scp(src, dst, recurse=True,
+                                  error_handler=errors.append)
+
+                    # Each of the two levels copied has an error for 'self',
+                    # and the second also has one for exceeding the limit
+                    self.assertEqual(len(errors), 3)
+                    self.assertEqual(sum('Directory nesting too deep: '
+                                         'src/loop/loop' in str(exc)
+                                         for exc in errors), 1)
+
+                    self._check_file('src/file', 'dst/file')
+                    self._check_file('src/file', 'dst/loop/file')
+                    self.assertFalse(os.path.exists('dst/loop/loop'))
+                finally:
+                    remove('src dst')
+
+    @asynctest
     async def test_put_recurse_existing(self):
         """Test putting a directory over SCP where target dir exists"""
 
@@ -9260,6 +9297,60 @@ class _TestSCPServerRequests(_CheckSCP):
 
         await self._check_dir_depth(128)
 
+    async def _check_send_dir_depth(self, max_depth):
+        """Check the limit on nested directories when sending"""
+
+        try:
+            os.makedirs('src' + max_depth*'/d')
+
+            async with self.connect() as conn:
+                process = await conn.create_process('scp -f -r src',
+                                                    encoding=None)
+                process.stdin.write(b'\0')
+
+                actions = b''
+                errors = []
+
+                while True:
+                    request = await process.stdout.readline()
+
+                    if not request:
+                        break
+
+                    if request[:1] == b'\x01':
+                        errors.append(request)
+                    else:
+                        actions += request[:1]
+                        process.stdin.write(b'\0')
+
+                await process.wait()
+
+                self.assertEqual(actions, max_depth*b'D' + max_depth*b'E')
+                self.assertEqual(errors,
+                                 [b'\x01scp: Directory nesting too deep: src' +
+                                  max_depth*b'/d' + b'\n'])
+
+                await self._check_conn(conn)
+        finally:
+            remove('src')
+
+    @asynctest
+    async def test_send_dir_depth_limit(self):
+        """Test a reduced limit on nested directories when sending"""
+
+        scp_module = sys.modules['asyncssh.scp']
+
+        with patch.object(scp_module, '_SCP_MAX_DIR_DEPTH', 8):
+            await self._check_send_dir_depth(8)
+
+    @unittest.skipIf(sys.platform == 'win32',
+                     'skip deep directory test on Windows')
+    @asynctest
+    async def test_send_dir_depth_default_limit(self):
+        """Test the default limit on nested directories when sending"""
+
+        await self._check_send_dir_depth(128)
+
     @asynctest
     async def test_glob_depth_limit(self):
         """Test the limit on the depth of a glob pattern match"""
@@ -9282,6 +9373,54 @@ class _TestSCPServerRequests(_CheckSCP):
                 await self._check_conn(conn)
         finally:
             remove('src')
+
+
+class _TestSCPChroot(_CheckSCP):
+    """Unit test for SCP with a server with a changed root"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SCP server with a changed root"""
+
+        def sftp_factory(chan):
+            """Return an SFTP server which uses an existing directory"""
+
+            return SFTPServer(chan, 'chroot') # type: ignore[arg-type]
+
+        return await cls.create_server(sftp_factory=sftp_factory,
+                                       allow_scp=True)
+
+    @asynctest
+    async def test_get_symlinks(self):
+        """Test symlinks created over SFTP stay within the changed root"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        errors: List[Exception] = []
+
+        try:
+            os.makedirs('chroot/src')
+            os.mkdir('chroot/other')
+            os.mkdir('outside')
+            self._create_file('chroot/other/file', 'inside')
+            self._create_file('outside/file', 'outside')
+
+            async with self.connect() as conn:
+                async with conn.start_sftp_client() as sftp:
+                    await sftp.symlink('/other/file', '/src/inside')
+                    await sftp.symlink('../../outside/file', '/src/relative')
+                    await sftp.symlink(os.path.abspath('outside/file'),
+                                       '/src/absolute')
+
+            await scp((self._scp_server, '/src'), 'dst', recurse=True,
+                      error_handler=errors.append)
+
+            self.assertEqual(os.listdir('dst'), ['inside'])
+            self._check_file('chroot/other/file', 'dst/inside')
+            self.assertEqual(len(errors), 2)
+        finally:
+            remove('chroot outside dst')
 
 
 class _TestSCPIOError(_CheckSCP):
