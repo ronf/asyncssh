@@ -1596,7 +1596,8 @@ class SSHClientChannel(SSHChannel[AnyStr]):
         """Change the terminal window size for this session
 
            This method changes the width and height of the terminal
-           associated with this session.
+           associated with this session. It has no effect if the channel
+           is already closed.
 
            :param width:
                The width of the terminal in characters
@@ -1627,13 +1628,11 @@ class SSHClientChannel(SSHChannel[AnyStr]):
 
            This method requests that the server perform a break
            operation on the remote process or service as described in
-           :rfc:`4335`.
+           :rfc:`4335`. It has no effect if the channel is already closed.
 
            :param msec:
                The duration of the break in milliseconds
            :type msec: `int`
-
-           :raises: :exc:`OSError` if the channel is not open
 
         """
 
@@ -1649,7 +1648,8 @@ class SSHClientChannel(SSHChannel[AnyStr]):
            section 6.10 of :rfc:`RFC 4254 <4254#section-6.10>`, or
            can be integer values as defined in the :mod:`signal`
            module, in which case they will be translated to their
-           corresponding signal name before being sent.
+           corresponding signal name before being sent. This has no
+           effect if the channel is already closed.
 
            .. note:: OpenSSH's SSH server implementation prior to version
                      7.9 does not support this message, so attempts to
@@ -1664,8 +1664,7 @@ class SSHClientChannel(SSHChannel[AnyStr]):
                The signal to deliver
            :type signal: `str` or `int`
 
-           :raises: | :exc:`OSError` if the channel is not open
-                    | :exc:`ValueError` if the signal number is unknown
+           :raises: :exc:`ValueError` if the signal number is unknown
 
         """
 
@@ -1683,9 +1682,8 @@ class SSHClientChannel(SSHChannel[AnyStr]):
         """Terminate the remote process
 
            This method can be called to terminate the remote process or
-           service by sending it a ``TERM`` signal.
-
-           :raises: :exc:`OSError` if the channel is not open
+           service by sending it a ``TERM`` signal. It has no effect
+           if the channel is already closed.
 
            .. note:: If your server-side runs on OpenSSH,
                      this might be ineffective;
@@ -1700,9 +1698,8 @@ class SSHClientChannel(SSHChannel[AnyStr]):
         """Forcibly kill the remote process
 
            This method can be called to forcibly stop the remote process
-           or service by sending it a ``KILL`` signal.
-
-           :raises: :exc:`OSError` if the channel is not open
+           or service by sending it a ``KILL`` signal. It has no effect
+           if the channel is already closed.
 
            .. note:: If your server-side runs on OpenSSH,
                      this might be ineffective;
@@ -2241,13 +2238,11 @@ class SSHServerChannel(SSHChannel[AnyStr]):
            process back to the client and close the channel. A zero
            exit status is generally returned when the operation was
            successful. After reporting the status, the channel is
-           closed.
+           closed. This has no effect if it is already closed.
 
            :param status:
                The exit status to report to the client
            :type status: `int`
-
-           :raises: :exc:`OSError` if the channel isn't open
 
         """
 
@@ -2267,7 +2262,8 @@ class SSHServerChannel(SSHChannel[AnyStr]):
            terminated abnormally with a signal. A more detailed
            error message may also be provided, along with an indication
            of whether or not the process dumped core. After
-           reporting the signal, the channel is closed.
+           reporting the signal, the channel is closed. This has
+           no effect if it is already closed.
 
            :param signal:
                The signal which caused the process to exit
@@ -2281,8 +2277,6 @@ class SSHServerChannel(SSHChannel[AnyStr]):
            :type core_dumped: `bool`
            :type msg: `str`
            :type lang: `str`
-
-           :raises: :exc:`OSError` if the channel isn't open
 
         """
 

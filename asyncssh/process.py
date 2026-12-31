@@ -1572,7 +1572,8 @@ class SSHClientProcess(SSHProcess[AnyStr], SSHClientStreamSession[AnyStr]):
         """Change the terminal window size for this process
 
            This method changes the width and height of the terminal
-           associated with this process.
+           associated with this process. It has no effect if the SSH
+           channel is already closed.
 
            :param width:
                The width of the terminal in characters
@@ -1587,8 +1588,6 @@ class SSHClientProcess(SSHProcess[AnyStr], SSHClientStreamSession[AnyStr]):
            :type pixwidth: `int`
            :type pixheight: `int`
 
-           :raises: :exc:`OSError` if the SSH channel is not open
-
         """
 
         self._chan.change_terminal_size(width, height, pixwidth, pixheight)
@@ -1596,11 +1595,11 @@ class SSHClientProcess(SSHProcess[AnyStr], SSHClientStreamSession[AnyStr]):
     def send_break(self, msec: int) -> None:
         """Send a break to the process
 
+           This has no effect if the SSH channel is already closed.
+
            :param msec:
                The duration of the break in milliseconds
            :type msec: `int`
-
-           :raises: :exc:`OSError` if the SSH channel is not open
 
         """
 
@@ -1610,11 +1609,11 @@ class SSHClientProcess(SSHProcess[AnyStr], SSHClientStreamSession[AnyStr]):
     def send_signal(self, signal: str) -> None:
         """Send a signal to the process
 
+           This has no effect if the SSH channel is already closed.
+
            :param signal:
                The signal to deliver
            :type signal: `str`
-
-           :raises: :exc:`OSError` if the SSH channel is not open
 
         """
 
@@ -1623,7 +1622,7 @@ class SSHClientProcess(SSHProcess[AnyStr], SSHClientStreamSession[AnyStr]):
     def terminate(self) -> None:
         """Terminate the process
 
-           :raises: :exc:`OSError` if the SSH channel is not open
+           This has no effect if the SSH channel is already closed.
 
         """
 
@@ -1632,7 +1631,7 @@ class SSHClientProcess(SSHProcess[AnyStr], SSHClientStreamSession[AnyStr]):
     def kill(self) -> None:
         """Forcibly kill the process
 
-           :raises: :exc:`OSError` if the SSH channel is not open
+           This has no effect if the SSH channel is already closed.
 
         """
 
