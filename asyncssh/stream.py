@@ -40,7 +40,7 @@ from .scp import run_scp_server
 
 if TYPE_CHECKING:
     # pylint: disable=cyclic-import
-    from .channel import SSHChannel
+    from .channel import SSHChannel, SSHServerChannel
     from .connection import SSHConnection
 
 
@@ -816,11 +816,14 @@ class SSHServerStreamSession(SSHStreamSession[AnyStr],
         self._sftp_factory = sftp_factory
         self._sftp_version = sftp_version
         self._allow_scp = allow_scp and bool(sftp_factory)
+        self._file_transfer = False
 
     def _init_sftp_server(self) -> MaybeAwait[SFTPServer]:
         """Initialize an SFTP server for this stream to use"""
 
         assert self._chan is not None
+
+        self._file_transfer = True
 
         self._chan.set_encoding(None)
         self._encoding = None
@@ -884,6 +887,14 @@ class SSHServerStreamSession(SSHStreamSession[AnyStr],
 
     def exception_received(self, exc: Exception) -> None:
         """Handle an incoming exception on the channel"""
+
+        if self._file_transfer:
+            # SFTP and SCP sessions end on a signal and ignore other events
+            if isinstance(exc, SignalReceived):
+                chan = cast('SSHServerChannel[AnyStr]', self._chan)
+                chan.exit_with_signal(exc.signal)
+
+            return
 
         recv_buf = self._recv_buf[None]
 

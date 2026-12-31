@@ -8269,6 +8269,28 @@ class _TestSCP(_CheckSCP):
                     await self._check_scp((self._scp_server, src), dst)
 
     @asynctest
+    async def test_session_events(self):
+        """Test SCP and SFTP sessions receiving signals and other events"""
+
+        async with self.connect() as conn:
+            for kwargs in ({'command': 'scp -t .'}, {'subsystem': 'sftp'}):
+                with self.subTest(**kwargs):
+                    process = await conn.create_process(encoding=None,
+                                                        **kwargs)
+
+                    process.send_break(1000)
+                    process.change_terminal_size(80, 24)
+                    await sync_with_server(conn)
+                    self.assertFalse(process.is_closing())
+
+                    process.terminate()
+                    result = await asyncio.wait_for(process.wait(), 5)
+                    self.assertEqual(result.exit_signal[0], 'TERM')
+
+                    async with conn.start_sftp_client() as sftp:
+                        self.assertTrue(await sftp.isdir('.'))
+
+    @asynctest
     async def test_get_progress(self):
         """Test getting a file over SCP with progress reporting"""
 
