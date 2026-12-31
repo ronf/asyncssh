@@ -886,13 +886,17 @@ class SSHServerStreamSession(SSHStreamSession[AnyStr],
             self._conn.create_task(self._run_handler(handler), stdin.logger)
 
     async def _run_handler(self, handler: Awaitable[None]) -> None:
-        """Run a session handler, exiting on a signal it doesn't catch"""
+        """Run a session handler, exiting on events it doesn't catch"""
 
         try:
             await handler
         except SignalReceived as exc:
             chan = cast('SSHServerChannel[AnyStr]', self._chan)
             chan.exit_with_signal(exc.signal)
+        except (BreakReceived, TerminalSizeChanged) as exc:
+            chan = cast('SSHServerChannel[AnyStr]', self._chan)
+            chan.logger.info('Session handler did not catch: %s', exc)
+            chan.exit(1)
 
     def exception_received(self, exc: Exception) -> None:
         """Handle an incoming exception on the channel"""

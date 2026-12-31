@@ -1124,7 +1124,9 @@ class BreakReceived(Exception):
     """SSH break request received
 
        This exception is raised on an SSH server stdin stream when the
-       client sends a break on the channel.
+       client sends a break on the channel. If the coroutine handling
+       the session doesn't catch it, the session exits with a status
+       of 1 unless it has already exited.
 
        :param msec:
            The duration of the break in milliseconds
@@ -1172,7 +1174,9 @@ class TerminalSizeChanged(Exception):
     """SSH terminal size change notification received
 
        This exception is raised on an SSH server stdin stream when the
-       client sends a terminal size change on the channel.
+       client sends a terminal size change on the channel. If the
+       coroutine handling the session doesn't catch it, the session
+       exits with a status of 1 unless it has already exited.
 
        :param width:
            The new terminal width

@@ -573,6 +573,29 @@ class _TestProcessBasic(_TestProcess):
             self.assertEqual(result.stdout, 'xxx')
 
     @asynctest
+    async def test_uncaught_break_and_resize(self):
+        """Test a break and size change the server process doesn't catch"""
+
+        async with self.connect() as conn:
+            other = await conn.create_process()
+
+            process = await conn.create_process('term_size')
+            process.send_break(1000)
+            result = await process.wait()
+            self.assertEqual(result.exit_status, 1)
+
+            process = await conn.create_process('break', term_type='ansi')
+            process.change_terminal_size(80, 24)
+            result = await process.wait()
+            self.assertEqual(result.exit_status, 1)
+
+            # Other sessions on the connection should be unaffected
+            other.stdin.write('xxx')
+            other.stdin.write_eof()
+            result = await other.wait()
+            self.assertEqual(result.stdout, 'xxx')
+
+    @asynctest
     async def test_exit_status(self):
         """Test checking exit status"""
 
