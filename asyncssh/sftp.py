@@ -4567,6 +4567,27 @@ class SFTPClient:
         except (SFTPNoSuchFile, SFTPNoSuchPath, SFTPPermissionDenied):
             return FILEXFER_TYPE_UNKNOWN
 
+    async def _check_same_path(self, srcpath: bytes, dstpath: bytes) -> None:
+        """Raise an error if two remote paths refer to the same path
+
+           Opening the destination of a copy truncates it, so this must
+           be called before doing that to avoid losing the source data.
+
+        """
+
+        try:
+            realpath1, realpath2 = await asyncio.gather(
+                self.realpath(srcpath), self.realpath(dstpath))
+        except SFTPError:
+            # Some servers can't resolve a path which doesn't exist yet
+            return
+
+        if realpath1 == realpath2:
+            raise SFTPFailure(srcpath.decode('utf-8', 'backslashreplace') +
+                              ' and ' +
+                              dstpath.decode('utf-8', 'backslashreplace') +
+                              ' are the same file')
+
     async def _copy(self, srcfs: _SFTPFSProtocol, dstfs: _SFTPFSProtocol,
                     srcpath: bytes, dstpath: bytes, dstroot: bytes,
                     srcattrs: SFTPAttrs,
@@ -4662,6 +4683,9 @@ class SFTPClient:
 
                 if isinstance(dstfs, LocalFS):
                     check_local_destination(dstpath, dstroot, depth)
+
+                if srcfs is dstfs:
+                    await self._check_same_path(srcpath, dstpath)
 
                 await _SFTPFileCopier(block_size, max_requests,
                                       srcattrs.size or 0, sparse,
@@ -5244,6 +5268,10 @@ class SFTPClient:
         """
 
         opened: List[SFTPClientFile] = []
+
+        if isinstance(src, (bytes, str, PurePath)) and \
+                isinstance(dst, (bytes, str, PurePath)):
+            await self._check_same_path(self.encode(src), self.encode(dst))
 
         try:
             if isinstance(src, (bytes, str, PurePath)):

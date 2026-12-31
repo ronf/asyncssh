@@ -1273,6 +1273,81 @@ class _TestSFTP(_CheckSFTP):
                     finally:
                         remove('src dst')
 
+    async def _check_copy_same_file(self, sftp):
+        """Check that copying files onto themselves leaves them unchanged"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.mkdir('dir')
+            self._create_file('dir/file1', 'xxx')
+            self._create_file('dir/file2', 'yyy')
+            os.symlink('file1', 'dir/link')
+
+            for srcpath, dstpath in (('dir/file1', 'dir/file1'),
+                                     ('dir/file1', 'dir'),
+                                     ('dir/file1', 'dir/../dir/file1'),
+                                     ('dir/file1', 'dir/link'),
+                                     ('dir/link', 'dir/file1')):
+                with self.subTest(srcpath=srcpath, dstpath=dstpath):
+                    with self.assertRaisesRegex(SFTPFailure, 'same file'):
+                        await sftp.copy(srcpath, dstpath, follow_symlinks=True)
+
+            with self.assertRaisesRegex(SFTPFailure, 'same file'):
+                await sftp.remote_copy('dir/file1', 'dir/link')
+
+            errors: List[Any] = []
+            await sftp.mcopy('dir/file*', 'dir', error_handler=errors.append)
+            self.assertEqual(sorted(exc.srcpath for exc in errors),
+                             [b'dir/file1', b'dir/file2'])
+
+            for name, data in (('file1', 'xxx'), ('file2', 'yyy')):
+                with open(os.path.join('dir', name), encoding='utf-8') as file:
+                    self.assertEqual(file.read(), data)
+        finally:
+            remove('dir')
+
+    @sftp_test
+    async def test_copy_same_file(self, sftp):
+        """Test copying files onto themselves"""
+
+        await self._check_copy_same_file(sftp)
+
+    @sftp_test_v6
+    async def test_copy_same_file_v6(self, sftp):
+        """Test copying files onto themselves over SFTPv6"""
+
+        await self._check_copy_same_file(sftp)
+
+    def test_copy_realpath_error(self):
+        """Test copying to a path which the server can't resolve"""
+
+        realpath = SFTPServer.realpath
+
+        def _realpath_error(self, path):
+            """Return an error for a path which doesn't exist yet"""
+
+            if path.endswith(b'dst'):
+                raise SFTPNoSuchFile('No such file')
+
+            return realpath(self, path)
+
+        @sftp_test
+        async def _test_copy_realpath_error(self, sftp):
+            """Test copying to a path which the server can't resolve"""
+
+            try:
+                self._create_file('src')
+                await sftp.copy('src', 'dst')
+                self._check_file('src', 'dst')
+            finally:
+                remove('src dst')
+
+        with patch('asyncssh.sftp.SFTPServer.realpath', _realpath_error):
+            # pylint: disable=no-value-for-parameter
+            _test_copy_realpath_error(self)
+
     def test_copy_non_remote(self):
         """Test copying without using remote_copy function"""
 
