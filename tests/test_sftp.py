@@ -1276,6 +1276,9 @@ class _TestSFTP(_CheckSFTP):
     async def _check_copy_same_file(self, sftp):
         """Check that copying files onto themselves leaves them unchanged"""
 
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
         try:
             os.mkdir('dir')
             self._create_file('dir/file1', 'xxx')
@@ -1291,7 +1294,10 @@ class _TestSFTP(_CheckSFTP):
                     with self.assertRaisesRegex(SFTPFailure, 'same file'):
                         await sftp.copy(srcpath, dstpath, follow_symlinks=True)
 
-            errors = []
+            with self.assertRaisesRegex(SFTPFailure, 'same file'):
+                await sftp.remote_copy('dir/file1', 'dir/link')
+
+            errors: List[Any] = []
             await sftp.mcopy('dir/file*', 'dir', error_handler=errors.append)
             self.assertEqual(sorted(exc.srcpath for exc in errors),
                              [b'dir/file1', b'dir/file2'])
@@ -1302,14 +1308,12 @@ class _TestSFTP(_CheckSFTP):
         finally:
             remove('dir')
 
-    @unittest.skipIf(sys.platform == 'win32', 'skip symlink tests on Windows')
     @sftp_test
     async def test_copy_same_file(self, sftp):
         """Test copying files onto themselves"""
 
         await self._check_copy_same_file(sftp)
 
-    @unittest.skipIf(sys.platform == 'win32', 'skip symlink tests on Windows')
     @sftp_test_v6
     async def test_copy_same_file_v6(self, sftp):
         """Test copying files onto themselves over SFTPv6"""
