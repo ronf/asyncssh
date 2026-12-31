@@ -391,16 +391,19 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
                 assert self._session is not None
                 self._session.pause_writing()
 
-    def _flush_send_buf(self) -> None:
+    def _flush_send_buf(self) -> int:
         """Flush as much data in send buffer as the send window allows"""
 
         packets = 0
 
         while self._send_buf and self._send_window and \
                 not self._send_deferred:
-            if packets == _MAX_CONSECUTIVE_PACKETS:
-                assert self._conn is not None
+            assert self._conn is not None
 
+            if self._conn.must_wait_to_send(self):
+                break
+
+            if packets == _MAX_CONSECUTIVE_PACKETS:
                 self._send_deferred = True
                 self._conn.create_task(self._finish_send(), self.logger)
                 break
@@ -435,13 +438,18 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
             elif self._send_state == 'close_pending':
                 self._close_send()
 
+        return packets
+
     async def _finish_send(self) -> None:
         """Send more queued data after letting other tasks run"""
 
         self._send_deferred = False
+        self.resume_sending()
 
-        if self._send_buf:
-            self._flush_send_buf()
+    def resume_sending(self) -> int:
+        """Send more queued data, returning the number of packets sent"""
+
+        return self._flush_send_buf() if self._send_buf else 0
 
     def _flush_recv_buf(self, exc: Optional[Exception] = None) -> None:
         """Flush as much data in the recv buffer as the application allows"""

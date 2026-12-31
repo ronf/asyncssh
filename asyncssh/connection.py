@@ -1488,6 +1488,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         self._deferred_bytes = 0
         self._send_paused = False
         self._send_yielded = False
+        self._waiting_channels: Dict[SSHChannel, None] = {}
 
         self._recv_handler = self._recv_version
         self._recv_yielded = False
@@ -2125,8 +2126,23 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         self._send_paused = False
 
-        if self._deferred_packets:
+        if self._deferred_packets or self._waiting_channels:
             self._yield_send()
+
+    def must_wait_to_send(self, chan: SSHChannel[AnyStr]) -> bool:
+        """Make a channel wait to send if its data would only be queued here
+
+           This returns whether the channel must wait. If so, it is
+           asked to send its data once the connection can send it.
+
+        """
+
+        if (self._send_paused or self._send_yielded or
+                self._deferred_packets or not self._kex_complete):
+            self._waiting_channels[chan] = None
+            return True
+        else:
+            return False
 
     def add_channel(self, chan: SSHChannel[AnyStr]) -> int:
         """Add a new channel, returning its channel number"""
@@ -2147,7 +2163,8 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
     def remove_channel(self, recv_chan: int) -> None:
         """Remove the channel with the specified channel number"""
 
-        del self._channels[recv_chan]
+        chan = self._channels.pop(recv_chan)
+        self._waiting_channels.pop(chan, None)
 
     def reserve_send_chan(self, send_chan: int) -> None:
         """Reserve a channel number chosen by the peer"""
@@ -2792,6 +2809,18 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
                 count += 1
 
         self._deferred_packets.extendleft(reversed(not_ready))
+
+        while self._waiting_channels and self._transport and \
+                self._kex_complete and not self._deferred_packets and \
+                not self._send_paused and not self._send_yielded:
+            if count >= _MAX_CONSECUTIVE_PACKETS:
+                self._yield_send()
+                break
+
+            # Let channels send in the order they began waiting
+            chan = next(iter(self._waiting_channels))
+            del self._waiting_channels[chan]
+            count += chan.resume_sending()
 
     def _yield_send(self) -> None:
         """Let other tasks run before sending more deferred packets"""
