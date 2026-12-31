@@ -5761,6 +5761,10 @@ class SSHClientConnection(SSHConnection):
                                         x11_auth_path, x11_single_connection,
                                         bool(self._agent_forward_path))
         except BaseException:
+            if not subsystem:
+                # The process may have already started, so ask it to stop
+                chan.terminate()
+
             chan.abort()
             raise
 

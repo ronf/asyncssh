@@ -698,6 +698,20 @@ class _TestProcessBasic(_TestProcess):
                         self.assertEqual(result.stdout, 'xxx')
 
     @asynctest
+    async def test_cancel_start(self):
+        """Test a process being stopped when starting it is cancelled"""
+
+        with patch('asyncssh.SSHServerProcess.signal_received') as sig:
+            async with self.connect() as conn:
+                await cancel_during(
+                    conn.create_process('timeout'),
+                    'asyncssh.channel.SSHServerChannel._process_exec_request')
+
+                await wait_channels_closed(conn)
+
+                sig.assert_called_once_with('TERM')
+
+    @asynctest
     async def test_wait_timeout(self):
         """Test a process still being usable after wait times out"""
 
