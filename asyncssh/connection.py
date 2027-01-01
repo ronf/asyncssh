@@ -1594,6 +1594,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         self._auth: Optional[Auth] = None
         self._auth_in_progress = False
+        self._auth_user_set = False
         self._auth_complete = False
         self._auth_final = False
         self._auth_methods = [b'none']
@@ -3563,9 +3564,11 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
                 self._auth = None
                 auth.cancel()
 
-            if username != self._username:
+            # An empty username still needs auth to begin the first time
+            if not self._auth_user_set or username != self._username:
                 self.logger.info('Beginning auth for user %s', username)
 
+                self._auth_user_set = True
                 self._username = username
                 begin_auth = True
             else:

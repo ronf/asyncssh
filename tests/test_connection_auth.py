@@ -3257,6 +3257,71 @@ class _TestAuthorizedKeysFileUserToken(ServerTestCase):
         async with self.connect(username='ckey', client_keys='ckey'):
             pass
 
+    @asynctest
+    async def test_empty_user_token(self):
+        """Test an empty username is rejected when used in a file name"""
+
+        with self.assertRaises(asyncssh.IllegalUserName):
+            async with self.connect(username='', client_keys='ckey'):
+                pass # pragma: no cover
+
+
+class _TestEmptyUsername(ServerTestCase):
+    """Unit tests for authentication with an empty username"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which allows an empty username"""
+
+        class _EmptyUsernameServer(Server):
+            """Server which doesn't require auth for an empty username"""
+
+            def begin_auth(self, username):
+                """Only require auth when the username isn't empty"""
+
+                return username != ''
+
+        return await cls.create_server(_EmptyUsernameServer)
+
+    @asynctest
+    async def test_begin_auth(self):
+        """Test begin_auth is called for an empty username"""
+
+        async with self.connect(username='', client_keys=None) as conn:
+            self.assertEqual(conn.get_extra_info('username'), '')
+
+        with self.assertRaises(asyncssh.PermissionDenied):
+            async with self.connect(username='user', client_keys=None):
+                pass # pragma: no cover
+
+
+class _TestEmptyUsernameConfig(ServerTestCase):
+    """Unit tests for server config matching with an empty username"""
+
+    @classmethod
+    async def start_server(cls):
+        """Start an SSH server which refuses connections in a match block"""
+
+        with open('server_config', 'w') as f:
+            f.write('Match Address 127.0.0.1\n'
+                    '  RefuseConnection yes\n')
+
+        return await cls.create_server(
+            Server, config='server_config',
+            authorized_client_keys='authorized_keys')
+
+    @asynctest
+    async def test_match(self):
+        """Test server config is applied for an empty username"""
+
+        for username in ('ckey', ''):
+            with self.subTest(username=username):
+                with self.assertRaisesRegex(asyncssh.PermissionDenied,
+                                            'Connection refused'):
+                    async with self.connect(username=username,
+                                            client_keys='ckey'):
+                        pass # pragma: no cover
+
 
 @unittest.skipUnless(x509_available, 'X.509 not available')
 class _TestX509Auth(ServerTestCase):
