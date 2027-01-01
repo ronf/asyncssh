@@ -9589,6 +9589,98 @@ class _TestSCPIOError(_CheckSCP):
         finally:
             remove('src dst')
 
+    @asynctest
+    async def test_send_first_read_error(self):
+        """Test sending over SCP when the first read of a file fails"""
+
+        sftp_module = sys.modules['asyncssh.sftp']
+        orig_open = sftp_module.LocalFS.open
+
+        async def _open(fs, path, mode):
+            """Wrap local file reads to fail on the first read of bad"""
+
+            file_obj = await orig_open(fs, path, mode)
+
+            if path.endswith(b'bad') and mode == 'rb':
+                async def _read(_blocklen, _offset):
+                    """Raise an I/O error on the first read"""
+
+                    raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+                file_obj.read = _read
+
+            return file_obj
+
+        errors: List[Exception] = []
+
+        try:
+            os.mkdir('src')
+            os.mkdir('dst')
+            self._create_file('src/bad', 'secret data')
+            self._create_file('src/good', 'good data')
+
+            with patch.object(sftp_module.LocalFS, 'open', _open):
+                await scp('src/*', (self._scp_server, 'dst'),
+                          error_handler=errors.append)
+
+            self.assertEqual(len(errors), 1)
+            self.assertIn(os.strerror(errno.EIO), str(errors[0]))
+            self._check_file('src/good', 'dst/good')
+        finally:
+            remove('src dst')
+
+    @asynctest
+    async def test_send_later_read_error(self):
+        """Test sending over SCP when a later read of a file fails"""
+
+        sftp_module = sys.modules['asyncssh.sftp']
+        orig_open = sftp_module.LocalFS.open
+
+        async def _open(fs, path, mode):
+            """Wrap local file reads to fail after the first block of bad"""
+
+            file_obj = await orig_open(fs, path, mode)
+
+            if path.endswith(b'bad') and mode == 'rb':
+                orig_read = file_obj.read
+
+                async def _read(blocklen, offset):
+                    """Return the first block and fail on subsequent reads"""
+
+                    if offset > 0:
+                        raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+                    return await orig_read(blocklen, offset)
+
+                file_obj.read = _read
+
+            return file_obj
+
+        errors: List[Exception] = []
+
+        try:
+            os.mkdir('src')
+            os.mkdir('dst')
+            self._create_file('src/bad', 300000*'x')
+            self._create_file('src/good', 'good data')
+
+            with patch.object(sftp_module.LocalFS, 'open', _open):
+                await scp('src/*', (self._scp_server, 'dst'),
+                          error_handler=errors.append)
+
+            self.assertEqual(len(errors), 1)
+            self.assertIn(os.strerror(errno.EIO), str(errors[0]))
+            self._check_file('src/good', 'dst/good')
+
+            with open('dst/bad', 'rb') as file:
+                data = file.read()
+
+            self.assertEqual(len(data), 300000)
+            self.assertEqual(data[:262144], 262144*b'x')
+            self.assertEqual(data[262144:], (300000 - 262144)*b'\0')
+        finally:
+            remove('src dst')
+
 
 class _TestSCPParsePath(unittest.TestCase):
     """Unit tests for recognizing remote SCP paths"""
