@@ -3343,6 +3343,17 @@ class _TestX509Auth(ServerTestCase):
             pass
 
     @asynctest
+    async def test_x509_principal_mismatch(self):
+        """Test X.509 certificate with a username it isn't valid for"""
+
+        for username in ('user', ''):
+            with self.subTest(username=username):
+                with self.assertRaises(asyncssh.PermissionDenied):
+                    async with self.connect(username=username,
+                                            client_keys=['ckey_x509_self']):
+                        pass # pragma: no cover
+
+    @asynctest
     async def test_mismatched_x509_alg(self):
         """Test X.509 certificate not matching the requested algorithm"""
 

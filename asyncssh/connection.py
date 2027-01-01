@@ -7777,8 +7777,8 @@ class SSHServerConnection(SSHConnection):
 
         self._key_options = options
 
-        if self.get_key_option('principals'):
-            username = ''
+        # An empty username must still match a principal in the certificate
+        cert_user = None if self.get_key_option('principals') else username
 
         assert self._x509_trusted_certs is not None
         trusted_certs = list(self._x509_trusted_certs)
@@ -7789,7 +7789,7 @@ class SSHServerConnection(SSHConnection):
         try:
             cert.validate_chain(trusted_certs, self._x509_trusted_cert_paths,
                                 set(), self._x509_purposes,
-                                user_principal=username)
+                                user_principal=cert_user)
         except ValueError:
             return None
 

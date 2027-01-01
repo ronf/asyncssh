@@ -2106,7 +2106,8 @@ class SSHX509Certificate(SSHCertificate):
     def validate_chain(self, trust_chain: Sequence['SSHX509Certificate'],
                        trusted_certs: Sequence['SSHX509Certificate'],
                        trusted_cert_paths: Sequence[FilePath],
-                       purposes: X509CertPurposes, user_principal: str = '',
+                       purposes: X509CertPurposes,
+                       user_principal: Optional[str] = None,
                        host_principal: str = '') -> None:
         """Validate an X.509 certificate chain"""
 
@@ -2196,7 +2197,8 @@ class SSHX509CertificateChain(SSHCertificate):
     def validate_chain(self, trusted_certs: Sequence[SSHX509Certificate],
                        trusted_cert_paths: Sequence[FilePath],
                        revoked_certs: Set[SSHX509Certificate],
-                       purposes: X509CertPurposes, user_principal: str = '',
+                       purposes: X509CertPurposes,
+                       user_principal: Optional[str] = None,
                        host_principal: str = '') -> None:
         """Validate an X.509 certificate chain"""
 

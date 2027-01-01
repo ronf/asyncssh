@@ -303,7 +303,7 @@ class X509Certificate:
     def validate(self, trust_chain: Sequence['X509Certificate'],
                  trust_store: Sequence['X509Certificate'],
                  trusted_cert_paths: Sequence[FilePath],
-                 purposes: _Purposes, user_principal: str,
+                 purposes: _Purposes, user_principal: Optional[str],
                  host_principal: str) -> None:
         """Validate an X.509 certificate"""
 
@@ -312,7 +312,8 @@ class X509Certificate:
         if purpose_oids and self.purposes and not purpose_oids & self.purposes:
             raise ValueError('Certificate purpose mismatch')
 
-        if user_principal and user_principal not in self.user_principals:
+        if user_principal is not None and \
+                user_principal not in self.user_principals:
             raise ValueError('Certificate user principal mismatch')
 
         if host_principal and host_principal.lower() not in \

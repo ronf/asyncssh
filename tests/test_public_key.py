@@ -225,7 +225,7 @@ class _TestPublicKey(TempDirTestCase):
 
         self.assertIsNone(cert.validate(cert_type, name))
 
-    def validate_x509(self, cert, user_principal=''):
+    def validate_x509(self, cert, user_principal=None):
         """Check X.509 certificate validation"""
 
         self.assertIsNone(cert.validate_chain([], [self.rootx509], [], 'any',
