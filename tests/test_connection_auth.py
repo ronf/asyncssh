@@ -821,10 +821,12 @@ class _TestGSSAuth(ServerTestCase):
     async def test_gss_kex_explicit_order(self):
         """Test an explicit key exchange order isn't changed"""
 
+        pq_algs = 'mlkem*' if mlkem_available else 'sntrup*'
+
         with self.assertRaises(asyncssh.HostKeyNotVerifiable):
             await self.connect(username='user', gss_host='1',
                                known_hosts=([], [], []),
-                               kex_algs='mlkem*,sntrup*,gss-*')
+                               kex_algs=pq_algs + ',gss-*')
 
     @asynctest
     async def test_gss_kex_auth_multiple_rounds(self):
