@@ -76,6 +76,12 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
+        include:
+          # pywin32 doesn't support free-threaded Python yet
+          - os: ubuntu-latest
+            python-version: "3.15t"
+          - os: macos-latest
+            python-version: "3.15t"
 
     runs-on: ${{ matrix.os }}
     env:
@@ -135,7 +141,7 @@ jobs:
           sudo apt install -y --no-install-recommends libnettle8 libssl-dev libkrb5-dev ssh cmake ninja-build
 
       - name: Install nettle 4 (Linux, Python 3.15)
-        if: ${{ runner.os == 'Linux' && matrix.python-version == '3.15' }}
+        if: ${{ runner.os == 'Linux' && startsWith(matrix.python-version, '3.15') }}
         run: |
           sudo apt install -y --no-install-recommends m4
           tarball=nettle-${{ env.nettle4_version }}.tar.gz
@@ -157,13 +163,13 @@ jobs:
           echo "DYLD_FALLBACK_LIBRARY_PATH=$(brew --prefix nettle@3)/lib:$(brew --prefix)/lib" >> $GITHUB_ENV
 
       - name: Install nettle 4 (macOS, Python 3.15)
-        if: ${{ runner.os == 'macOS' && matrix.python-version == '3.15' }}
+        if: ${{ runner.os == 'macOS' && startsWith(matrix.python-version, '3.15') }}
         run: |
           brew install nettle
           cp -L "$(brew --prefix nettle)/lib/libnettle.9.dylib" "$Python_ROOT_DIR/lib"
 
       - name: Install nettle (Windows)
-        if: ${{ runner.os == 'Windows' && matrix.python-version != '3.15' }}
+        if: ${{ runner.os == 'Windows' && !startsWith(matrix.python-version, '3.15') }}
         shell: pwsh
         run: |
           curl -fLO --retry 3 --retry-all-errors https://github.com/ShiftMediaProject/nettle/releases/download/${{ env.nettle_version }}/libnettle_${{ env.nettle_version }}_msvc17.zip
@@ -171,7 +177,7 @@ jobs:
           cp nettle\bin\x64\nettle.dll "$env:Python_ROOT_DIR"
 
       - name: Install nettle 4 (Windows, Python 3.15)
-        if: ${{ runner.os == 'Windows' && matrix.python-version == '3.15' }}
+        if: ${{ runner.os == 'Windows' && startsWith(matrix.python-version, '3.15') }}
         shell: pwsh
         run: |
           C:\msys64\usr\bin\pacman.exe -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-nettle
@@ -226,10 +232,11 @@ jobs:
         shell: python
         working-directory: asyncssh
         run: |
-          import sys, platform, subprocess
+          import sys, sysconfig, platform, subprocess
           V = sys.version_info
           p = platform.system().lower()
-          env = f'py{V.major}{V.minor}-{p}'
+          t = 't' if sysconfig.get_config_var('Py_GIL_DISABLED') else ''
+          env = f'py{V.major}{V.minor}{t}-{p}'
           expected = 4 if V >= (3, 15) else 3
           check = (
               'import sys; from asyncssh.crypto import umac; '
@@ -244,10 +251,11 @@ jobs:
         shell: python
         working-directory: asyncssh
         run: |
-          import os, sys, platform, subprocess
+          import sys, sysconfig, platform, subprocess
           V = sys.version_info
           p = platform.system().lower()
-          env = f'py{V.major}{V.minor}-{p}'
+          t = 't' if sysconfig.get_config_var('Py_GIL_DISABLED') else ''
+          env = f'py{V.major}{V.minor}{t}-{p}'
           subprocess.run(
               ['tox', 'run', '-e', env, '--', '-ra',
                f'--junitxml=results-{env}.xml'],

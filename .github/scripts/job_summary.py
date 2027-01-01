@@ -140,11 +140,14 @@ class _Results:
 def _expected_configs():
     """Return the Python minor versions and platforms tested by tox"""
 
-    match = re.search(r'^ +py3\{([\d,]+)\}-\{([\w,]+)\}$',
-                      Path('tox.ini').read_text(encoding='utf-8'), re.M)
+    matches = re.findall(r'^ +py3(\w+|\{[\w,]+\})-(\w+|\{[\w,]+\})$',
+                         Path('tox.ini').read_text(encoding='utf-8'), re.M)
 
-    return [(int(minor), platform) for minor in match[1].split(',')
-            for platform in match[2].split(',')]
+    # The same configurations can be listed more than once
+    return list(dict.fromkeys(
+        (minor, platform) for minors, platforms in matches
+        for minor in minors.strip('{}').split(',')
+        for platform in platforms.strip('{}').split(',')))
 
 
 def _load_results(configs):
@@ -210,6 +213,7 @@ def _print_overview(configs, results, coverage):
     for minor in dict.fromkeys(minor for minor, _ in configs):
         rows.append([f'3.{minor}'] +
                     [str(results.get((minor, platform), '❌ No results'))
+                     if (minor, platform) in configs else 'Not tested'
                      for platform in platforms])
 
     _table(*rows)
