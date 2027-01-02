@@ -6752,6 +6752,11 @@ class SFTPServerHandler(SFTPHandler):
 
         self.logger.info('SFTP server exited%s', ': ' + str(exc) if exc else '')
 
+        if self._writer: # pragma: no branch
+            # OpenSSH scp exits with an error if it gets no exit status
+            chan = cast('SSHServerChannel', self._writer.channel)
+            chan.exit(1 if exc else 0)
+
         await super()._cleanup(exc)
 
     def _get_next_handle(self) -> bytes:
