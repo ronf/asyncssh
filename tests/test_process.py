@@ -73,7 +73,7 @@ async def _handle_client(process, release):
         count = 0
 
         try:
-            while data := await process.stdin.read(65536):
+            while data := await process.stdin.read(65536): # pragma: no branch
                 count += len(data)
         except (asyncssh.BreakReceived, asyncssh.SignalReceived,
                 asyncssh.TerminalSizeChanged):
