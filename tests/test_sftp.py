@@ -8512,6 +8512,12 @@ class _CheckSCP(_CheckSFTP):
 
             task.cancel()
 
+        def _removed():
+            """Try to remove the files, returning if they're both gone"""
+
+            remove('src dst')
+            return not os.path.exists('src') and not os.path.exists('dst')
+
         try:
             self._create_file('src', 1024*8192 * 'a')
 
@@ -8521,7 +8527,8 @@ class _CheckSCP(_CheckSFTP):
             with self.assertRaises(asyncio.CancelledError):
                 await task
         finally:
-            remove('src dst')
+            # On Windows, files can't be removed until the server closes them
+            await wait_for_condition(_removed)
 
 
 class _TestSCP(_CheckSCP):
