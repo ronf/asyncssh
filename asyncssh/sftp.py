@@ -2852,7 +2852,8 @@ class SFTPGlob:
             async for entry in self._fs.scandir(path):
                 entries.append(entry)
                 yield entry
-        except (SFTPNoSuchFile, SFTPPermissionDenied, SFTPNoSuchPath):
+        except (FileNotFoundError, PermissionError,
+                SFTPNoSuchFile, SFTPPermissionDenied, SFTPNoSuchPath):
             pass
 
         self._scandir_cache[path] = entries
@@ -2877,7 +2878,11 @@ class SFTPGlob:
         newpath = posixpath.join(path, *pattern)
         newpatlist = patlist[1:]
 
-        attrs = await self._stat(newpath)
+        try:
+            attrs = await self._stat(newpath)
+        except (FileNotFoundError, PermissionError):
+            # Local paths report these as an OSError
+            attrs = None
 
         if attrs is None:
             return

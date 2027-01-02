@@ -2099,6 +2099,27 @@ class _TestSFTP(_CheckSFTP):
                     remove('café dst')
 
     @sftp_test
+    async def test_mput_glob_skip_missing(self, sftp):
+        """Test local glob patterns skip missing or inaccessible paths"""
+
+        for pattern in ('src*/file', 'src*/fil*'):
+            with self.subTest(pattern=pattern):
+                try:
+                    os.mkdir('src1')
+                    os.mkdir('src2')
+                    os.mkdir('src3')
+                    self._create_file('src2/file')
+                    os.chmod('src3', 0)
+                    os.mkdir('dst')
+
+                    await sftp.mput(pattern, 'dst')
+
+                    self._check_file('src2/file', 'dst/file')
+                finally:
+                    os.chmod('src3', 0o700)
+                    remove('src1 src2 src3 dst')
+
+    @sftp_test
     async def test_glob_errors(self, sftp):
         """Test glob pattern match errors over SFTP"""
 
