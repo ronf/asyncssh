@@ -1,4 +1,4 @@
-# Copyright (c) 2017-2026 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2017-2027 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -129,8 +129,9 @@ class _SCPFSProtocol(Protocol):
         """Return the final component of a POSIX-style path"""
         ...
 
-    async def stat(self, path: bytes) -> 'SFTPAttrs':
-        """Get attributes of a file or directory, following symlinks"""
+    async def stat(self, path: bytes, *,
+                   follow_symlinks: bool = True) -> 'SFTPAttrs':
+        """Get attributes of a file, directory, or symlink"""
         ...
 
     async def setstat(self, path: bytes, attrs: 'SFTPAttrs') -> None:

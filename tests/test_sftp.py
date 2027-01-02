@@ -1,4 +1,4 @@
-# Copyright (c) 2015-2026 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2015-2027 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -2270,6 +2270,82 @@ class _TestSFTP(_CheckSFTP):
                                  ['dir/file1', 'dir/file3'])
         finally:
             remove('dir')
+
+    @sftp_test
+    async def test_glob_exact_symlink(self, sftp):
+        """Test symlinks matched by an exact name after a wildcard"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        for func in (sftp.mget, sftp.mput, sftp.mcopy):
+            for name, follow, copied, error in (
+                    ('filelink', False, 'link', None),
+                    ('filelink', True,  'file', None),
+                    ('dirlink',  False, 'link', None),
+                    ('dirlink',  True,  'dir',  None),
+                    ('badlink',  False, 'link', None),
+                    ('badlink',  True,  None,   (FileNotFoundError,
+                                                 SFTPNoSuchFile))):
+                with self.subTest(func=func.__name__, name=name,
+                                  follow=follow):
+                    errors: List[Any] = []
+
+                    try:
+                        os.makedirs('src1/dir')
+                        os.mkdir('dst')
+                        self._create_file('src1/file')
+                        os.symlink('file', 'src1/filelink')
+                        os.symlink('dir', 'src1/dirlink',
+                                   target_is_directory=True)
+                        os.symlink('bad', 'src1/badlink')
+
+                        await func('src*/' + name, 'dst', recurse=True,
+                                   follow_symlinks=follow,
+                                   error_handler=errors.append)
+
+                        path = 'dst/' + name
+
+                        self.assertEqual(os.path.islink(path),
+                                         copied == 'link')
+                        self.assertEqual(os.path.lexists(path), bool(copied))
+
+                        if copied == 'dir':
+                            self.assertTrue(os.path.isdir(path))
+
+                        self.assertEqual(len(errors), 1 if error else 0)
+
+                        if error:
+                            self.assertIsInstance(errors[0], error)
+                            self.assertEqual(errors[0].srcpath,
+                                             b'src1/' + name.encode())
+                    finally:
+                        remove('src1 dst')
+
+    @sftp_test
+    async def test_glob_exact_symlink_attrs(self, sftp):
+        """Test attributes of symlinks matched by an exact name"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        try:
+            os.makedirs('src1/dir')
+            self._create_file('src1/dir/file')
+            os.symlink('dir', 'src1/link', target_is_directory=True)
+
+            for pattern, filetype in (
+                    ('src*/link',      FILEXFER_TYPE_SYMLINK),
+                    ('src*/link/',     FILEXFER_TYPE_DIRECTORY),
+                    ('src*/link/fil*', FILEXFER_TYPE_REGULAR),
+                    ('src1/link',      FILEXFER_TYPE_DIRECTORY)):
+                with self.subTest(pattern=pattern):
+                    matches = await sftp.glob_sftpname(pattern)
+
+                    self.assertEqual([name.attrs.type for name in matches],
+                                     [filetype])
+        finally:
+            remove('src1')
 
     @sftp_test
     async def test_glob_errors(self, sftp):
@@ -9055,6 +9131,41 @@ class _TestSCP(_CheckSCP):
                     self.assertEqual(os.listdir('dst/later'), ['file'])
                 finally:
                     remove('src dst')
+
+    @asynctest
+    async def test_copy_exact_symlink(self):
+        """Test copying symlinks matched by an exact name over SCP"""
+
+        if not self._symlink_supported: # pragma: no cover
+            raise unittest.SkipTest('symlink not available')
+
+        for src, dst in ((self._scp_server, None), (None, self._scp_server)):
+            for name in ('link', 'badlink'):
+                with self.subTest(src=src, name=name):
+                    errors: List[Any] = []
+                    srcpath = 'src*/' + name
+
+                    try:
+                        os.mkdir('src1')
+                        os.mkdir('dst')
+                        self._create_file('src1/file')
+                        os.symlink('file', 'src1/link')
+                        os.symlink('bad', 'src1/badlink')
+
+                        await scp((src, srcpath) if src else srcpath,
+                                  (dst, 'dst') if dst else 'dst',
+                                  error_handler=errors.append)
+
+                        if name == 'link':
+                            self.assertEqual(errors, [])
+                            self.assertFalse(os.path.islink('dst/link'))
+                            self._check_file('src1/file', 'dst/link')
+                        else:
+                            self.assertEqual(len(errors), 1)
+                            self.assertIn('badlink', str(errors[0]))
+                            self.assertEqual(os.listdir('dst'), [])
+                    finally:
+                        remove('src1 dst')
 
     @asynctest
     async def test_put_missing_during_scan(self):

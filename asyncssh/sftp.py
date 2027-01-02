@@ -1,4 +1,4 @@
-# Copyright (c) 2015-2026 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2015-2027 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -278,8 +278,9 @@ class _SFTPGlobProtocol(Protocol):
         """Encoding of file names, or `None` to treat them as bytes"""
         ...
 
-    async def stat(self, path: bytes) -> 'SFTPAttrs':
-        """Get attributes of a file"""
+    async def stat(self, path: bytes, *,
+                   follow_symlinks: bool = True) -> 'SFTPAttrs':
+        """Get attributes of a file, directory, or symlink"""
         ...
 
     def scandir(self, path: bytes) -> AsyncIterator['SFTPName[bytes]']:
@@ -2812,7 +2813,7 @@ class SFTPGlob:
         self._matched = False
         self._error_handler: SFTPErrorHandler = None
         self._skipped: Dict[bytes, OSError] = {}
-        self._stat_cache: Dict[bytes, Optional[SFTPAttrs]] = {}
+        self._stat_cache: Dict[Tuple[bytes, bool], Optional[SFTPAttrs]] = {}
         self._scandir_cache: Dict[bytes, List[SFTPName[bytes]]] = {}
 
     def _split(self, pattern: bytes) -> Tuple[bytes, _SFTPPatList]:
@@ -2868,20 +2869,21 @@ class SFTPGlob:
                 setattr(exc, 'srcpath', path)
                 self._error_handler(exc)
 
-    async def _stat(self, path: bytes) -> Optional[SFTPAttrs]:
+    async def _stat(self, path: bytes,
+                    follow_symlinks: bool = True) -> Optional[SFTPAttrs]:
         """Cache results of calls to stat"""
 
         try:
-            return self._stat_cache[path]
+            return self._stat_cache[path, follow_symlinks]
         except KeyError:
             pass
 
         try:
-            attrs = await self._fs.stat(path)
+            attrs = await self._fs.stat(path, follow_symlinks=follow_symlinks)
         except (SFTPNoSuchFile, SFTPPermissionDenied, SFTPNoSuchPath):
             attrs = None
 
-        self._stat_cache[path] = attrs
+        self._stat_cache[path, follow_symlinks] = attrs
         return attrs
 
     async def _scandir(self, path: bytes) -> AsyncIterator[SFTPName[bytes]]:
@@ -2935,8 +2937,12 @@ class SFTPGlob:
         newpath = posixpath.join(path, *pattern)
         newpatlist = patlist[1:]
 
+        # Report symlinks as links, like matches on a wildcard do, unless
+        # there's more to match below this or a trailing slash was given
+        follow_symlinks = bool(newpatlist) or not pattern[-1]
+
         try:
-            attrs = await self._stat(newpath)
+            attrs = await self._stat(newpath, follow_symlinks)
         except FileNotFoundError:
             return
         except PermissionError as exc:
@@ -9427,10 +9433,12 @@ class SFTPServerFS:
 
         return posixpath.basename(path)
 
-    async def stat(self, path: bytes) -> SFTPAttrs:
-        """Get attributes of a file or directory, following symlinks"""
+    async def stat(self, path: bytes, *,
+                   follow_symlinks: bool = True) -> SFTPAttrs:
+        """Get attributes of a file, directory, or symlink"""
 
-        attrs = self._server.stat(path)
+        attrs = self._server.stat(path) if follow_symlinks else \
+            self._server.lstat(path)
 
         if inspect.isawaitable(attrs):
             attrs = await cast(Awaitable[_SFTPOSAttrs], attrs)
