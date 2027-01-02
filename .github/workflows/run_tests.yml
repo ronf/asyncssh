@@ -270,7 +270,7 @@ jobs:
             asyncssh/.coverage.*
             asyncssh/results-*.xml
           include-hidden-files: true
-          retention-days: 1
+          retention-days: 7
 
   merge-coverage:
     runs-on: ubuntu-latest
@@ -278,6 +278,9 @@ jobs:
     needs: run-tests
     if: ${{ !cancelled() }}
     permissions: {}
+    outputs:
+      # This is kept when only later jobs are re-run
+      artifact: merged-coverage-${{ github.run_attempt }}
     steps:
       - name: Merge coverage
         uses: actions/upload-artifact/merge@v7
@@ -285,6 +288,32 @@ jobs:
           name: merged-coverage-${{ github.run_attempt }}
           pattern: coverage-*
           include-hidden-files: true
+
+  # This only runs when all tests pass, as re-running a failed test job
+  # needs the results of the other test jobs to be merged again. It is
+  # skipped on forks, as they aren't allowed to delete artifacts.
+  remove-unmerged-coverage:
+    name: Remove unmerged coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [run-tests, merge-coverage]
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      actions: write
+    steps:
+      - name: Remove unmerged coverage
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACTS: repos/${{ github.repository }}/actions/artifacts
+          RUN_ARTIFACTS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts
+        run: |
+          ids=$(gh api --paginate "$RUN_ARTIFACTS?per_page=100" --jq '.artifacts[] | select(.name | startswith("coverage-")) | .id')
+          for id in $ids; do
+            gh api -X DELETE "$ARTIFACTS/$id"
+          done
 
   report-coverage:
     name: Report coverage
@@ -302,7 +331,7 @@ jobs:
           python-version: "3.14"
       - uses: actions/download-artifact@v8
         with:
-          name: merged-coverage-${{ github.run_attempt }}
+          name: ${{ needs.merge-coverage.outputs.artifact }}
       - name: Install dependencies
         run: |
           sudo apt install -y sqlite3
