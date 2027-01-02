@@ -1,4 +1,4 @@
-# Copyright (c) 2016-2026 by Ron Frederick <ronf@timeheart.net> and others.
+# Copyright (c) 2016-2027 by Ron Frederick <ronf@timeheart.net> and others.
 #
 # This program and the accompanying materials are made available under
 # the terms of the Eclipse Public License v2.0 which accompanies this
@@ -69,6 +69,15 @@ async def _handle_client(process, release):
             await process.stdin.readline()
         except asyncssh.BreakReceived as exc:
             process.exit_with_signal('ABRT', False, str(exc.msec))
+    elif action == 'count':
+        count = 0
+
+        try:
+            while data := await process.stdin.read(65536):
+                count += len(data)
+        except (asyncssh.BreakReceived, asyncssh.SignalReceived,
+                asyncssh.TerminalSizeChanged):
+            process.stdout.write(str(count).encode())
     elif action == 'hold':
         # Stop sending window updates until the test releases this process,
         # so the client stays paused once it fills the window
@@ -809,6 +818,44 @@ class _TestProcessBasic(_TestProcess):
             result = await asyncio.wait_for(process.wait(), 10)
 
         self.assertEqual(result.stdout, data)
+
+    @asynctest
+    async def test_request_order(self):
+        """Test requests following data written while a connection can't send"""
+
+        requests = (('signal', lambda process: process.send_signal('INT')),
+                    ('break', lambda process: process.send_break(100)),
+                    ('resize', lambda process:
+                         process.change_terminal_size(80, 24)))
+
+        async with self.connect() as conn:
+            for name, request in requests:
+                for writes in (['x'], 200*['x'], [1024*1024*'x']):
+                    for rekey in (False, True):
+                        with self.subTest(request=name, writes=len(writes),
+                                          size=len(writes[0]), rekey=rekey):
+                            process = await conn.create_process('count')
+
+                            if rekey:
+                                # pylint: disable=protected-access
+                                conn._send_kexinit()
+                                conn._kexinit_sent = True
+                            else:
+                                conn.pause_writing()
+
+                            for data in writes:
+                                process.stdin.write(data)
+
+                            request(process)
+
+                            if not rekey:
+                                conn.resume_writing()
+
+                            result = await asyncio.wait_for(
+                                process.wait(), 10)
+
+                            self.assertEqual(result.stdout,
+                                             str(len(''.join(writes))))
 
     @asynctest
     async def test_wait_timeout(self):
