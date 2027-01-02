@@ -187,6 +187,14 @@ class _TestKnownHosts(TempDirTestCase):
             with self.subTest(testname):
                 self.check_hosts(patlists, result)
 
+    def test_exact_entry_matching_host_and_addr_returned_once(self):
+        """Test an entry matching both host and address is not duplicated"""
+
+        self.check_hosts((['host,1.2.3.4'], [], [], [], [], [], []),
+                         ([0], [], [], [], [], [], []))
+        self.check_hosts((['1.2.3.4'], [], [], [], [], [], []),
+                         ([0], [], [], [], [], [], []), host='1.2.3.4')
+
     def test_no_addr(self):
         """Test match without providing addr"""
 
