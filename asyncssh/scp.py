@@ -46,7 +46,7 @@ from .misc import async_context_manager, plural
 from .sftp import SFTPAttrs, SFTPGlob, SFTPName, SFTPServer, SFTPServerFS
 from .sftp import SFTPError, SFTPFailure, SFTPBadMessage, SFTPConnectionLost
 from .sftp import SFTPErrorHandler, SFTPProgressHandler
-from .sftp import LocalFS, check_local_destination, local_fs
+from .sftp import LocalFS, check_local_destination, local_fs, scandir_fs
 
 
 if TYPE_CHECKING:
@@ -671,6 +671,9 @@ class _SCPSource(_SCPHandler):
         self._block_size = block_size
         self._progress_handler = progress_handler
 
+        # Without an error handler, a file which goes missing ends the copy
+        self._scan_handler = self.handle_error if error_handler else None
+
     async def _make_cd_request(self, action: bytes, attrs: SFTPAttrs,
                                size: int, path: bytes) -> None:
         """Make an SCP copy or dir request"""
@@ -760,7 +763,7 @@ class _SCPSource(_SCPHandler):
 
         await self._make_cd_request(b'D', attrs, 0, srcpath)
 
-        entries = aiter(self._fs.scandir(srcpath))
+        entries = aiter(scandir_fs(self._fs, srcpath, self._scan_handler))
         scan_exc: Optional[Exception] = None
 
         while True:
@@ -829,7 +832,8 @@ class _SCPSource(_SCPHandler):
             if exc:
                 raise exc
 
-            for name in await SFTPGlob(self._fs).match(srcpath):
+            for name in await SFTPGlob(self._fs).match(srcpath,
+                                                       self._scan_handler):
                 await self._send_files(cast(bytes, name.filename),
                                             b'', name.attrs)
         except (KeyboardInterrupt, asyncio.CancelledError):

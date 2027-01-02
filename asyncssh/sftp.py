@@ -38,9 +38,9 @@ import time
 from types import TracebackType
 from typing import TYPE_CHECKING, AnyStr, AsyncGenerator, AsyncIterator
 from typing import Awaitable, Callable
-from typing import Dict, Generic, IO, Iterable, List, Literal, Mapping
-from typing import Optional, Protocol, Sequence, Set, Tuple, Type, TypeVar
-from typing import Union, cast, overload
+from typing import Dict, Generic, IO, Iterable, Iterator, List, Literal
+from typing import Mapping, Optional, Protocol, Sequence, Set, Tuple
+from typing import Type, TypeVar, Union, cast, overload
 from typing_extensions import Self
 
 from . import constants
@@ -2764,6 +2764,43 @@ class SFTPRanges(Record):
             logger.debug1('  offset %d, length %d', offset, length)
 
 
+def _scan_local_dir(path: bytes, error_handler: SFTPErrorHandler = None) -> \
+        Iterator[SFTPName[bytes]]:
+    """Return names and attributes of the files in a local directory
+
+       If a file goes missing before its attributes can be read, this is
+       reported to the error handler and the scan continues. If there's
+       no error handler, the error is raised.
+
+    """
+
+    with os.scandir(_to_local_path(path)) as entries:
+        for entry in entries:
+            filename = os.fsencode(entry.name)
+
+            try:
+                attrs = SFTPAttrs.from_local(entry.stat(follow_symlinks=False))
+            except FileNotFoundError as exc:
+                if not error_handler:
+                    raise
+
+                setattr(exc, 'srcpath', posixpath.join(path, filename))
+                error_handler(exc)
+            else:
+                yield SFTPName(filename, attrs=attrs)
+
+
+def scandir_fs(fs: _SFTPGlobProtocol, path: bytes,
+               error_handler: SFTPErrorHandler) -> \
+        AsyncIterator[SFTPName[bytes]]:
+    """Scan a directory, reporting missing local files to an error handler"""
+
+    if isinstance(fs, LocalFS):
+        return fs.scandir(path, error_handler)
+    else:
+        return fs.scandir(path)
+
+
 class SFTPGlob:
     """SFTP glob matcher"""
 
@@ -2773,6 +2810,8 @@ class SFTPGlob:
         self._prev_matches: Set[bytes] = set()
         self._new_matches: List[SFTPName[bytes]] = []
         self._matched = False
+        self._error_handler: SFTPErrorHandler = None
+        self._skipped: Dict[bytes, OSError] = {}
         self._stat_cache: Dict[bytes, Optional[SFTPAttrs]] = {}
         self._scandir_cache: Dict[bytes, List[SFTPName[bytes]]] = {}
 
@@ -2819,6 +2858,16 @@ class SFTPGlob:
 
         self._new_matches.append(SFTPName(path, attrs=attrs))
 
+    def _skip_error(self, path: bytes, exc: OSError) -> None:
+        """Skip a local path, reporting why if there's an error handler"""
+
+        if path not in self._skipped:
+            self._skipped[path] = exc
+
+            if self._error_handler:
+                setattr(exc, 'srcpath', path)
+                self._error_handler(exc)
+
     async def _stat(self, path: bytes) -> Optional[SFTPAttrs]:
         """Cache results of calls to stat"""
 
@@ -2849,11 +2898,20 @@ class SFTPGlob:
         entries: List[SFTPName[bytes]] = []
 
         try:
-            async for entry in self._fs.scandir(path):
+            async for entry in scandir_fs(self._fs, path,
+                                          self._error_handler):
                 entries.append(entry)
                 yield entry
         except (SFTPNoSuchFile, SFTPPermissionDenied, SFTPNoSuchPath):
             pass
+        except (FileNotFoundError, PermissionError) as exc:
+            # Something found earlier in the match has gone missing
+            if isinstance(exc, FileNotFoundError) and not self._error_handler:
+                raise
+
+            # Don't cache this, so other patterns also see the error
+            self._skip_error(path, exc)
+            return
 
         self._scandir_cache[path] = entries
 
@@ -2877,7 +2935,13 @@ class SFTPGlob:
         newpath = posixpath.join(path, *pattern)
         newpatlist = patlist[1:]
 
-        attrs = await self._stat(newpath)
+        try:
+            attrs = await self._stat(newpath)
+        except FileNotFoundError:
+            return
+        except PermissionError as exc:
+            self._skip_error(newpath, exc)
+            return
 
         if attrs is None:
             return
@@ -2947,6 +3011,8 @@ class SFTPGlob:
 
         self._new_matches = []
         self._matched = False
+        self._error_handler = error_handler
+        self._skipped = {}
 
         path, patlist = self._split(pattern)
 
@@ -2961,6 +3027,14 @@ class SFTPGlob:
                     self._report_match(path, attrs)
 
             if pattern and not self._matched:
+                for skipped in self._skipped.values():
+                    if isinstance(skipped, PermissionError):
+                        # This was already reported to any error handler
+                        if error_handler:
+                            return self._new_matches
+
+                        raise skipped
+
                 exc = SFTPNoSuchPath if sftp_version >= 4 else SFTPNoSuchFile
                 raise exc('No matches found')
         except (OSError, SFTPError) as exc:
@@ -4598,6 +4672,15 @@ class SFTPClient:
                     remote_only: bool, depth: int = 0) -> None:
         """Copy a file, directory, or symbolic link"""
 
+        def scan_error(exc: Exception) -> None:
+            """Report a file which went missing during a directory scan"""
+
+            filename = posixpath.basename(getattr(exc, 'srcpath'))
+            setattr(exc, 'dstpath', posixpath.join(dstpath, filename))
+
+            assert error_handler
+            error_handler(exc)
+
         try:
             filetype = srcattrs.type
 
@@ -4631,7 +4714,9 @@ class SFTPClient:
                 if depth == 0:
                     dstroot = dstpath
 
-                async for srcname in srcfs.scandir(srcpath):
+                async for srcname in scandir_fs(srcfs, srcpath,
+                                                scan_error if error_handler
+                                                else None):
                     filename = cast(bytes, srcname.filename)
 
                     if filename in (b'.', b'..'):
@@ -8816,13 +8901,11 @@ class SFTPServer:
             for name in (b'.', b'..'):
                 yield await self._to_sftpname(path, name)
 
-            with os.scandir(_to_local_path(self.map_path(path))) as entries:
-                for entry in entries:
-                    filename = os.fsencode(entry.name)
-                    attrs = SFTPAttrs.from_local(
-                        entry.stat(follow_symlinks=False))
-
-                    yield SFTPName(filename, attrs=attrs)
+            # Leave out files which go missing, rather than failing the
+            # request and losing the rest of the directory
+            for entry in _scan_local_dir(self.map_path(path),
+                                         lambda exc: None):
+                yield entry
 
     def remove(self, path: bytes) -> MaybeAwait[None]:
         """Remove a file or symbolic link
@@ -9229,14 +9312,13 @@ class LocalFS:
 
         return os.path.isdir(_to_local_path(path))
 
-    async def scandir(self, path: bytes) -> AsyncIterator[SFTPName[bytes]]:
+    async def scandir(self, path: bytes,
+                      error_handler: SFTPErrorHandler = None) -> \
+            AsyncIterator[SFTPName[bytes]]:
         """Return names and attributes of the files in a local directory"""
 
-        with os.scandir(_to_local_path(path)) as entries:
-            for entry in entries:
-                filename = os.fsencode(entry.name)
-                attrs = SFTPAttrs.from_local(entry.stat(follow_symlinks=False))
-                yield SFTPName(filename, attrs=attrs)
+        for entry in _scan_local_dir(path, error_handler):
+            yield entry
 
     async def mkdir(self, path: bytes) -> None:
         """Create a local directory with the specified attributes"""
