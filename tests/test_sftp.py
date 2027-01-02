@@ -34,6 +34,7 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple, cast
 import unittest
+from contextlib import contextmanager
 from unittest.mock import patch
 
 try:
@@ -129,6 +130,38 @@ def make_pipe(path):
     """Create a named pipe"""
 
     cast(Any, os).mkfifo(path)
+
+
+def patch_missing_file(missing):
+    """Make a file go missing between being listed and its stat"""
+
+    class _MissingEntry:
+        """A directory entry for a file which no longer exists"""
+
+        def __init__(self, entry):
+            self.name = entry.name
+            self._path = entry.path
+
+        def stat(self, *, follow_symlinks=True):
+            """Report that this file is missing"""
+
+            # pylint: disable=unused-argument
+
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT),
+                                    self._path)
+
+    orig_scandir = os.scandir
+
+    @contextmanager
+    def _scandir(path):
+        """Return sorted entries, replacing the one which is missing"""
+
+        with orig_scandir(path) as entries:
+            yield [_MissingEntry(entry)
+                   if os.fsdecode(entry.name) == missing else entry
+                   for entry in sorted(entries, key=lambda e: e.name)]
+
+    return patch.object(os, 'scandir', _scandir)
 
 
 def remove(files):
@@ -2118,6 +2151,125 @@ class _TestSFTP(_CheckSFTP):
                 finally:
                     os.chmod('src3', 0o700)
                     remove('src1 src2 src3 dst')
+
+    @unittest.skipIf(sys.platform == 'win32',
+                     'skip directory permission tests on Windows')
+    @sftp_test
+    async def test_mput_glob_permission_error(self, sftp):
+        """Test reporting of permission errors in local glob patterns"""
+
+        try:
+            os.mkdir('src1')
+            os.mkdir('src2')
+            os.mkdir('src3')
+            self._create_file('src2/file')
+            os.mkdir('dst')
+            os.chmod('src1', 0)
+            os.chmod('src3', 0)
+
+            for pattern in ('src1/*', 'src[13]/*', 'src[13]/file',
+                            ['src[13]/*', 'src1/*']):
+                with self.subTest(pattern=pattern):
+                    with self.assertRaises(PermissionError):
+                        await sftp.mput(pattern, 'dst')
+
+            for pattern, skipped in (
+                    ('src1/*', [b'src1']),
+                    (['src1/*', 'src1/*'], [b'src1', b'src1']),
+                    ('src[12]/fil*', [b'src1']),
+                    ('src[12]/file', [b'src1/file']),
+                    ('src[12]/**/**/fil*', [b'src1'])):
+                with self.subTest(pattern=pattern, skipped=skipped):
+                    errors: List[Any] = []
+
+                    await sftp.mput(pattern, 'dst',
+                                    error_handler=errors.append)
+
+                    self.assertTrue(all(isinstance(exc, PermissionError)
+                                        for exc in errors))
+                    self.assertEqual([exc.srcpath for exc in errors], skipped)
+
+            self._check_file('src2/file', 'dst/file')
+        finally:
+            os.chmod('src1', 0o700)
+            os.chmod('src3', 0o700)
+            remove('src1 src2 src3 dst')
+
+    @sftp_test
+    async def test_put_missing_during_scan(self, sftp):
+        """Test files which go missing while scanning a local directory"""
+
+        for src, dstdir in (('src/*', 'dst'), ('src', 'dst/src')):
+            for use_handler in (False, True):
+                with self.subTest(src=src, use_handler=use_handler):
+                    errors: List[Any] = []
+
+                    try:
+                        os.mkdir('src')
+                        os.mkdir('dst')
+
+                        for name in ('file1', 'file2', 'file3'):
+                            self._create_file('src/' + name)
+
+                        with patch_missing_file('file2'):
+                            if not use_handler:
+                                with self.assertRaises(FileNotFoundError):
+                                    await sftp.mput(src, 'dst', recurse=True)
+
+                                continue
+
+                            await sftp.mput(src, 'dst', recurse=True,
+                                            error_handler=errors.append)
+
+                        self.assertEqual(sorted(os.listdir(dstdir)),
+                                         ['file1', 'file3'])
+                        self.assertEqual([exc.srcpath for exc in errors],
+                                         [b'src/file2'])
+                        self.assertIsInstance(errors[0], FileNotFoundError)
+
+                        if src == 'src':
+                            self.assertEqual(errors[0].dstpath,
+                                             b'dst/src/file2')
+                    finally:
+                        remove('src dst')
+
+    @sftp_test
+    async def test_mput_glob_missing_directory(self, sftp):
+        """Test a directory which goes missing before it can be scanned"""
+
+        errors: List[Any] = []
+
+        try:
+            os.mkdir('src')
+            os.mkdir('dst')
+
+            with patch.object(os, 'scandir', side_effect=FileNotFoundError(
+                    errno.ENOENT, os.strerror(errno.ENOENT))):
+                with self.assertRaises(FileNotFoundError):
+                    await sftp.mput('src/*', 'dst')
+
+                await sftp.mput('src/*', 'dst', error_handler=errors.append)
+
+            self.assertEqual([type(exc) for exc in errors],
+                             [FileNotFoundError, SFTPNoSuchFile])
+        finally:
+            remove('src dst')
+
+    @sftp_test
+    async def test_server_missing_during_scan(self, sftp):
+        """Test files which go missing while the server scans a directory"""
+
+        try:
+            os.mkdir('dir')
+
+            for name in ('file1', 'file2', 'file3'):
+                self._create_file('dir/' + name)
+
+            with patch_missing_file('file2'):
+                self.assertEqual(sorted(await sftp.glob('dir/*')),
+                                 ['dir/file1', 'dir/file3'])
+        finally:
+            remove('dir')
 
     @sftp_test
     async def test_glob_errors(self, sftp):
@@ -8852,10 +9004,11 @@ class _TestSCP(_CheckSCP):
 
             orig_scandir = fs_class.scandir
 
-            async def _scandir(self, path):
+            async def _scandir(self, path, *args):
                 """Return sorted entries, with an error after file1"""
 
-                entries = [entry async for entry in orig_scandir(self, path)]
+                entries = [entry async for entry in
+                           orig_scandir(self, path, *args)]
 
                 for entry in sorted(entries, key=lambda e: e.filename):
                     yield entry
@@ -8895,6 +9048,41 @@ class _TestSCP(_CheckSCP):
                     self.assertEqual(os.listdir('dst/later'), ['file'])
                 finally:
                     remove('src dst')
+
+    @asynctest
+    async def test_put_missing_during_scan(self):
+        """Test files which go missing while scanning a directory over SCP"""
+
+        for src, dstdir in (('src/*', 'dst'), ('src', 'dst/src')):
+            for use_handler in (False, True):
+                with self.subTest(src=src, use_handler=use_handler):
+                    errors: List[Any] = []
+
+                    try:
+                        os.mkdir('src')
+                        os.mkdir('dst')
+
+                        for name in ('file1', 'file2', 'file3'):
+                            self._create_file('src/' + name)
+
+                        with patch_missing_file('file2'):
+                            if not use_handler:
+                                with self.assertRaises(FileNotFoundError):
+                                    await scp(src, (self._scp_server, 'dst'),
+                                              recurse=True)
+
+                                continue
+
+                            await scp(src, (self._scp_server, 'dst'),
+                                      recurse=True,
+                                      error_handler=errors.append)
+
+                        self.assertEqual(sorted(os.listdir(dstdir)),
+                                         ['file1', 'file3'])
+                        self.assertEqual([exc.srcpath for exc in errors],
+                                         [b'src/file2'])
+                    finally:
+                        remove('src dst')
 
     @asynctest
     async def test_put_recurse_existing(self):
