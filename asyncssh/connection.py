@@ -292,6 +292,9 @@ _MAX_CONSECUTIVE_PACKETS = 50
 # Limit on unsent data queued for a peer, matching OpenSSH
 _MAX_UNSENT_BYTES = 128*1024*1024   # 128 MiB
 
+# Limit on unsent data queued for a peer before channels hold their data
+_MAX_UNSENT_CHANNEL_BYTES = 16*1024*1024   # 16 MiB
+
 # Limit on unsent data queued before authentication completes
 _MAX_PREAUTH_UNSENT_BYTES = 1024*1024   # 1 MiB
 
@@ -2126,19 +2129,18 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
 
         self._send_paused = False
 
-        if self._deferred_packets or self._waiting_channels:
+        if self._deferred_packets:
             self._yield_send()
 
     def must_wait_to_send(self, chan: SSHChannel[AnyStr]) -> bool:
-        """Make a channel wait to send if its data would only be queued here
+        """Make a channel wait to send if too much data is queued here
 
            This returns whether the channel must wait. If so, it is
-           asked to send its data once the connection can send it.
+           asked to send its data once enough queued data is sent.
 
         """
 
-        if (self._send_paused or self._send_yielded or
-                self._deferred_packets or not self._kex_complete):
+        if self._deferred_bytes >= _MAX_UNSENT_CHANNEL_BYTES:
             self._waiting_channels[chan] = None
             return True
         else:
@@ -2811,16 +2813,11 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         self._deferred_packets.extendleft(reversed(not_ready))
 
         while self._waiting_channels and self._transport and \
-                self._kex_complete and not self._deferred_packets and \
-                not self._send_paused and not self._send_yielded:
-            if count >= _MAX_CONSECUTIVE_PACKETS:
-                self._yield_send()
-                break
-
+                self._deferred_bytes < _MAX_UNSENT_CHANNEL_BYTES:
             # Let channels send in the order they began waiting
             chan = next(iter(self._waiting_channels))
             del self._waiting_channels[chan]
-            count += chan.resume_sending()
+            chan.resume_sending()
 
     def _yield_send(self) -> None:
         """Let other tasks run before sending more deferred packets"""

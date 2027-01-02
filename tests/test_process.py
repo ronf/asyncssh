@@ -34,7 +34,7 @@ from unittest.mock import Mock, patch
 
 import asyncssh
 
-from asyncssh.constants import MSG_CHANNEL_DATA, MSG_DISCONNECT
+from asyncssh.constants import MSG_DISCONNECT
 from asyncssh.packet import String, UInt32
 
 from .server import ServerTestCase
@@ -756,12 +756,10 @@ class _TestProcessBasic(_TestProcess):
 
         data = 1024*1024*'x'
 
-        with patch('asyncssh.connection._MAX_UNSENT_BYTES', 1048576):
+        with patch('asyncssh.connection._MAX_UNSENT_BYTES', 1024*1024), \
+                patch('asyncssh.connection._MAX_UNSENT_CHANNEL_BYTES',
+                      256*1024):
             async with self.connect() as conn:
-                # Resuming with nothing waiting to be sent has no effect
-                conn.pause_writing()
-                conn.resume_writing()
-
                 for rekey in (False, True):
                     with self.subTest(rekey=rekey):
                         processes = [await conn.create_process()
@@ -795,40 +793,22 @@ class _TestProcessBasic(_TestProcess):
                             self.assertEqual(result.stdout, data)
 
     @asynctest
-    async def test_resume_sending_in_batches(self):
-        """Test many channels with a little data to send after a pause"""
+    async def test_signal_while_paused(self):
+        """Test a signal sent after data while a connection can't send"""
 
-        loop_passes = 0
-        sent = []
-
-        def send_packet(pkttype, *args):
-            """Record which event loop pass channel data was sent in"""
-
-            if pkttype == MSG_CHANNEL_DATA:
-                sent.append(loop_passes)
-
-            orig_send_packet(pkttype, *args)
+        data = str(id(self))
 
         async with self.connect() as conn:
-            # pylint: disable=protected-access
-            orig_send_packet = conn._send_packet
-            processes = [await conn.create_process() for _ in range(5)]
+            process = await conn.create_process()
 
-            with patch.object(conn, '_send_packet', send_packet), \
-                    patch('asyncssh.connection._MAX_CONSECUTIVE_PACKETS', 2):
-                conn.pause_writing()
+            conn.pause_writing()
+            process.stdin.write(data)
+            process.send_signal('ABRT')
+            conn.resume_writing()
 
-                for process in processes:
-                    process.stdin.write('x')
+            result = await asyncio.wait_for(process.wait(), 10)
 
-                conn.resume_writing()
-
-                while len(sent) < len(processes) and loop_passes < 100:
-                    await asyncio.sleep(0)
-                    loop_passes += 1
-
-        self.assertEqual([sent.count(i) for i in sorted(set(sent))],
-                         [2, 2, 1])
+        self.assertEqual(result.stdout, data)
 
     @asynctest
     async def test_wait_timeout(self):

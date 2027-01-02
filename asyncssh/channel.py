@@ -391,7 +391,7 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
                 assert self._session is not None
                 self._session.pause_writing()
 
-    def _flush_send_buf(self) -> int:
+    def _flush_send_buf(self) -> None:
         """Flush as much data in send buffer as the send window allows"""
 
         packets = 0
@@ -438,18 +438,17 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
             elif self._send_state == 'close_pending':
                 self._close_send()
 
-        return packets
-
     async def _finish_send(self) -> None:
         """Send more queued data after letting other tasks run"""
 
         self._send_deferred = False
         self.resume_sending()
 
-    def resume_sending(self) -> int:
-        """Send more queued data, returning the number of packets sent"""
+    def resume_sending(self) -> None:
+        """Send more queued data after waiting to send it"""
 
-        return self._flush_send_buf() if self._send_buf else 0
+        if self._send_buf:
+            self._flush_send_buf()
 
     def _flush_recv_buf(self, exc: Optional[Exception] = None) -> None:
         """Flush as much data in the recv buffer as the application allows"""
