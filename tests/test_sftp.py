@@ -6755,6 +6755,27 @@ class _TestSFTPRawInit(_CheckSFTP):
             async with conn.start_sftp_client() as sftp:
                 self.assertTrue(await sftp.isdir('.'))
 
+    @asynctest
+    async def test_exit_status(self):
+        """Test the exit status an SFTP server returns"""
+
+        init = UInt32(5) + Byte(FXP_INIT) + UInt32(3)
+        bad_init = UInt32(5) + Byte(FXP_INIT) + UInt32(2)
+        bad_request = UInt32(1) + Byte(FXP_OPEN)
+
+        async with self.connect() as conn:
+            for data, status in ((init, 0), (bad_init, 1),
+                                 (init + bad_request, 1)):
+                with self.subTest(data=data):
+                    writer, _, _ = await conn.open_session(subsystem='sftp',
+                                                           encoding=None)
+
+                    writer.write(data)
+                    writer.write_eof()
+
+                    await writer.channel.wait_closed()
+                    self.assertEqual(writer.channel.get_exit_status(), status)
+
 
 class _TestSFTPReadEOFWithAttrs(_CheckSFTP):
     """Unit test for SFTP server read EOF flags with SFTPAttrs from fstat"""
