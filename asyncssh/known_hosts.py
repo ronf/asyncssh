@@ -223,6 +223,19 @@ class SSHKnownHosts:
         matches += (match for (entry, match) in self._pattern_entries
                     if entry.matches(host, addr, ip))
 
+        # The same entry can match both the host and the address, as
+        # in a "hostname,address" line or when connecting by address.
+        # Return it only once, keeping the order of first matches.
+        seen = set()
+        unique_matches = []
+
+        for match in matches:
+            if id(match) not in seen:
+                seen.add(id(match))
+                unique_matches.append(match)
+
+        matches = unique_matches
+
         host_keys: List[SSHKey] = []
         ca_keys: List[SSHKey] = []
         revoked_keys: List[SSHKey] = []
