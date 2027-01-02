@@ -292,6 +292,9 @@ _MAX_CONSECUTIVE_PACKETS = 50
 # Limit on unsent data queued for a peer, matching OpenSSH
 _MAX_UNSENT_BYTES = 128*1024*1024   # 128 MiB
 
+# Limit on unsent data queued for a peer before channels hold their data
+_MAX_UNSENT_CHANNEL_BYTES = 16*1024*1024   # 16 MiB
+
 # Limit on unsent data queued before authentication completes
 _MAX_PREAUTH_UNSENT_BYTES = 1024*1024   # 1 MiB
 
@@ -1488,6 +1491,7 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         self._deferred_bytes = 0
         self._send_paused = False
         self._send_yielded = False
+        self._waiting_channels: Dict[SSHChannel, None] = {}
 
         self._recv_handler = self._recv_version
         self._recv_yielded = False
@@ -2128,6 +2132,20 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
         if self._deferred_packets:
             self._yield_send()
 
+    def must_wait_to_send(self, chan: SSHChannel[AnyStr]) -> bool:
+        """Make a channel wait to send if too much data is queued here
+
+           This returns whether the channel must wait. If so, it is
+           asked to send its data once enough queued data is sent.
+
+        """
+
+        if self._deferred_bytes >= _MAX_UNSENT_CHANNEL_BYTES:
+            self._waiting_channels[chan] = None
+            return True
+        else:
+            return False
+
     def add_channel(self, chan: SSHChannel[AnyStr]) -> int:
         """Add a new channel, returning its channel number"""
 
@@ -2147,7 +2165,8 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
     def remove_channel(self, recv_chan: int) -> None:
         """Remove the channel with the specified channel number"""
 
-        del self._channels[recv_chan]
+        chan = self._channels.pop(recv_chan)
+        self._waiting_channels.pop(chan, None)
 
     def reserve_send_chan(self, send_chan: int) -> None:
         """Reserve a channel number chosen by the peer"""
@@ -2792,6 +2811,13 @@ class SSHConnection(SSHPacketHandler, asyncio.Protocol):
                 count += 1
 
         self._deferred_packets.extendleft(reversed(not_ready))
+
+        while self._waiting_channels and self._transport and \
+                self._deferred_bytes < _MAX_UNSENT_CHANNEL_BYTES:
+            # Let channels send in the order they began waiting
+            chan = next(iter(self._waiting_channels))
+            del self._waiting_channels[chan]
+            chan.resume_sending()
 
     def _yield_send(self) -> None:
         """Let other tasks run before sending more deferred packets"""

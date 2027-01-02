@@ -751,6 +751,66 @@ class _TestProcessBasic(_TestProcess):
                 sig.assert_called_once_with('TERM')
 
     @asynctest
+    async def test_send_while_paused(self):
+        """Test many channels sending while a connection can't"""
+
+        data = 1024*1024*'x'
+
+        with patch('asyncssh.connection._MAX_UNSENT_BYTES', 1024*1024), \
+                patch('asyncssh.connection._MAX_UNSENT_CHANNEL_BYTES',
+                      256*1024):
+            async with self.connect() as conn:
+                for rekey in (False, True):
+                    with self.subTest(rekey=rekey):
+                        processes = [await conn.create_process()
+                                     for _ in range(4)]
+                        aborted = await conn.create_process()
+
+                        if rekey:
+                            # pylint: disable=protected-access
+                            conn._send_kexinit()
+                            conn._kexinit_sent = True
+                        else:
+                            conn.pause_writing()
+
+                        aborted.stdin.write(data)
+                        aborted.channel.abort()
+
+                        for process in processes:
+                            process.stdin.write(data)
+                            self.assertTrue(
+                                process.channel.is_writing_paused())
+                            process.stdin.write_eof()
+
+                        if not rekey:
+                            conn.resume_writing()
+
+                        results = await asyncio.wait_for(
+                            asyncio.gather(*(process.wait()
+                                             for process in processes)), 10)
+
+                        for result in results:
+                            self.assertEqual(result.stdout, data)
+
+    @asynctest
+    async def test_signal_while_paused(self):
+        """Test a signal sent after data while a connection can't send"""
+
+        data = str(id(self))
+
+        async with self.connect() as conn:
+            process = await conn.create_process()
+
+            conn.pause_writing()
+            process.stdin.write(data)
+            process.send_signal('ABRT')
+            conn.resume_writing()
+
+            result = await asyncio.wait_for(process.wait(), 10)
+
+        self.assertEqual(result.stdout, data)
+
+    @asynctest
     async def test_wait_timeout(self):
         """Test a process still being usable after wait times out"""
 

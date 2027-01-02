@@ -398,9 +398,12 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
 
         while self._send_buf and self._send_window and \
                 not self._send_deferred:
-            if packets == _MAX_CONSECUTIVE_PACKETS:
-                assert self._conn is not None
+            assert self._conn is not None
 
+            if self._conn.must_wait_to_send(self):
+                break
+
+            if packets == _MAX_CONSECUTIVE_PACKETS:
                 self._send_deferred = True
                 self._conn.create_task(self._finish_send(), self.logger)
                 break
@@ -439,6 +442,10 @@ class SSHChannel(Generic[AnyStr], SSHPacketHandler):
         """Send more queued data after letting other tasks run"""
 
         self._send_deferred = False
+        self.resume_sending()
+
+    def resume_sending(self) -> None:
+        """Send more queued data after waiting to send it"""
 
         if self._send_buf:
             self._flush_send_buf()
